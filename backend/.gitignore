@@ -1,0 +1,12 @@
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+
+# Secrets. Only the template is tracked.
+.env
+.env.*
+!.env.example
+
+*.log
+.DS_Store

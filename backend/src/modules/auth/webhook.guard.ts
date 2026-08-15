@@ -1,0 +1,81 @@
+import { CanActivate, Inject, Injectable, type ExecutionContext } from "@nestjs/common";
+
+import { WebhookSignatureService, type SignatureScheme } from "./webhook-signature.service";
+import { TENANT_CONTEXT_KEY, type AuthenticatedRequest } from "./tenant-context";
+import { AppError } from "../../common/errors/app-error";
+import { AppConfigService } from "../../config/config.service";
+import { API_KEY_REPOSITORY, CLOCK, type ApiKeyRepository, type Clock } from "../../ports";
+
+/**
+ * Authenticates inbound provider webhooks.
+ *
+ * A third-party provider cannot present our API key, so the integration is
+ * identified by a non-secret handle in the URL and *proven* by an HMAC over the
+ * raw body. The handle alone grants nothing: without a valid signature the
+ * request is rejected, so the URL is safe to hand to Stripe or GitHub.
+ */
+
+const SCHEME_BY_SOURCE: Readonly<Record<string, SignatureScheme>> = {
+  stripe: "stripe",
+  github: "github",
+  slack: "insightos",
+  generic: "insightos",
+};
+
+@Injectable()
+export class WebhookGuard implements CanActivate {
+  constructor(
+    private readonly signatures: WebhookSignatureService,
+    private readonly config: AppConfigService,
+    @Inject(API_KEY_REPOSITORY) private readonly repository: ApiKeyRepository,
+    @Inject(CLOCK) private readonly clock: Clock,
+  ) {}
+
+  async canActivate(context: ExecutionContext): Promise<boolean> {
+    const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
+
+    const source = String(request.params?.source ?? "").toLowerCase();
+    const integrationId = String(request.params?.integrationId ?? "");
+
+    if (!source || !integrationId) {
+      throw AppError.unauthenticated("Webhook URL is missing its integration handle.");
+    }
+
+    const record = await this.repository.findByPrefix(integrationId);
+    if (!record || record.revokedAt !== null || record.webhookSecret === null) {
+      // Uniform rejection: a caller must not be able to tell a wrong handle
+      // from a wrong signature.
+      throw AppError.invalidSignature();
+    }
+
+    const rawBody = request.rawBody;
+    if (!rawBody || rawBody.length === 0) {
+      throw AppError.invalidSignature("The request body was empty or not captured verbatim.");
+    }
+
+    const result = this.signatures.verify({
+      scheme: SCHEME_BY_SOURCE[source] ?? "insightos",
+      secret: record.webhookSecret,
+      rawBody,
+      headers: request.headers as Record<string, string | undefined>,
+      toleranceSeconds: this.config.get("WEBHOOK_TOLERANCE_SECONDS"),
+      now: this.clock.now(),
+    });
+
+    if (!result.ok) {
+      // The reason is returned because it is genuinely actionable during
+      // integration setup — "timestamp out of tolerance" points at a clock, not
+      // at a secret — and it reveals nothing an attacker could not already
+      // determine by varying their own request.
+      throw AppError.invalidSignature(result.reason);
+    }
+
+    request[TENANT_CONTEXT_KEY] = {
+      organizationId: record.organizationId,
+      apiKeyId: record.id,
+      scopes: record.scopes,
+    };
+
+    return true;
+  }
+}
