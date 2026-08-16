@@ -1,7 +1,8 @@
 import { Test } from "@nestjs/testing";
 import type { INestApplication } from "@nestjs/common";
 
-import type { ProcessConfigRecord } from "../src/ports";
+import type { MemberStatus, ProcessConfigRecord } from "../src/ports";
+import type { Role } from "../src/domain/identity/permissions";
 
 /**
  * End-to-end harness.
@@ -29,6 +30,15 @@ export interface Harness {
   addTenant: (organizationId: string) => Promise<{ apiKey: string }>;
   /** Writes a process configuration, which has no API of its own yet. */
   seedProcess: (record: Partial<ProcessConfigRecord> & { scopeKey: string }) => void;
+  /** Creates a person with a role, since there is no self-service signup. */
+  seedUser: (input: {
+    email: string;
+    password: string;
+    role: Role;
+    name?: string;
+    organizationId?: string;
+    status?: MemberStatus;
+  }) => Promise<void>;
 }
 
 export async function createHarness(options: { scopes?: string[] } = {}): Promise<Harness> {
@@ -44,9 +54,9 @@ export async function createHarness(options: { scopes?: string[] } = {}): Promis
   const { configureApp } = await import("../src/bootstrap");
   const { AppConfigService } = await import("../src/config/config.service");
   const { ApiKeyService } = await import("../src/modules/auth/api-key.service");
-  const { MemoryApiKeyRepository, MemoryProcessConfigRepository } = await import(
-    "../src/infrastructure/memory/memory.adapters"
-  );
+  const { MemoryApiKeyRepository, MemoryProcessConfigRepository, MemoryUserRepository } =
+    await import("../src/infrastructure/memory/memory.adapters");
+  const { hashPassword } = await import("../src/domain/identity/password");
   const { EventWorkerService } = await import("../src/modules/processing/event-worker.service");
 
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
@@ -58,6 +68,8 @@ export async function createHarness(options: { scopes?: string[] } = {}): Promis
   const apiKeys = app.get(ApiKeyService);
   const repository = app.get(MemoryApiKeyRepository);
   const processConfigs = app.get(MemoryProcessConfigRepository);
+  const userRepository = app.get(MemoryUserRepository);
+  let userCounter = 0;
   const worker = app.get(EventWorkerService);
 
   const scopes = options.scopes ?? [
@@ -123,6 +135,31 @@ export async function createHarness(options: { scopes?: string[] } = {}): Promis
         slaTargetMs: record.slaTargetMs ?? null,
         costPerFailure: record.costPerFailure ?? null,
         currency: record.currency ?? "EUR",
+      });
+    },
+    async seedUser(input) {
+      userCounter += 1;
+      const userId = `usr_${userCounter}`;
+
+      userRepository.seedUser({
+        id: userId,
+        email: input.email,
+        name: input.name ?? input.email,
+        passwordHash: await hashPassword(input.password),
+        mfaEnabled: false,
+        createdAt: Date.now(),
+        lastActiveAt: null,
+        disabledAt: null,
+      });
+
+      userRepository.seedMembership({
+        id: `mem_${userCounter}`,
+        userId,
+        organizationId: input.organizationId ?? organizationId,
+        role: input.role,
+        team: "Platform",
+        status: input.status ?? "active",
+        joinedAt: Date.now(),
       });
     },
     async addTenant(otherOrganizationId: string) {

@@ -21,6 +21,9 @@ import {
   type EventRepository,
   type SignalRepository,
 } from "../../ports";
+import { actorFrom } from "../auth/actor";
+import { AppConfigService } from "../../config/config.service";
+import { AuditService } from "../audit/audit.service";
 import { toEventListItem } from "../../domain/analytics/timeline";
 import type { EventListItemModel } from "../../domain/analytics/read-models";
 import type { Signal, SignalFilters } from "../../domain/signals/signal";
@@ -69,6 +72,8 @@ export class SignalsController {
   constructor(
     @Inject(SIGNAL_REPOSITORY) private readonly signals: SignalRepository,
     @Inject(EVENT_REPOSITORY) private readonly events: EventRepository,
+    private readonly config: AppConfigService,
+    private readonly audit: AuditService,
   ) {}
 
   @Get()
@@ -157,10 +162,26 @@ export class SignalsController {
     const signal = await this.signals.findById(tenant.organizationId, id);
     if (!signal) throw AppError.notFound("signal");
 
+    // Whoever is actually doing this — the person if the console forwarded a
+    // session, the credential otherwise. Never a name the client chose.
+    const actor = actorFrom(request, this.config, tenant.apiKeyId);
+
     const updated = await this.signals.upsertByFingerprint({
       ...signal,
       state: "acknowledged",
-      acknowledgedBy: tenant.apiKeyId,
+      acknowledgedBy: actor.email,
+    });
+
+    await this.audit.record({
+      organizationId: tenant.organizationId,
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      actorName: actor.name,
+      action: "signal.acknowledge",
+      resourceType: "signal",
+      resource: signal.id,
+      status: "success",
+      metadata: { title: signal.title, severity: signal.severity },
     });
 
     return success(updated, this.meta(request));
@@ -184,10 +205,24 @@ export class SignalsController {
     const signal = await this.signals.findById(tenant.organizationId, id);
     if (!signal) throw AppError.notFound("signal");
 
+    const actor = actorFrom(request, this.config, tenant.apiKeyId);
+
     const updated = await this.signals.upsertByFingerprint({
       ...signal,
       state: "muted",
-      acknowledgedBy: tenant.apiKeyId,
+      acknowledgedBy: actor.email,
+    });
+
+    await this.audit.record({
+      organizationId: tenant.organizationId,
+      actorUserId: actor.userId,
+      actorEmail: actor.email,
+      actorName: actor.name,
+      action: "signal.mute",
+      resourceType: "signal",
+      resource: signal.id,
+      status: "success",
+      metadata: { title: signal.title, severity: signal.severity },
     });
 
     return success(updated, this.meta(request));

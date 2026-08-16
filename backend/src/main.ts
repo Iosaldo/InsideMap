@@ -28,7 +28,7 @@ async function bootstrap(): Promise<void> {
   }
 
   // The in-memory driver starts empty, including of credentials.
-  seedMemoryCredential(app, config);
+  await seedMemoryCredential(app, config);
 
   // Lets Kubernetes and Docker stop the process without severing in-flight
   // requests, and gives Prisma and Redis a chance to close cleanly.

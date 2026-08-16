@@ -17,9 +17,12 @@ This document is the input to that rewrite.
 (`NEXT_PUBLIC_API_URL` overrides it), which is already the backend's base path.
 Every path below is relative to it.
 
-**Status today.** The console makes **42** distinct calls. **22** have a
-server-side counterpart; one of them (`acknowledgeSignal`) is a partial match.
-The remaining 20 are blocked on domain models that do not exist yet — see §5.
+**Status today.** The console makes **42** distinct calls. **27** have a
+server-side counterpart and are wired to it. `acknowledgeSignal` is no longer a
+partial match: user authentication exists, so the proxy forwards the signed-in
+person's token and the audit log records their name.
+
+The remaining 15 are blocked on domain models that do not exist yet — see §5.
 
 ---
 
@@ -132,7 +135,7 @@ not fully satisfy the caller · **to build**.
 | --- | --- | --- | --- |
 | `listSignals(query)` | `Signal[]` | `GET /signals` | **live** |
 | `getSignal(id)` | `Signal` | `GET /signals/:id` | **live** |
-| `acknowledgeSignal(id, actor)` | `Signal` | `POST /signals/:id/acknowledge` | **partial** |
+| `acknowledgeSignal(id, actor)` | `Signal` | `POST /signals/:id/acknowledge` | **live** |
 | `muteSignal(id)` | `Signal` | `POST /signals/:id/mute` | **live** |
 | `listSignalEvents(id)` | `OperationalEvent[]` | `GET /signals/:id/events` | **live** |
 | `listSignalCategoryCounts()` | `{ category, count }[]` | `GET /signals/category-counts` | **live** |
@@ -141,12 +144,11 @@ not fully satisfy the caller · **to build**.
 `categories`, `severities`, `states`, `processIds`, `minConfidence`, `limit`
 (default 50, max 200, rejected above rather than clamped).
 
-**Why acknowledge is partial.** The frontend passes an `actor`; the endpoint
-takes no body and records `acknowledgedBy = tenant.apiKeyId`. Under a BFF every
-acknowledgement would be attributed to one shared key — which is exactly the
-kind of audit record that is worse than none. Either the endpoint accepts an
-actor from a trusted proxy, or acknowledgement waits for user auth. **Recommend
-waiting**: this is the audit trail of an operator taking ownership.
+**Acknowledge now names a person.** The `actor` argument is still accepted and
+still not sent — a name chosen by the client is not an audit record. The proxy
+forwards the signed-in user's access token alongside the service credential, and
+the endpoint reads the actor from the token. When no session is present the entry
+names the credential, explicitly, rather than borrowing a person's name.
 
 ### Events — `src/lib/api/events.api.ts`
 

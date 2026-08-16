@@ -60,6 +60,27 @@ Read and write are separate scopes on purpose: a collector credential posting
 events has no business reading the organisation's history, and a console
 credential reading it has no business injecting events.
 
+**Session token** — `Authorization: Bearer <access token>`, for requests made by
+a person. Issued by `POST /auth/login`, valid for 15 minutes, and authorized by
+the role in its claims rather than by scopes.
+
+The two are complementary, not alternatives. The console's proxy sends both: the
+key authorizes the call, the token names the actor in the audit log. An endpoint
+that changes something records the person when one is present and the credential
+when one is not — an audit trail that attributes a machine's action to a human is
+worse than one that admits it was a machine.
+
+| Endpoint | Purpose |
+| --- | --- |
+| `POST /auth/login` | Exchange credentials for a session |
+| `POST /auth/refresh` | Rotate. Single-use; replaying a spent token revokes its whole family |
+| `POST /auth/logout` | End the session and everything rotated from it |
+| `GET /auth/me` | The signed-in person, their role, and the permissions it resolves to |
+| `GET /members` | Workspace members — requires `members.manage` |
+| `GET /permissions` | The permission matrix — any session may read it |
+| `GET /audit` | Who did what, cursor-paginated — requires `audit.view` |
+| `GET /organizations` | Workspaces this person belongs to |
+
 **Webhook signature** — for provider deliveries, which cannot hold an API key.
 The integration handle appears in the URL and the HMAC proves the body.
 

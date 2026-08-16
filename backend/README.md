@@ -33,10 +33,15 @@ idempotency under tenfold redelivery, webhook signature forgery and replay,
 worker retry and dead-lettering, and the read API's bounds, scopes and
 cursor paging.
 
-Not yet built: user/JWT authentication, RBAC, the full correlation engine (and
-therefore process topology), recommendations, simulations, and the execution
-engine. Their tables are deliberately absent from the schema — an unused table
-with a guessed shape is a migration to undo later, not a head start.
+**Identity, access and accountability** are built: Argon2id passwords, JWT
+access tokens with rotating refresh tokens and reuse detection, RBAC across the
+five roles from one matrix, and an append-only audit log that records failures
+and denials alongside successes.
+
+Not yet built: the full correlation engine (and therefore process topology),
+recommendations, simulations, and the execution engine. Their tables are
+deliberately absent from the schema — an unused table with a guessed shape is a
+migration to undo later, not a head start.
 
 ## Quick start
 
@@ -47,9 +52,10 @@ npm install
 PERSISTENCE_DRIVER=memory STREAM_DRIVER=memory npm run dev
 ```
 
-The memory driver starts empty, including of credentials, so it issues a
-development API key at boot and logs it. Copy that line — it is the only way to
-authenticate against a store that has no seed script.
+The memory driver starts empty, including of credentials, so at boot it issues a
+development API key **and an account to sign in as**, and logs both. Copy those
+two lines — they are the only way to authenticate against a store that has no
+seed script.
 
 ```bash
 npm test
@@ -72,7 +78,9 @@ npm run db:seed        # prints an API key, once
 | [`src/domain/detection/scoring.ts`](src/domain/detection/scoring.ts) | Weighted geometric mean, and why the arithmetic product is wrong |
 | [`src/domain/events/idempotency.ts`](src/domain/events/idempotency.ts) | Key derivation and the content-digest fallback |
 | [`src/ports/index.ts`](src/ports/index.ts) | Every external interaction, as an interface |
-| [`src/modules/auth/`](src/modules/auth) | API keys, HMAC verification, tenant derivation |
+| [`src/modules/auth/`](src/modules/auth) | API keys, HMAC verification, sessions, tenant derivation |
+| [`src/domain/identity/permissions.ts`](src/domain/identity/permissions.ts) | The RBAC matrix as data, mirroring the console's exactly |
+| [`src/modules/auth/auth.service.ts`](src/modules/auth/auth.service.ts) | Refresh rotation, and why a reused token burns its whole family |
 | [`test/vertical-slice.e2e-spec.ts`](test/vertical-slice.e2e-spec.ts) | The whole pipeline, asserted through HTTP |
 
 ## Documentation
@@ -118,6 +126,12 @@ omitted, and it is why high-volume services drown in alerts nobody reads.
 occurrence, so an hour-long problem is one row an operator watches — and their
 acknowledgement is not undone by the next evaluation.
 
+**Argon2id for passwords, SHA-256 for tokens.** Both are "hash the secret", and
+the reasoning is opposite. A password is low-entropy and chosen by a human, so
+the expense of a memory-hard KDF *is* the defence. A 160-bit API key or a 256-bit
+refresh token is already infeasible to guess, so the same expense would buy
+nothing and be paid on every request.
+
 **SHA-256 for API keys, not Argon2.** Argon2 makes guessing low-entropy passwords
 expensive. A 160-bit random key is already infeasible to guess, and a memory-hard
 KDF on every ingestion request is a self-inflicted denial of service. User
@@ -133,8 +147,6 @@ Stated here rather than left to be found:
   executed. A contract suite run against both drivers is the right next step.
 - **Rate limiting is per-process**, so with N replicas the effective limit is N×.
   It needs a Redis counter before horizontal scaling.
-- **No audit log table yet**, though authentication events and operator decisions
-  should be recorded.
 - **Process correlation is a deterministic prefix rule**, not the full
   correlation engine. It is stated as a rule and carries no confidence score,
   precisely so it is not mistaken for one.
@@ -148,11 +160,15 @@ Stated here rather than left to be found:
 
 ## Next
 
-1. User authentication — JWT with refresh rotation, Argon2 password hashing
-2. RBAC across the five roles, enforced centrally
-3. Audit logging
-4. The correlation engine, with relationship types and confidence
-5. Recommendations, with the human approval workflow
-6. Simulations
-7. The execution engine, with retries and a dead-letter queue
-8. OpenTelemetry traces and metrics
+1. The correlation engine, with relationship types and confidence — and process
+   topology, which is the console's last surface with no server-side source
+2. Recommendations, with the human approval workflow the audit log now has an
+   actor for
+3. Simulations
+4. The execution engine, with retries and a dead-letter queue
+5. OpenTelemetry traces and metrics
+
+Member management (invite, change role, suspend) is read-only for now: the API
+serves the member list and the permission matrix, but the write side is a
+workflow nobody has designed yet, and an endpoint with no designed workflow is a
+guess.

@@ -18,6 +18,11 @@ import { WebhookGuard } from "./modules/auth/webhook.guard";
 import { WebhookSignatureService } from "./modules/auth/webhook-signature.service";
 import { RateLimitGuard } from "./common/guards/rate-limit.guard";
 import { AnalyticsService } from "./modules/analytics/analytics.service";
+import { AuditService } from "./modules/audit/audit.service";
+import { AuthController } from "./modules/auth/auth.controller";
+import { AuthService } from "./modules/auth/auth.service";
+import { SessionGuard } from "./modules/auth/session-guard";
+import { WorkspaceController } from "./modules/workspace/workspace.controller";
 import { EventsController } from "./modules/events/events.controller";
 import { HealthController } from "./modules/health/health.controller";
 import { IntegrationsController } from "./modules/integrations/integrations.controller";
@@ -49,6 +54,8 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
     OverviewController,
     IntegrationsController,
     SearchController,
+    AuthController,
+    WorkspaceController,
   ],
   providers: [
     ApiKeyService,
@@ -58,6 +65,9 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
     RateLimitGuard,
     IngestionService,
     AnalyticsService,
+    AuditService,
+    AuthService,
+    SessionGuard,
     ProcessingService,
     EventWorkerService,
     {

@@ -1,5 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
+import { readSession, writeSession, type StoredSession } from "@/lib/session";
+
 /**
  * Backend-for-frontend proxy.
  *
@@ -16,6 +18,11 @@ import { NextResponse, type NextRequest } from "next/server";
  *
  * Being same-origin also means no CORS preflight on every request and no cookie
  * or token accessible to client script.
+ *
+ * When a person is signed in, their access token rides along with the service
+ * credential. The API reads the token to name the actor in its audit log, and
+ * the key to authorize the call — so "Dana acknowledged this" is recorded
+ * instead of "a service credential did".
  */
 
 const API_URL = process.env.INSIGHTOS_API_URL ?? "http://localhost:3001/api/v1";
@@ -33,6 +40,44 @@ const FORWARDED_REQUEST_HEADERS = ["content-type", "accept", "x-request-id"];
 
 /** Response headers worth returning. `content-length` is dropped: the body is re-encoded. */
 const FORWARDED_RESPONSE_HEADERS = ["content-type", "x-request-id"];
+
+/**
+ * Rotates the access token when it is about to expire.
+ *
+ * Done ahead of the request rather than in response to a 401, so a refresh never
+ * costs the user a retried mutation. A failed rotation is not fatal here: the
+ * request proceeds on the service credential alone and the operator sees a
+ * signed-out state rather than an error.
+ */
+async function freshAccessToken(session: StoredSession): Promise<string | null> {
+  if (session.accessExpiresAt > Date.now()) return session.accessToken;
+
+  try {
+    const response = await fetch(`${API_URL}/auth/refresh`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refreshToken: session.refreshToken }),
+      cache: "no-store",
+    });
+
+    if (!response.ok) return null;
+
+    const payload = (await response.json()) as {
+      data: { accessToken: string; refreshToken: string; expiresInSeconds: number };
+    };
+
+    await writeSession({
+      ...session,
+      accessToken: payload.data.accessToken,
+      refreshToken: payload.data.refreshToken,
+      accessExpiresAt: Date.now() + Math.max(0, payload.data.expiresInSeconds - 30) * 1000,
+    });
+
+    return payload.data.accessToken;
+  } catch {
+    return null;
+  }
+}
 
 async function proxy(request: NextRequest, path: string[]): Promise<Response> {
   if (!API_KEY) {
@@ -59,6 +104,20 @@ async function proxy(request: NextRequest, path: string[]): Promise<Response> {
     const value = request.headers.get(name);
     if (value) headers.set(name, value);
   }
+
+  const session = await readSession();
+  if (session) {
+    const accessToken = await freshAccessToken(session);
+    if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+  }
+
+  // The client's address, for the audit log. Set here rather than forwarded,
+  // because a client-supplied `x-forwarded-for` is a client-chosen IP.
+  const clientIp = request.headers.get("x-forwarded-for") ?? request.headers.get("x-real-ip");
+  if (clientIp) headers.set("x-forwarded-for", clientIp.split(",")[0]!.trim());
+
+  const userAgent = request.headers.get("user-agent");
+  if (userAgent) headers.set("user-agent", userAgent);
 
   const hasBody = request.method !== "GET" && request.method !== "HEAD";
 

@@ -91,8 +91,10 @@ model Organization {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  apiKeys    ApiKey[]
-  events     Event[]
+  apiKeys     ApiKey[]
+  events      Event[]
+  memberships Membership[]
+  auditLogs   AuditLog[]
   signals    Signal[]
   baselines  Baseline[]
   conditions DetectedCondition[]
@@ -312,4 +314,126 @@ model DetectedCondition {
 
   @@id([organizationId, fingerprint])
   @@map("detected_conditions")
+}
+
+// ── Identity, access and accountability ─────────────────────────────────────
+//
+// Added together on purpose. A user without a role cannot be authorized, and an
+// action taken without a named actor cannot be audited — shipping any one of the
+// three alone produces a system that looks finished and records nothing useful.
+
+enum Role {
+  OWNER
+  ADMIN
+  OPERATOR
+  ANALYST
+  VIEWER
+}
+
+enum MemberStatus {
+  ACTIVE
+  INVITED
+  SUSPENDED
+}
+
+enum AuditStatus {
+  SUCCESS
+  FAILURE
+  DENIED
+}
+
+/// A person. Identity is global; what they may do is per-organization.
+model User {
+  id String @id
+  /// Lower-cased at the boundary so lookup is exact and case cannot fork accounts.
+  email String @unique
+  name  String
+  /// Argon2id. Never a fast hash: unlike an API key, a password is guessable.
+  passwordHash String
+  mfaEnabled   Boolean   @default(false)
+  createdAt    DateTime  @default(now())
+  lastActiveAt DateTime?
+  /// Soft delete: an audit row must still be able to name who acted.
+  disabledAt   DateTime?
+
+  memberships   Membership[]
+  refreshTokens RefreshToken[]
+  auditEntries  AuditLog[]
+
+  @@map("users")
+}
+
+/// A person's membership of one organization, and their role in it.
+model Membership {
+  id             String       @id
+  userId         String
+  organizationId String
+  role           Role         @default(VIEWER)
+  team           String       @default("Unassigned")
+  status         MemberStatus @default(ACTIVE)
+  joinedAt       DateTime     @default(now())
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  /// One role per person per organization — two would make authorization ambiguous.
+  @@unique([userId, organizationId])
+  @@index([organizationId])
+  @@map("memberships")
+}
+
+/// A refresh token, stored as a digest and rotated on every use.
+///
+/// `familyId` chains every token descended from one login. Presenting a token
+/// that has already been rotated is the signature of a stolen one, and the whole
+/// family is revoked — the legitimate holder is logged out too, which is the
+/// correct trade when the alternative is leaving an attacker with a live session.
+model RefreshToken {
+  id             String    @id
+  userId         String
+  organizationId String
+  /// SHA-256 of the token. A leaked database must not yield usable sessions.
+  tokenHash      String    @unique
+  familyId       String
+  issuedAt       DateTime  @default(now())
+  expiresAt      DateTime
+  /// Set when rotated or revoked; a token is usable only while this is null.
+  revokedAt      DateTime?
+  userAgent      String?
+  ip             String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@map("refresh_tokens")
+}
+
+/// Append-only record of who did what.
+///
+/// No update or delete path exists in the application, and the columns carry the
+/// actor's email and name denormalised: an audit row must stay readable after the
+/// account it names is disabled or renamed.
+model AuditLog {
+  id             String      @id
+  organizationId String
+  /// Epoch milliseconds, matching every other timestamp in the domain.
+  timestamp      BigInt
+  actorUserId    String?
+  actorEmail     String
+  actorName      String
+  action         String
+  resourceType   String
+  resource       String
+  status         AuditStatus
+  ip             String?
+  userAgent      String?
+  metadata       Json        @default("{}")
+
+  actor        User?        @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  /// The console's audit view: newest first within a tenant, cursor-paginated.
+  @@index([organizationId, timestamp, id], map: "audit_org_time_id")
+  @@map("audit_logs")
 }

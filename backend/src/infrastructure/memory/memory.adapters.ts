@@ -21,10 +21,20 @@ import type {
   EventRepository,
   EventStream,
   EventWriteResult,
+  AuditEntryRecord,
+  AuditLogRepository,
+  AuditPage,
+  AuditQuery,
+  MemberView,
+  MembershipRecord,
   ProcessConfigRecord,
   ProcessConfigRepository,
+  RefreshTokenRecord,
+  RefreshTokenRepository,
   SignalRepository,
   StreamMessage,
+  UserRecord,
+  UserRepository,
 } from "../../ports";
 
 /**
@@ -499,5 +509,147 @@ export class MemoryApiKeyRepository implements ApiKeyRepository {
     for (const [prefix, record] of this.byPrefix) {
       if (record.id === id) this.byPrefix.set(prefix, { ...record, lastUsedAt: at });
     }
+  }
+}
+
+/**
+ * Identity, in memory.
+ *
+ * `seed` exists because there is no self-service signup: accounts are created by
+ * the seed script against Postgres, and the memory driver needs the same shape
+ * put in from outside.
+ */
+@Injectable()
+export class MemoryUserRepository implements UserRepository {
+  private readonly users = new Map<string, UserRecord>();
+  private readonly memberships = new Map<string, MembershipRecord>();
+
+  seedUser(record: UserRecord): void {
+    this.users.set(record.id, { ...record, email: record.email.toLowerCase() });
+  }
+
+  seedMembership(record: MembershipRecord): void {
+    this.memberships.set(record.id, record);
+  }
+
+  async findByEmail(email: string): Promise<UserRecord | null> {
+    const needle = email.toLowerCase();
+    return [...this.users.values()].find((user) => user.email === needle) ?? null;
+  }
+
+  async findById(id: string): Promise<UserRecord | null> {
+    return this.users.get(id) ?? null;
+  }
+
+  async membershipsOf(userId: string): Promise<MembershipRecord[]> {
+    return [...this.memberships.values()].filter((entry) => entry.userId === userId);
+  }
+
+  async membership(userId: string, organizationId: string): Promise<MembershipRecord | null> {
+    return (
+      [...this.memberships.values()].find(
+        (entry) => entry.userId === userId && entry.organizationId === organizationId,
+      ) ?? null
+    );
+  }
+
+  async listMembers(organizationId: string): Promise<MemberView[]> {
+    const members: MemberView[] = [];
+
+    for (const entry of this.memberships.values()) {
+      if (entry.organizationId !== organizationId) continue;
+      const user = this.users.get(entry.userId);
+      if (!user) continue;
+
+      members.push({
+        ...entry,
+        email: user.email,
+        name: user.name,
+        mfaEnabled: user.mfaEnabled,
+        lastActiveAt: user.lastActiveAt,
+      });
+    }
+
+    return members.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async touchLastActive(userId: string, at: number): Promise<void> {
+    const user = this.users.get(userId);
+    if (user) this.users.set(userId, { ...user, lastActiveAt: at });
+  }
+}
+
+@Injectable()
+export class MemoryRefreshTokenRepository implements RefreshTokenRepository {
+  private readonly byId = new Map<string, RefreshTokenRecord>();
+
+  async create(record: RefreshTokenRecord): Promise<void> {
+    this.byId.set(record.id, record);
+  }
+
+  async findByHash(tokenHash: string): Promise<RefreshTokenRecord | null> {
+    return [...this.byId.values()].find((token) => token.tokenHash === tokenHash) ?? null;
+  }
+
+  async revoke(id: string, at: number): Promise<void> {
+    const token = this.byId.get(id);
+    if (token && token.revokedAt === null) this.byId.set(id, { ...token, revokedAt: at });
+  }
+
+  async revokeFamily(familyId: string, at: number): Promise<void> {
+    for (const [id, token] of this.byId) {
+      if (token.familyId === familyId && token.revokedAt === null) {
+        this.byId.set(id, { ...token, revokedAt: at });
+      }
+    }
+  }
+}
+
+/** Append-only in memory too: the array is only ever pushed to. */
+@Injectable()
+export class MemoryAuditLogRepository implements AuditLogRepository {
+  private readonly entries: AuditEntryRecord[] = [];
+
+  async append(entry: AuditEntryRecord): Promise<void> {
+    this.entries.push(entry);
+  }
+
+  async list(query: AuditQuery): Promise<AuditPage> {
+    const limit = clampLimit(query.limit);
+    const cursor = query.cursor ? decodeCursor(query.cursor) : null;
+    const search = query.search?.trim().toLowerCase();
+
+    const filtered = this.entries
+      .filter((entry) => {
+        if (entry.organizationId !== query.organizationId) return false;
+        if (query.from !== undefined && entry.timestamp < query.from) return false;
+        if (query.to !== undefined && entry.timestamp > query.to) return false;
+        if (query.statuses?.length && !query.statuses.includes(entry.status)) return false;
+        if (search) {
+          const haystack =
+            `${entry.action} ${entry.resource} ${entry.resourceType} ${entry.actorEmail} ${entry.actorName}`.toLowerCase();
+          if (!haystack.includes(search)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => b.timestamp - a.timestamp || (a.id < b.id ? 1 : -1));
+
+    const start = cursor
+      ? filtered.findIndex(
+          (entry) =>
+            entry.timestamp < cursor.timestamp ||
+            (entry.timestamp === cursor.timestamp && entry.id < cursor.id),
+        )
+      : 0;
+
+    const items = start === -1 ? [] : filtered.slice(start, start + limit);
+    const last = items[items.length - 1];
+    const hasMore = start !== -1 && start + limit < filtered.length;
+
+    return {
+      items,
+      hasMore,
+      nextCursor: hasMore && last ? encodeCursor({ timestamp: last.timestamp, id: last.id }) : null,
+    };
   }
 }

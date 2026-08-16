@@ -1,8 +1,12 @@
 import { Logger, type INestApplication } from "@nestjs/common";
 
 import { ApiKeyService } from "./api-key.service";
-import { MemoryApiKeyRepository } from "../../infrastructure/memory/memory.adapters";
-import { MemoryProcessConfigRepository } from "../../infrastructure/memory/memory.adapters";
+import {
+  MemoryApiKeyRepository,
+  MemoryProcessConfigRepository,
+  MemoryUserRepository,
+} from "../../infrastructure/memory/memory.adapters";
+import { hashPassword } from "../../domain/identity/password";
 import type { AppConfigService } from "../../config/config.service";
 
 /**
@@ -18,10 +22,10 @@ import type { AppConfigService } from "../../config/config.service";
  * in production regardless, because a guard that depends on nobody
  * misconfiguring anything is not a guard.
  */
-export function seedMemoryCredential(
+export async function seedMemoryCredential(
   app: INestApplication,
   config: AppConfigService,
-): void {
+): Promise<void> {
   if (config.get("PERSISTENCE_DRIVER") !== "memory") return;
   if (config.isProduction) return;
 
@@ -65,9 +69,39 @@ export function seedMemoryCredential(
     currency: "EUR",
   });
 
-  // stderr, so a pipe consuming stdout does not swallow the one thing the
-  // operator needs from this line.
-  new Logger("Bootstrap").warn(
+  // A person, so the console's session flow has something to sign in as. The
+  // password is printed rather than fixed in the source: a committed development
+  // password is the one that eventually exists in a real deployment.
+  const users = app.get(MemoryUserRepository);
+  const password = `dev-${Math.random().toString(36).slice(2, 10)}-${Math.random().toString(36).slice(2, 10)}`;
+
+  users.seedUser({
+    id: "usr_local",
+    email: "operator@example.com",
+    name: "Local Operator",
+    passwordHash: await hashPassword(password),
+    mfaEnabled: false,
+    createdAt: Date.now(),
+    lastActiveAt: null,
+    disabledAt: null,
+  });
+
+  users.seedMembership({
+    id: "mem_local",
+    userId: "usr_local",
+    organizationId,
+    // Owner, because the memory driver exists to explore every surface — and a
+    // role that cannot reach half of them would make that harder for no gain in
+    // a store that is discarded on restart.
+    role: "owner",
+    team: "Platform",
+    status: "active",
+    joinedAt: Date.now(),
+  });
+
+  const logger = new Logger("Bootstrap");
+  logger.warn(
     `Memory driver: issued a development API key for ${organizationId} — ${issued.plaintext}`,
   );
+  logger.warn(`Memory driver: sign in as operator@example.com with password ${password}`);
 }

@@ -11,6 +11,7 @@ import type {
   SignalFilters,
   SignalState,
 } from "../domain/signals/signal";
+import type { Role } from "../domain/identity/permissions";
 
 /**
  * Ports.
@@ -246,4 +247,118 @@ export interface ApiKeyRecord {
 export interface ApiKeyRepository {
   findByPrefix(prefix: string): Promise<ApiKeyRecord | null>;
   touchLastUsed(id: string, at: number): Promise<void>;
+}
+
+// ── Identity, access and accountability ─────────────────────────────────────
+
+export const USER_REPOSITORY = Symbol("UserRepository");
+export const REFRESH_TOKEN_REPOSITORY = Symbol("RefreshTokenRepository");
+export const AUDIT_LOG_REPOSITORY = Symbol("AuditLogRepository");
+
+export type MemberStatus = "active" | "invited" | "suspended";
+
+export interface UserRecord {
+  id: string;
+  email: string;
+  name: string;
+  passwordHash: string;
+  mfaEnabled: boolean;
+  createdAt: number;
+  lastActiveAt: number | null;
+  disabledAt: number | null;
+}
+
+export interface MembershipRecord {
+  id: string;
+  userId: string;
+  organizationId: string;
+  role: Role;
+  team: string;
+  status: MemberStatus;
+  joinedAt: number;
+}
+
+/** A user joined to their membership of one organization. */
+export interface MemberView extends MembershipRecord {
+  email: string;
+  name: string;
+  mfaEnabled: boolean;
+  lastActiveAt: number | null;
+}
+
+export interface UserRepository {
+  /** Lookup is by lower-cased email; the caller normalises. */
+  findByEmail(email: string): Promise<UserRecord | null>;
+  findById(id: string): Promise<UserRecord | null>;
+  /** Every organization this user belongs to, for the workspace switcher. */
+  membershipsOf(userId: string): Promise<MembershipRecord[]>;
+  membership(userId: string, organizationId: string): Promise<MembershipRecord | null>;
+  listMembers(organizationId: string): Promise<MemberView[]>;
+  touchLastActive(userId: string, at: number): Promise<void>;
+}
+
+export interface RefreshTokenRecord {
+  id: string;
+  userId: string;
+  organizationId: string;
+  tokenHash: string;
+  familyId: string;
+  issuedAt: number;
+  expiresAt: number;
+  revokedAt: number | null;
+}
+
+export interface RefreshTokenRepository {
+  create(record: RefreshTokenRecord): Promise<void>;
+  findByHash(tokenHash: string): Promise<RefreshTokenRecord | null>;
+  revoke(id: string, at: number): Promise<void>;
+  /**
+   * Revokes every token descended from one login.
+   *
+   * Called when an already-rotated token is presented, which is the signature of
+   * a stolen one. The legitimate holder is logged out too — the correct trade
+   * when the alternative is leaving an attacker with a live session.
+   */
+  revokeFamily(familyId: string, at: number): Promise<void>;
+}
+
+export type AuditStatus = "success" | "failure" | "denied";
+
+export interface AuditEntryRecord {
+  id: string;
+  organizationId: string;
+  timestamp: number;
+  actorUserId: string | null;
+  /** Denormalised so the row stays readable after the account is renamed. */
+  actorEmail: string;
+  actorName: string;
+  action: string;
+  resourceType: string;
+  resource: string;
+  status: AuditStatus;
+  ip: string | null;
+  userAgent: string | null;
+  metadata: Record<string, string>;
+}
+
+export interface AuditPage {
+  items: AuditEntryRecord[];
+  hasMore: boolean;
+  nextCursor: string | null;
+}
+
+export interface AuditQuery {
+  organizationId: string;
+  search?: string;
+  statuses?: AuditStatus[];
+  from?: number;
+  to?: number;
+  cursor?: string;
+  limit?: number;
+}
+
+/** Append-only. There is deliberately no update or delete. */
+export interface AuditLogRepository {
+  append(entry: AuditEntryRecord): Promise<void>;
+  list(query: AuditQuery): Promise<AuditPage>;
 }

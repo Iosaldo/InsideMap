@@ -27,10 +27,23 @@ import type {
   EventQuery,
   EventRepository,
   EventWriteResult,
+  AuditEntryRecord,
+  AuditLogRepository,
+  AuditPage,
+  AuditQuery,
+  AuditStatus,
+  MemberStatus,
+  MemberView,
+  MembershipRecord,
   ProcessConfigRecord,
   ProcessConfigRepository,
+  RefreshTokenRecord,
+  RefreshTokenRepository,
   SignalRepository,
+  UserRecord,
+  UserRepository,
 } from "../../ports";
+import type { Role } from "../../domain/identity/permissions";
 
 /**
  * PostgreSQL adapters.
@@ -800,4 +813,268 @@ export class PrismaApiKeyRepository implements ApiKeyRepository {
       data: { lastUsedAt: new Date(at) },
     });
   }
+}
+
+// ── Identity, access and accountability ─────────────────────────────────────
+
+const ROLE_TO_DB = {
+  owner: "OWNER",
+  admin: "ADMIN",
+  operator: "OPERATOR",
+  analyst: "ANALYST",
+  viewer: "VIEWER",
+} as const satisfies Record<Role, string>;
+
+const ROLE_FROM_DB: Record<string, Role> = invert(ROLE_TO_DB);
+
+const MEMBER_STATUS_TO_DB = {
+  active: "ACTIVE",
+  invited: "INVITED",
+  suspended: "SUSPENDED",
+} as const satisfies Record<MemberStatus, string>;
+
+const MEMBER_STATUS_FROM_DB: Record<string, MemberStatus> = invert(MEMBER_STATUS_TO_DB);
+
+const AUDIT_STATUS_TO_DB = {
+  success: "SUCCESS",
+  failure: "FAILURE",
+  denied: "DENIED",
+} as const satisfies Record<AuditStatus, string>;
+
+const AUDIT_STATUS_FROM_DB: Record<string, AuditStatus> = invert(AUDIT_STATUS_TO_DB);
+
+@Injectable()
+export class PrismaUserRepository implements UserRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async findByEmail(email: string): Promise<UserRecord | null> {
+    // Lower-cased by the caller; the unique index is what stops one person
+    // holding two accounts differing only in case.
+    const row = await this.prisma.user.findUnique({ where: { email: email.toLowerCase() } });
+    return row ? fromUserRow(row) : null;
+  }
+
+  async findById(id: string): Promise<UserRecord | null> {
+    const row = await this.prisma.user.findUnique({ where: { id } });
+    return row ? fromUserRow(row) : null;
+  }
+
+  async membershipsOf(userId: string): Promise<MembershipRecord[]> {
+    const rows = await this.prisma.membership.findMany({ where: { userId } });
+    return rows.map(fromMembershipRow);
+  }
+
+  async membership(userId: string, organizationId: string): Promise<MembershipRecord | null> {
+    const row = await this.prisma.membership.findUnique({
+      where: { userId_organizationId: { userId, organizationId } },
+    });
+    return row ? fromMembershipRow(row) : null;
+  }
+
+  async listMembers(organizationId: string): Promise<MemberView[]> {
+    const rows = await this.prisma.membership.findMany({
+      where: { organizationId },
+      include: { user: true },
+      orderBy: { user: { name: "asc" } },
+    });
+
+    return rows.map((row) => ({
+      ...fromMembershipRow(row),
+      email: row.user.email,
+      name: row.user.name,
+      mfaEnabled: row.user.mfaEnabled,
+      lastActiveAt: row.user.lastActiveAt?.getTime() ?? null,
+    }));
+  }
+
+  async touchLastActive(userId: string, at: number): Promise<void> {
+    await this.prisma.user.update({ where: { id: userId }, data: { lastActiveAt: new Date(at) } });
+  }
+}
+
+@Injectable()
+export class PrismaRefreshTokenRepository implements RefreshTokenRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async create(record: RefreshTokenRecord): Promise<void> {
+    await this.prisma.refreshToken.create({
+      data: {
+        id: record.id,
+        userId: record.userId,
+        organizationId: record.organizationId,
+        tokenHash: record.tokenHash,
+        familyId: record.familyId,
+        issuedAt: new Date(record.issuedAt),
+        expiresAt: new Date(record.expiresAt),
+        revokedAt: record.revokedAt === null ? null : new Date(record.revokedAt),
+      },
+    });
+  }
+
+  async findByHash(tokenHash: string): Promise<RefreshTokenRecord | null> {
+    const row = await this.prisma.refreshToken.findUnique({ where: { tokenHash } });
+    if (!row) return null;
+
+    return {
+      id: row.id,
+      userId: row.userId,
+      organizationId: row.organizationId,
+      tokenHash: row.tokenHash,
+      familyId: row.familyId,
+      issuedAt: row.issuedAt.getTime(),
+      expiresAt: row.expiresAt.getTime(),
+      revokedAt: row.revokedAt?.getTime() ?? null,
+    };
+  }
+
+  async revoke(id: string, at: number): Promise<void> {
+    // `revokedAt: null` in the predicate keeps the first revocation authoritative
+    // rather than moving the timestamp on every later attempt.
+    await this.prisma.refreshToken.updateMany({
+      where: { id, revokedAt: null },
+      data: { revokedAt: new Date(at) },
+    });
+  }
+
+  async revokeFamily(familyId: string, at: number): Promise<void> {
+    await this.prisma.refreshToken.updateMany({
+      where: { familyId, revokedAt: null },
+      data: { revokedAt: new Date(at) },
+    });
+  }
+}
+
+/**
+ * The audit log.
+ *
+ * Only `create` and `findMany` are implemented, and that is the design: there is
+ * no update path and no delete path anywhere in the application, so no code
+ * change short of a deliberate one can rewrite history.
+ */
+@Injectable()
+export class PrismaAuditLogRepository implements AuditLogRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async append(entry: AuditEntryRecord): Promise<void> {
+    await this.prisma.auditLog.create({
+      data: {
+        id: entry.id,
+        organizationId: entry.organizationId,
+        timestamp: BigInt(Math.trunc(entry.timestamp)),
+        actorUserId: entry.actorUserId,
+        actorEmail: entry.actorEmail,
+        actorName: entry.actorName,
+        action: entry.action,
+        resourceType: entry.resourceType,
+        resource: entry.resource,
+        status: AUDIT_STATUS_TO_DB[entry.status] as never,
+        ip: entry.ip,
+        userAgent: entry.userAgent,
+        metadata: entry.metadata as Prisma.InputJsonValue,
+      },
+    });
+  }
+
+  async list(query: AuditQuery): Promise<AuditPage> {
+    const limit = clampLimit(query.limit);
+    const cursor = query.cursor ? decodeCursor(query.cursor) : null;
+    const search = query.search?.trim();
+
+    const rows = await this.prisma.auditLog.findMany({
+      where: {
+        organizationId: query.organizationId,
+        ...(query.from !== undefined || query.to !== undefined
+          ? {
+              timestamp: {
+                ...(query.from !== undefined ? { gte: BigInt(Math.trunc(query.from)) } : {}),
+                ...(query.to !== undefined ? { lte: BigInt(Math.trunc(query.to)) } : {}),
+              },
+            }
+          : {}),
+        ...(query.statuses?.length
+          ? { status: { in: query.statuses.map((s) => AUDIT_STATUS_TO_DB[s]) as never } }
+          : {}),
+        // Both predicates are disjunctions and both must hold; written as two
+        // `OR` keys the second would silently overwrite the first.
+        AND: [
+          ...(search
+            ? [
+                {
+                  OR: [
+                    { action: { contains: search, mode: "insensitive" as const } },
+                    { resource: { contains: search, mode: "insensitive" as const } },
+                    { actorEmail: { contains: search, mode: "insensitive" as const } },
+                    { actorName: { contains: search, mode: "insensitive" as const } },
+                  ],
+                },
+              ]
+            : []),
+          ...(cursor
+            ? [
+                {
+                  OR: [
+                    { timestamp: { lt: BigInt(cursor.timestamp) } },
+                    { timestamp: BigInt(cursor.timestamp), id: { lt: cursor.id } },
+                  ],
+                },
+              ]
+            : []),
+        ],
+      },
+      orderBy: [{ timestamp: "desc" }, { id: "desc" }],
+      take: limit + 1,
+    });
+
+    const hasMore = rows.length > limit;
+    const page = hasMore ? rows.slice(0, limit) : rows;
+    const last = page[page.length - 1];
+
+    return {
+      items: page.map((row) => ({
+        id: row.id,
+        organizationId: row.organizationId,
+        timestamp: Number(row.timestamp),
+        actorUserId: row.actorUserId,
+        actorEmail: row.actorEmail,
+        actorName: row.actorName,
+        action: row.action,
+        resourceType: row.resourceType,
+        resource: row.resource,
+        status: AUDIT_STATUS_FROM_DB[row.status] ?? "success",
+        ip: row.ip,
+        userAgent: row.userAgent,
+        metadata: (row.metadata ?? {}) as Record<string, string>,
+      })),
+      hasMore,
+      nextCursor:
+        hasMore && last ? encodeCursor({ timestamp: Number(last.timestamp), id: last.id }) : null,
+    };
+  }
+}
+
+function fromUserRow(row: Prisma.UserGetPayload<Record<string, never>>): UserRecord {
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    passwordHash: row.passwordHash,
+    mfaEnabled: row.mfaEnabled,
+    createdAt: row.createdAt.getTime(),
+    lastActiveAt: row.lastActiveAt?.getTime() ?? null,
+    disabledAt: row.disabledAt?.getTime() ?? null,
+  };
+}
+
+function fromMembershipRow(
+  row: Prisma.MembershipGetPayload<Record<string, never>>,
+): MembershipRecord {
+  return {
+    id: row.id,
+    userId: row.userId,
+    organizationId: row.organizationId,
+    role: ROLE_FROM_DB[row.role] ?? "viewer",
+    team: row.team,
+    status: MEMBER_STATUS_FROM_DB[row.status] ?? "active",
+    joinedAt: row.joinedAt.getTime(),
+  };
 }
