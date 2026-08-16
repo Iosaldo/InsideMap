@@ -260,7 +260,18 @@ export function UncertaintyValue({
 
 /* -------------------------------------------------------------- sla meter -- */
 
-export function SlaMeter({ value, target = 99 }: { value: number; target?: number }) {
+export function SlaMeter({
+  value,
+  target = 99,
+}: {
+  /** Null when no SLA target is configured, or nothing reported a duration. */
+  value: number | null;
+  target?: number;
+}) {
+  // Nothing to fill and nothing to breach: an unmeasured obligation is not a
+  // failed one, and a bar at 0% would claim it was.
+  if (value == null) return <span className="text-xs text-faint-foreground">—</span>;
+
   const breaching = value < target;
   return (
     <div className="flex items-center gap-2">

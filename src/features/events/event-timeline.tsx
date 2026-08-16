@@ -361,14 +361,14 @@ function EventRow({
         data-numeric
         className={cn(
           "w-16 shrink-0 text-right tabular-nums",
-          event.durationMs > 5000 ? "text-warn" : "text-muted-foreground",
+          (event.durationMs ?? 0) > 5000 ? "text-warn" : "text-muted-foreground",
         )}
       >
         {formatDuration(event.durationMs)}
       </span>
 
       <span className="hidden w-40 shrink-0 truncate font-mono text-2xs text-faint-foreground xl:block">
-        {event.correlationId}
+        {event.correlationId ?? "—"}
       </span>
     </button>
   );

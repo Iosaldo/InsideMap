@@ -6,10 +6,10 @@
   "license": "MIT",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "start": "node dist/main.js",
-    "start:worker": "node dist/worker.js",
-    "dev": "tsx watch src/main.ts",
-    "dev:worker": "tsx watch src/worker.ts",
+    "start": "node dist/src/main.js",
+    "start:worker": "node dist/src/worker.js",
+    "dev": "node --watch -r @swc-node/register src/main.ts",
+    "dev:worker": "node --watch -r @swc-node/register src/worker.ts",
     "typecheck": "tsc --noEmit",
     "lint": "eslint src test",
     "test": "vitest run",
@@ -43,6 +43,7 @@
   "devDependencies": {
     "@eslint/js": "^9.39.0",
     "@nestjs/testing": "^11.2.1",
+    "@swc-node/register": "^1.12.1",
     "@swc/core": "^1.10.0",
     "@types/express": "^5.0.0",
     "@types/node": "^22.13.0",

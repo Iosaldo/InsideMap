@@ -47,6 +47,10 @@ npm install
 PERSISTENCE_DRIVER=memory STREAM_DRIVER=memory npm run dev
 ```
 
+The memory driver starts empty, including of credentials, so it issues a
+development API key at boot and logs it. Copy that line — it is the only way to
+authenticate against a store that has no seed script.
+
 ```bash
 npm test
 ```
@@ -134,6 +138,13 @@ Stated here rather than left to be found:
 - **Process correlation is a deterministic prefix rule**, not the full
   correlation engine. It is stated as a rule and carries no confidence score,
   precisely so it is not mistaken for one.
+- **Read-side aggregates are computed in process**, from the window's events,
+  rather than as per-driver aggregate SQL. That is what keeps one implementation
+  shared by Postgres and memory — and what keeps the console's numbers and the
+  detectors' numbers from being computed twice by two code paths that can
+  disagree. It is sound only while the window is bounded, so it is: 30 days,
+  rejected rather than clamped. Moving the heaviest aggregates into SQL is the
+  right change once volume demands it, and the tests will not have to change.
 
 ## Next
 

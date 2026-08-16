@@ -93,7 +93,7 @@ export function ProcessNodePanel({
                 {unknown ? <Muted /> : `${formatNumber(node.throughputPerMin, { compact: true })}/min`}
               </DefinitionRow>
               <DefinitionRow label="Share of duration">
-                {process && !unknown
+                {process?.avgDurationMs != null && !unknown
                   ? formatPercent((node.latencyMs / Math.max(1, process.avgDurationMs)) * 100, {
                       decimals: 0,
                     })

@@ -8,13 +8,27 @@ import type {
   Simulation,
   SimulationNodeOutcome,
 } from "@/types/simulation";
-import { notFound, request } from "./client";
+import { API_MODE, ApiError, notFound, notImplemented, request } from "./client";
+
+/**
+ * Simulations have no endpoint. The queueing model lives in this file, and
+ * running it against a live estate would project from measurements the model has
+ * not been given — so it refuses rather than mixing the two.
+ */
+function gap(): never {
+  return notImplemented(
+    "Simulations",
+    "The simulation model has not been moved server-side.",
+  );
+}
 
 export function listSimulations(): Promise<Simulation[]> {
+  if (API_MODE === "http") gap();
   return request(() => [...SIMULATIONS].sort((a, b) => b.createdAt - a.createdAt));
 }
 
 export function getSimulation(id: string): Promise<Simulation> {
+  if (API_MODE === "http") gap();
   return request(() => {
     const simulation = SIMULATION_BY_ID.get(id);
     if (!simulation) notFound("simulation");
@@ -23,6 +37,7 @@ export function getSimulation(id: string): Promise<Simulation> {
 }
 
 export function getLeverLibrary(): Promise<ScenarioLever[]> {
+  if (API_MODE === "http") gap();
   return request(() => LEVER_LIBRARY.map((lever) => ({ ...lever })));
 }
 
@@ -46,13 +61,34 @@ function computeOutcome(input: RunSimulationInput) {
   const graph = PROCESS_GRAPHS[input.processId];
   if (!detail || !graph) notFound("process");
 
+  /**
+   * A simulation projects forward from a measured present. If the present was
+   * never measured — a silent collector, a process with no reported durations —
+   * there is nothing to project from, and substituting a plausible number would
+   * produce a forecast with an uncertainty band around a value nobody observed.
+   *
+   * Refusing is the only honest option, and it is the same rule the rest of the
+   * product follows: unknown is not zero.
+   */
+  if (detail.avgDurationMs === null) {
+    throw new ApiError(
+      "This process cannot be simulated",
+      422,
+      "unmeasurable_process",
+      `${detail.name} has reported no operation durations in this window, so there is no measured baseline to project from.`,
+    );
+  }
+
+  const baselineDurationMs = detail.avgDurationMs;
+  const baselineSlaTargetMs = detail.slaTargetMs;
+
   const active = input.levers.filter((lever) => lever.enabled);
   const traffic = active.find((l) => l.kind === "traffic-multiplier")?.value ?? 1;
   const capacity = active.find((l) => l.kind === "capacity-change")?.value ?? 1;
   const asyncQueue = active.some((l) => l.kind === "async-queue");
   const removedStep = active.find((l) => l.kind === "remove-step")?.target;
   const disabledDependency = active.find((l) => l.kind === "disable-dependency")?.target;
-  const slaTarget = active.find((l) => l.kind === "sla-target")?.value ?? detail.slaTargetMs;
+  const slaTarget = active.find((l) => l.kind === "sla-target")?.value ?? detail.slaTargetMs ?? 0;
   const retries = active.find((l) => l.kind === "retry-policy")?.value ?? 3;
 
   // Utilisation drives the non-linearity: latency is flat until the system runs
@@ -66,7 +102,7 @@ function computeOutcome(input: RunSimulationInput) {
   if (asyncQueue) latencyFactor *= 0.74;
   if (removedStep) {
     const node = graph.nodes.find((n) => n.id === removedStep);
-    const share = node ? node.data.latencyMs / Math.max(1, detail.avgDurationMs) : 0;
+    const share = node ? node.data.latencyMs / Math.max(1, baselineDurationMs) : 0;
     latencyFactor *= 1 - clamp(share, 0, 0.6);
   }
   if (disabledDependency) {
@@ -74,7 +110,7 @@ function computeOutcome(input: RunSimulationInput) {
     latencyFactor *= 1 - clamp((dep?.contributionPct ?? 0) / 100, 0, 0.5);
   }
 
-  const simulatedLatency = Math.round(detail.avgDurationMs * latencyFactor);
+  const simulatedLatency = Math.round(baselineDurationMs * latencyFactor);
   const simulatedThroughput = Math.round(detail.throughputPerMin * Math.min(traffic, capacity * 1.15));
 
   let errorRate = detail.errorRatePct * (1 + Math.max(0, utilisation - 0.8) * 9);
@@ -100,7 +136,7 @@ function computeOutcome(input: RunSimulationInput) {
       key: "latency",
       label: "Average duration",
       unit: "ms",
-      baseline: detail.avgDurationMs,
+      baseline: baselineDurationMs,
       simulated: simulatedLatency,
       uncertainty: Math.round(simulatedLatency * 0.09),
       polarity: "lower-is-better",
@@ -127,7 +163,11 @@ function computeOutcome(input: RunSimulationInput) {
       key: "sla-risk",
       label: "SLA breach risk",
       unit: "percent",
-      baseline: clamp(Math.round((detail.avgDurationMs / detail.slaTargetMs) ** 3 * 12), 0, 100),
+      baseline: clamp(
+        Math.round((baselineDurationMs / Math.max(1, baselineSlaTargetMs ?? 0)) ** 3 * 12),
+        0,
+        100,
+      ),
       simulated: slaRisk,
       uncertainty: Math.max(2, Math.round(slaRisk * 0.15)),
       polarity: "lower-is-better",
@@ -153,7 +193,7 @@ function computeOutcome(input: RunSimulationInput) {
   ];
 
   const nodeOutcomes: SimulationNodeOutcome[] = graph.nodes.map((node) => {
-    const share = node.data.latencyMs / Math.max(1, detail.avgDurationMs);
+    const share = node.data.latencyMs / Math.max(1, baselineDurationMs);
     const nodeFactor = latencyFactor * (share > 0.25 ? 1.25 : 0.95);
     const saturation = clamp(Math.round(utilisation * 100 * (share > 0.25 ? 1.3 : 0.8)), 2, 100);
     return {
@@ -197,6 +237,7 @@ function computeOutcome(input: RunSimulationInput) {
 }
 
 export function runSimulation(input: RunSimulationInput): Promise<Simulation> {
+  if (API_MODE === "http") gap();
   return request(
     () => {
       const { detail, metrics, nodeOutcomes, verdict, verdictLevel, latencyFactor } =
@@ -245,6 +286,7 @@ export function runSimulation(input: RunSimulationInput): Promise<Simulation> {
 
 /** Live preview used while the operator drags a lever, before committing a run. */
 export function previewSimulation(input: RunSimulationInput) {
+  if (API_MODE === "http") gap();
   const { metrics, nodeOutcomes, verdict, verdictLevel } = computeOutcome(input);
   return { metrics, nodeOutcomes, verdict, verdictLevel };
 }

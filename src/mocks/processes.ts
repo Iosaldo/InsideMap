@@ -750,7 +750,7 @@ export function buildProcessDetail(bp: ProcessBlueprint): ProcessDetail {
       polarity: "lower-is-better",
       threshold: bp.slaTargetMs * 1.5,
       delta: {
-        absolute: Math.round(summary.p95DurationMs * bp.degradation * 0.8),
+        absolute: Math.round((summary.p95DurationMs ?? 0) * bp.degradation * 0.8),
         percent: bp.degradation * 0.8,
         direction: bp.degradation > 0.05 ? "up" : "flat",
       },

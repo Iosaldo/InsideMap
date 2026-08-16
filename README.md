@@ -24,7 +24,18 @@ npm install
 npm run dev
 ```
 
-Then open <http://localhost:3000>. The app redirects to `/dashboard`.
+Then open <http://localhost:3000>.
+
+That runs against the bundled dataset — no backend, no database, no signup. To
+point the console at a real API instead:
+
+```bash
+cp .env.example .env.local     # set NEXT_PUBLIC_API_MODE, INSIGHTOS_API_URL, INSIGHTOS_API_KEY
+npm run build && npm run start
+```
+
+`NEXT_PUBLIC_API_MODE` is inlined at build time, so it has to be set for the
+build and not only for the run.
 
 | Script | Purpose |
 | --- | --- |
@@ -118,13 +129,31 @@ Components never call `fetch`. They use hooks in `hooks/use-insight-queries.ts`,
 which call modules in `lib/api/*.api.ts`, which call `request()` in
 `lib/api/client.ts`.
 
-Today `request()` resolves against the mock dataset. Pointing the app at a real
-REST API means changing the body of each `*.api.ts` function to call `http()`
-instead — the hooks, cache keys, optimistic updates and every component above
-them stay exactly as they are.
+Each `*.api.ts` function declares **both** paths — the mock and the HTTP call —
+and hands them to `resolve()`, which picks by `NEXT_PUBLIC_API_MODE`. The two
+implementations of an endpoint therefore sit side by side in one file and cannot
+drift apart unnoticed. The hooks, cache keys, optimistic updates and every
+component above them are identical in either mode.
+
+Six domains are wired to the live API: signals, events, processes, overview,
+integrations and search. The rest — recommendations, simulations, and everything
+under the organization (identity, members, audit, credentials) — have no
+endpoint yet, and against a real backend they **fail with `not_implemented`
+rather than quietly serving sample data**. Fabricated recommendations rendered
+beside measured error rates would be read as real ones, and that is the one
+mistake this product exists to refuse.
+
+### The credential never reaches the browser
+
+The platform API authenticates with an organization-scoped key that carries write
+scope, so the console calls its own route handler at `app/api/v1/[...path]` and
+that proxy attaches the credential server-side. Same-origin, no CORS preflight,
+nothing readable from client script. When user authentication lands the proxy
+forwards the signed-in user's token instead, and the console's transport does not
+change.
 
 ```
-component → hook (query keys, cache) → *.api.ts → client.ts → mock | HTTP
+component → hook (query keys, cache) → *.api.ts → client.ts → mock | HTTP → proxy → API
 ```
 
 Cache keys live in one place (`lib/api/query-keys.ts`) so invalidation can target

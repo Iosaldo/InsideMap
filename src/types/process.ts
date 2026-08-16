@@ -31,19 +31,31 @@ export interface ProcessSummary {
   owner: string;
   ownerTeam: string;
   status: HealthStatus;
-  healthScore: number;
-  healthDelta: number;
+  /**
+   * Null when nothing was observed in the window.
+   *
+   * A process whose collector has stopped reporting has no errors, no latency
+   * and no throughput. Its health is unmeasurable, which is a different
+   * statement from healthy and a different statement from failing — so it is a
+   * different value, not zero.
+   */
+  healthScore: number | null;
+  healthDelta: number | null;
   throughputPerMin: number;
-  avgDurationMs: number;
-  p95DurationMs: number;
+  /** Null when nothing in the window reported a duration. */
+  avgDurationMs: number | null;
+  p95DurationMs: number | null;
   errorRatePct: number;
-  slaCompliancePct: number;
-  slaTargetMs: number;
+  /** Null without a configured target: an unmeasured obligation is not a met one. */
+  slaCompliancePct: number | null;
+  slaTargetMs: number | null;
   volume24h: number;
   activeSignals: number;
-  openRecommendations: number;
+  /** Null while the recommendations domain does not exist; never a confident 0. */
+  openRecommendations: number | null;
   healthSeries: TimeSeriesPoint[];
-  lastEventAt: number;
+  /** Null when the process has never been observed. */
+  lastEventAt: number | null;
 }
 
 export interface ProcessNodeData extends Record<string, unknown> {

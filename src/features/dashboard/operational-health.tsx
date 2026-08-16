@@ -24,8 +24,11 @@ export function OperationalHealthPanel() {
   if (error) return <ErrorState error={error} onRetry={() => refetch()} compact />;
   if (!data) return null;
 
-  const delta = data.score - data.previousScore;
-  const deltaPercent = data.previousScore === 0 ? 0 : delta / data.previousScore;
+  // No comparison is possible without both ends of it. A delta against a window
+  // that measured nothing would be a movement from a number nobody observed.
+  const comparable = data.score !== null && data.previousScore !== null;
+  const delta = comparable ? data.score! - data.previousScore! : 0;
+  const deltaPercent = comparable && data.previousScore !== 0 ? delta / data.previousScore! : 0;
 
   return (
     <Card className="flex h-full min-w-0 flex-col">
@@ -48,16 +51,18 @@ export function OperationalHealthPanel() {
             <div className="space-y-1">
               <div className="flex items-baseline gap-2">
                 <span data-numeric className="text-2xl font-semibold leading-none tracking-[-0.02em]">
-                  {data.score}
+                  {data.score ?? "—"}
                 </span>
                 <span className="text-sm text-faint-foreground">/ 100</span>
               </div>
               <p className={cn("text-xs font-medium", STATUS_TONE[data.status])}>{data.statusLabel}</p>
-              <DeltaBadge
-                percent={deltaPercent}
-                direction={delta > 0 ? "up" : delta < 0 ? "down" : "flat"}
-                polarity="higher-is-better"
-              />
+              {comparable && (
+                <DeltaBadge
+                  percent={deltaPercent}
+                  direction={delta > 0 ? "up" : delta < 0 ? "down" : "flat"}
+                  polarity="higher-is-better"
+                />
+              )}
             </div>
           </div>
 
@@ -97,7 +102,7 @@ function Reference({
   emphasis,
 }: {
   label: string;
-  value: number;
+  value: number | null;
   emphasis?: boolean;
 }) {
   return (
@@ -107,7 +112,7 @@ function Reference({
         data-numeric
         className={cn("mt-0.5 text-sm tabular-nums", emphasis ? "font-semibold" : "text-muted-foreground")}
       >
-        {formatNumber(value, { decimals: value % 1 === 0 ? 0 : 1 })}
+        {formatNumber(value, { decimals: value != null && value % 1 !== 0 ? 1 : 0 })}
       </dd>
     </div>
   );

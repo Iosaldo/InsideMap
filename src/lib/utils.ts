@@ -57,7 +57,10 @@ export function average(values: readonly number[]) {
 }
 
 /** Case-insensitive substring match across a set of fields. */
-export function matchesSearch(query: string | undefined, ...fields: Array<string | undefined>) {
+export function matchesSearch(
+  query: string | undefined,
+  ...fields: Array<string | null | undefined>
+) {
   if (!query) return true;
   const q = query.trim().toLowerCase();
   if (!q) return true;

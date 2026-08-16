@@ -54,7 +54,8 @@ export interface Delta {
 export interface Metric {
   key: string;
   label: string;
-  value: number;
+  /** Null when the window held nothing to measure. */
+  value: number | null;
   unit: MetricUnit;
   delta?: Delta;
   polarity: TrendPolarity;
@@ -85,6 +86,14 @@ export interface Paginated<T> {
   page: number;
   pageSize: number;
   hasMore: boolean;
+  /**
+   * Opaque position for the next page, when the source is cursor-paginated.
+   *
+   * The events API is, because offsets shift under concurrent inserts and a
+   * client reading page two would silently skip or repeat rows. `page` and
+   * `total` stay for the surfaces that are genuinely offset-paged.
+   */
+  nextCursor?: string | null;
 }
 
 export interface Actor {

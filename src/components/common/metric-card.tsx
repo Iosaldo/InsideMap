@@ -30,8 +30,11 @@ export function MetricCard({
   onClick?: () => void;
   className?: string;
 }) {
+  // An unmeasured metric cannot breach a threshold. Treating null as 0 would
+  // light up every "lower-is-better" tile the moment a collector went quiet.
   const breaching =
     metric.threshold != null &&
+    metric.value != null &&
     (metric.polarity === "lower-is-better"
       ? metric.value > metric.threshold
       : metric.polarity === "higher-is-better"

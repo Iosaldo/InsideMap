@@ -146,7 +146,7 @@ function ProcessCard({ process }: { process: ProcessSummary }) {
                 {process.activeSignals} signals
               </Badge>
             )}
-            {process.openRecommendations > 0 && (
+            {(process.openRecommendations ?? 0) > 0 && (
               <Badge variant="outline">{process.openRecommendations} recommendations</Badge>
             )}
           </div>

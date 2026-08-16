@@ -6,6 +6,7 @@ import { NestFactory } from "@nestjs/core";
 import { AppModule } from "./app.module";
 import { configureApp, configureOpenApi } from "./bootstrap";
 import { AppConfigService } from "./config/config.service";
+import { seedMemoryCredential } from "./modules/auth/memory-credential";
 
 /**
  * API entrypoint.
@@ -25,6 +26,9 @@ async function bootstrap(): Promise<void> {
     // it is not served in production without an explicit decision.
     configureOpenApi(app, config.get("API_BASE_PATH"));
   }
+
+  // The in-memory driver starts empty, including of credentials.
+  seedMemoryCredential(app, config);
 
   // Lets Kubernetes and Docker stop the process without severing in-flight
   // requests, and gives Prisma and Redis a chance to close cleanly.

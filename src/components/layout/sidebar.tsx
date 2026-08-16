@@ -148,7 +148,7 @@ function NavLink({
 
 function OrganizationSwitcher() {
   const { organizationId, setOrganizationId, environment } = useAppState();
-  const { data: organizations } = useOrganizations();
+  const { data: organizations, isError } = useOrganizations();
   const current = organizations?.find((org) => org.id === organizationId) ?? organizations?.[0];
 
   return (
@@ -162,7 +162,9 @@ function OrganizationSwitcher() {
             {current?.name.slice(0, 2).toUpperCase() ?? "—"}
           </span>
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-xs font-medium">{current?.name ?? "Loading…"}</span>
+            <span className="block truncate text-xs font-medium">
+              {current?.name ?? (isError ? "No workspace" : "Loading…")}
+            </span>
             <span className="flex items-center gap-1 text-2xs capitalize text-faint-foreground">
               <StatusDot status={environment === "production" ? "normal" : "unknown"} size="sm" />
               {environment}
@@ -193,7 +195,7 @@ function OrganizationSwitcher() {
 }
 
 function UserCard() {
-  const { data: user } = useCurrentUser();
+  const { data: user, isError } = useCurrentUser();
   const { resolvedTheme, setTheme } = useTheme();
   const mounted = useMounted();
   const isDark = mounted ? resolvedTheme === "dark" : true;
@@ -207,8 +209,17 @@ function UserCard() {
         >
           <Avatar initials={user?.initials ?? "··"} tone={user?.avatarTone} />
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-xs font-medium">{user?.name ?? "Loading…"}</span>
-            <span className="block truncate text-2xs capitalize text-faint-foreground">{user?.role}</span>
+            {/*
+              A failed identity lookup is not a slow one. Against a backend
+              without user authentication there is no signed-in person to name,
+              and leaving "Loading…" on screen forever would say the opposite.
+            */}
+            <span className="block truncate text-xs font-medium">
+              {user?.name ?? (isError ? "Not signed in" : "Loading…")}
+            </span>
+            <span className="block truncate text-2xs capitalize text-faint-foreground">
+              {user?.role ?? (isError ? "No identity from this backend" : "")}
+            </span>
           </span>
         </button>
       </DropdownMenuTrigger>

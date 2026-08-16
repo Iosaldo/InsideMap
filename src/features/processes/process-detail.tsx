@@ -183,7 +183,11 @@ function OverviewTab({ process }: { process: NonNullable<ReturnType<typeof usePr
       series: process.latencySeries,
       unit: "ms" as const,
       color: "var(--chart-1)",
-      threshold: { value: process.slaTargetMs, label: "SLA target" },
+      // No configured target means no line to draw, rather than a line at zero.
+      threshold:
+        process.slaTargetMs == null
+          ? undefined
+          : { value: process.slaTargetMs, label: "SLA target" },
     },
     {
       title: "Throughput",

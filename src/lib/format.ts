@@ -10,6 +10,16 @@ import type { MetricUnit, Money } from "@/types/common";
 const LOCALE = "en-GB";
 const TZ = "UTC";
 
+/**
+ * The rendering of an absent measurement.
+ *
+ * Every numeric formatter accepts null and returns this. That is the whole
+ * mechanism behind "unknown is not zero" at the presentation layer: a value the
+ * platform could not measure arrives as null and renders as an em dash, and
+ * there is no code path that quietly turns it into a 0 on the way to the screen.
+ */
+export const UNMEASURED = "—";
+
 const compactNumber = new Intl.NumberFormat(LOCALE, {
   notation: "compact",
   maximumFractionDigits: 1,
@@ -21,8 +31,11 @@ const preciseNumber = new Intl.NumberFormat(LOCALE, {
   maximumFractionDigits: 1,
 });
 
-export function formatNumber(value: number, opts?: { compact?: boolean; decimals?: number }) {
-  if (!Number.isFinite(value)) return "—";
+export function formatNumber(
+  value: number | null | undefined,
+  opts?: { compact?: boolean; decimals?: number },
+) {
+  if (value == null || !Number.isFinite(value)) return UNMEASURED;
   if (opts?.compact && Math.abs(value) >= 10_000) return compactNumber.format(value);
   if (opts?.decimals != null) {
     return new Intl.NumberFormat(LOCALE, {
@@ -44,7 +57,11 @@ export function formatCurrency(money: Money, opts?: { compact?: boolean }) {
   }).format(money.amount);
 }
 
-export function formatPercent(value: number, opts?: { decimals?: number; signed?: boolean }) {
+export function formatPercent(
+  value: number | null | undefined,
+  opts?: { decimals?: number; signed?: boolean },
+) {
+  if (value == null || !Number.isFinite(value)) return UNMEASURED;
   const decimals = opts?.decimals ?? 1;
   const formatted = new Intl.NumberFormat(LOCALE, {
     minimumFractionDigits: decimals,
@@ -54,8 +71,8 @@ export function formatPercent(value: number, opts?: { decimals?: number; signed?
   return `${formatted}%`;
 }
 
-export function formatDuration(ms: number) {
-  if (!Number.isFinite(ms)) return "—";
+export function formatDuration(ms: number | null | undefined) {
+  if (ms == null || !Number.isFinite(ms)) return UNMEASURED;
   if (ms < 1) return `${(ms * 1000).toFixed(0)}µs`;
   if (ms < 1000) return `${Math.round(ms)}ms`;
   if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)}s`;
@@ -69,11 +86,17 @@ export function formatDuration(ms: number) {
   return m ? `${h}h ${m}m` : `${h}h`;
 }
 
-export function formatMinutes(minutes: number) {
-  return formatDuration(minutes * 60_000);
+export function formatMinutes(minutes: number | null | undefined) {
+  return formatDuration(minutes == null ? null : minutes * 60_000);
 }
 
-export function formatMetric(value: number, unit: MetricUnit, currency: Money["currency"] = "EUR") {
+export function formatMetric(
+  value: number | null | undefined,
+  unit: MetricUnit,
+  currency: Money["currency"] = "EUR",
+) {
+  if (value == null || !Number.isFinite(value)) return UNMEASURED;
+
   switch (unit) {
     case "ms":
       return formatDuration(value);
@@ -95,7 +118,8 @@ export function formatMetric(value: number, unit: MetricUnit, currency: Money["c
   }
 }
 
-export function formatBytes(bytes: number) {
+export function formatBytes(bytes: number | null | undefined) {
+  if (bytes == null || !Number.isFinite(bytes)) return UNMEASURED;
   const units = ["B", "KB", "MB", "GB", "TB"];
   let v = bytes;
   let i = 0;

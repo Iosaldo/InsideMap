@@ -21,13 +21,27 @@ import type {
   TeamMember,
   Webhook,
 } from "@/types/organization";
-import { request } from "./client";
+import { API_MODE, notImplemented, request } from "./client";
+
+/**
+ * The whole organization domain — identity, members, roles, audit, credentials —
+ * sits behind user authentication, RBAC and the audit log table, none of which
+ * exist server-side yet.
+ */
+function gap(): never {
+  return notImplemented(
+    "This workspace data",
+    "User authentication, RBAC and the audit log are not implemented server-side.",
+  );
+}
 
 export function getCurrentUser(): Promise<TeamMember> {
+  if (API_MODE === "http") gap();
   return request(() => CURRENT_USER);
 }
 
 export function listOrganizations(): Promise<Organization[]> {
+  if (API_MODE === "http") gap();
   return request(() => ORGANIZATIONS);
 }
 
@@ -38,6 +52,7 @@ export interface MemberQuery {
 }
 
 export function listMembers(query: MemberQuery = {}): Promise<TeamMember[]> {
+  if (API_MODE === "http") gap();
   return request(() =>
     TEAM_MEMBERS.filter((member) => {
       if (query.roles?.length && !query.roles.includes(member.role)) return false;
@@ -48,6 +63,7 @@ export function listMembers(query: MemberQuery = {}): Promise<TeamMember[]> {
 }
 
 export function getPermissionMatrix(): Promise<PermissionRow[]> {
+  if (API_MODE === "http") gap();
   return request(() => PERMISSION_MATRIX);
 }
 
@@ -60,6 +76,7 @@ export interface AuditQuery {
 }
 
 export function listAuditEntries(query: AuditQuery = {}): Promise<Paginated<AuditEntry>> {
+  if (API_MODE === "http") gap();
   return request(() => {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? PAGE_SIZE;
@@ -89,10 +106,12 @@ export function listAuditEntries(query: AuditQuery = {}): Promise<Paginated<Audi
 }
 
 export function listNotifications(): Promise<AppNotification[]> {
+  if (API_MODE === "http") gap();
   return request(() => [...NOTIFICATIONS].sort((a, b) => b.createdAt - a.createdAt));
 }
 
 export function markNotificationRead(id: string): Promise<AppNotification[]> {
+  if (API_MODE === "http") gap();
   return request(() => {
     const index = NOTIFICATIONS.findIndex((n) => n.id === id);
     if (index >= 0) NOTIFICATIONS[index] = { ...NOTIFICATIONS[index], read: true };
@@ -101,6 +120,7 @@ export function markNotificationRead(id: string): Promise<AppNotification[]> {
 }
 
 export function markAllNotificationsRead(): Promise<AppNotification[]> {
+  if (API_MODE === "http") gap();
   return request(() => {
     NOTIFICATIONS.forEach((notification, index) => {
       NOTIFICATIONS[index] = { ...notification, read: true };
@@ -110,9 +130,11 @@ export function markAllNotificationsRead(): Promise<AppNotification[]> {
 }
 
 export function listApiKeys(): Promise<ApiKey[]> {
+  if (API_MODE === "http") gap();
   return request(() => API_KEYS);
 }
 
 export function listWebhooks(): Promise<Webhook[]> {
+  if (API_MODE === "http") gap();
   return request(() => WEBHOOKS);
 }

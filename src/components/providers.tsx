@@ -19,8 +19,13 @@ export function Providers({ children }: { children: React.ReactNode }) {
             gcTime: 5 * 60_000,
             refetchOnWindowFocus: false,
             retry: (failureCount, error) => {
-              // Retrying a 403 or a 404 just delays the real answer.
-              if (error instanceof ApiError && (error.status === 403 || error.status === 404)) {
+              // Retrying a permanent answer just delays it. 403 and 404 will
+              // not change; neither will a 501 from a domain this backend does
+              // not implement.
+              if (
+                error instanceof ApiError &&
+                (error.status === 403 || error.status === 404 || error.status === 501)
+              ) {
                 return false;
               }
               return failureCount < 2;

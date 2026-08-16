@@ -6,7 +6,7 @@ import { SIGNALS } from "@/mocks/signals";
 import { SIMULATIONS } from "@/mocks/simulations";
 import { matchesSearch } from "@/lib/utils";
 import type { HealthStatus, Severity } from "@/types/common";
-import { request } from "./client";
+import { http, resolve, toQuery } from "./client";
 
 export type SearchGroup =
   | "processes"
@@ -43,8 +43,29 @@ export const SEARCH_GROUP_LABEL: Record<SearchGroup, string> = {
  * Caps matter: an operator typing "payment" should see the two processes and the
  * three signals, not eighty matching events pushing everything else off-screen.
  */
+/**
+ * The API searches the three domains it has: processes, signals and events.
+ * Recommendations, simulations, integrations and people join it when those
+ * endpoints exist — until then the palette is honestly smaller against a live
+ * backend than against the bundled dataset.
+ */
+interface WireSearchResult {
+  id: string;
+  group: "process" | "signal" | "event";
+  title: string;
+  subtitle: string;
+  href: string;
+  matchedOn: string;
+}
+
+const WIRE_GROUP: Record<WireSearchResult["group"], SearchGroup> = {
+  process: "processes",
+  signal: "signals",
+  event: "events",
+};
+
 export function search(query: string): Promise<SearchResult[]> {
-  return request(
+  return resolve(
     () => {
       if (!query.trim()) return [];
       const results: SearchResult[] = [];
@@ -137,6 +158,22 @@ export function search(query: string): Promise<SearchResult[]> {
       }
 
       return results;
+    },
+    async () => {
+      if (!query.trim()) return [];
+
+      const wire = await http<WireSearchResult[]>(`/search${toQuery({ q: query })}`);
+
+      return wire.map((result) => ({
+        id: result.id,
+        group: WIRE_GROUP[result.group],
+        title: result.title,
+        // The API names the field each hit matched on, so a result that looks
+        // unrelated can be explained instead of quietly eroding trust in the
+        // palette.
+        subtitle: `${result.subtitle} · matched ${result.matchedOn}`,
+        href: result.href,
+      }));
     },
     { latencyFactor: 0.4 },
   );

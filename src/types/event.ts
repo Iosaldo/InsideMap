@@ -20,12 +20,15 @@ export interface OperationalEvent {
   timestamp: number;
   type: string;
   source: EventSource;
-  processId: string;
+  /** Null until correlation resolves a process for this event. */
+  processId: string | null;
   processName: string;
   status: EventStatus;
   severity: EventSeverity;
-  durationMs: number;
-  correlationId: string;
+  /** Null when the source reported no duration — not the same as instantaneous. */
+  durationMs: number | null;
+  /** Null when the event belongs to no wider unit of work. */
+  correlationId: string | null;
   actor?: string;
   message: string;
   payload: Record<string, unknown>;

@@ -85,13 +85,19 @@ export function EventDrawer({
                     <CopyableCode value={event.id} />
                   </DefinitionRow>
                   <DefinitionRow label="Correlation id">
-                    <CopyableCode value={event.correlationId} />
+                    {event.correlationId ? (
+                      <CopyableCode value={event.correlationId} />
+                    ) : (
+                      // Plenty of sources emit events that belong to no wider
+                      // unit of work; that is not a missing value to copy.
+                      <span className="text-2xs text-faint-foreground">Uncorrelated</span>
+                    )}
                   </DefinitionRow>
                   <DefinitionRow label="Timestamp">
                     <span className="font-mono text-2xs">{formatDateTime(event.timestamp)} UTC</span>
                   </DefinitionRow>
                   <DefinitionRow label="Processing duration">
-                    <span className={cn(event.durationMs > 5000 && "text-warn")}>
+                    <span className={cn((event.durationMs ?? 0) > 5000 && "text-warn")}>
                       {formatDuration(event.durationMs)}
                     </span>
                   </DefinitionRow>

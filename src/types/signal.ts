@@ -51,7 +51,8 @@ export interface Signal {
   detectedAt: number;
   lastSeenAt: number;
   durationMinutes: number;
-  processId: string;
+  /** Null when correlation has not resolved a process for the condition. */
+  processId: string | null;
   processName: string;
   summary: string;
   evidence: Evidence[];

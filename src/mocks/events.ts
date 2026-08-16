@@ -551,6 +551,7 @@ const RAW_EVENTS = GENERATED.map((g) => g.event).sort((a, b) => b.timestamp - a.
 function correlate(events: OperationalEvent[]): OperationalEvent[] {
   const byProcess = new Map<string, OperationalEvent[]>();
   for (const event of events) {
+    if (event.processId === null) continue;
     const list = byProcess.get(event.processId) ?? [];
     list.push(event);
     byProcess.set(event.processId, list);
@@ -589,7 +590,7 @@ function correlate(events: OperationalEvent[]): OperationalEvent[] {
     if (event.processId === "proc_payment_processing" && event.status !== "success") {
       event.signalIds = ["sig_pay_latency_drift"];
     }
-    if (event.type === "ledger.write" && event.durationMs > 200) {
+    if (event.type === "ledger.write" && (event.durationMs ?? 0) > 200) {
       event.signalIds = ["sig_ledger_lock_wait"];
     }
     if (event.processId === "proc_invoice_generation" && event.type === "invoice.queued") {

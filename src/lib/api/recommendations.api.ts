@@ -8,7 +8,19 @@ import type {
   Recommendation,
   RecommendationFilters,
 } from "@/types/recommendation";
-import { notFound, request } from "./client";
+import { notFound, notImplemented, request, API_MODE } from "./client";
+
+/**
+ * Recommendations have no endpoint: the domain model and the human approval
+ * workflow are not built, and `recordDecision` additionally needs a real actor
+ * identity for its audit record.
+ */
+function gap(): never {
+  return notImplemented(
+    "Recommendations",
+    "The recommendations domain and its approval workflow are not implemented server-side.",
+  );
+}
 
 export interface RecommendationQuery extends RecommendationFilters {
   limit?: number;
@@ -27,6 +39,7 @@ function applyFilters(items: Recommendation[], query: RecommendationQuery) {
 }
 
 export function listRecommendations(query: RecommendationQuery = {}) {
+  if (API_MODE === "http") gap();
   return request(() => {
     const filtered = applyFilters(RECOMMENDATIONS, query);
     /**
@@ -44,6 +57,7 @@ export function listRecommendations(query: RecommendationQuery = {}) {
 }
 
 export function getRecommendation(id: string): Promise<Recommendation> {
+  if (API_MODE === "http") gap();
   return request(() => {
     const rec = RECOMMENDATION_BY_ID.get(id);
     if (!rec) notFound("recommendation");
@@ -52,6 +66,7 @@ export function getRecommendation(id: string): Promise<Recommendation> {
 }
 
 export function listRecommendationEvidence(id: string): Promise<Signal[]> {
+  if (API_MODE === "http") gap();
   return request(() => {
     const rec = RECOMMENDATION_BY_ID.get(id);
     if (!rec) notFound("recommendation");
@@ -69,6 +84,7 @@ export interface DecisionInput {
 }
 
 export function recordDecision({ id, action, note, actor }: DecisionInput): Promise<Recommendation> {
+  if (API_MODE === "http") gap();
   return request(
     () => {
       const rec = RECOMMENDATION_BY_ID.get(id);

@@ -1,12 +1,15 @@
 import type { Metric, Money, Severity, TimeSeriesPoint } from "./common";
 
 export interface OperationalHealth {
-  score: number;
-  previousScore: number;
+  /** Null when nothing in the estate could be measured in the window. */
+  score: number | null;
+  /** Null when the preceding window held nothing to compare against. */
+  previousScore: number | null;
   status: "healthy" | "healthy-with-risks" | "degraded" | "critical";
   statusLabel: string;
-  average7d: number;
-  average30d: number;
+  /** Null until the trailing means are computed server-side. */
+  average7d: number | null;
+  average30d: number | null;
   series: TimeSeriesPoint[];
   /** Per-dimension breakdown of how the composite score was reached. */
   contributions: Array<{
