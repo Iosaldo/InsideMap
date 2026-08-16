@@ -207,14 +207,26 @@ database blip into a rolling restart of every replica.
 
 ## Frontend integration notes
 
-The console currently runs on mock data behind `src/lib/api/client.ts`. Two small
-deltas when switching it to this API:
+The console currently runs on mock data behind `src/lib/api/client.ts`. Every
+call it makes is mapped to the endpoint that has to answer it in
+[`docs/frontend-backend-contract.md`](../../docs/frontend-backend-contract.md),
+including the field-level delta for `Signal` — the one pair where both sides
+already exist.
+
+Five deltas live in `client.ts`, so they are fixed once rather than per endpoint:
 
 1. **Error shape.** `http()` reads `code` and `detail` at the top level; this API
-   nests them under `error` per the specification. Adjust the parse in
-   `client.ts`.
+   nests them under `error` per the specification.
 2. **Success shape.** The frontend's `DataEnvelope` expects `generatedAt` at the
-   top level; here it is `meta.generatedAt`.
+   top level; here it is `meta.generatedAt`, and `http()` does not unwrap `data`
+   at all.
+3. **Pagination.** The frontend models offset pages with a total; this API is
+   cursor-paginated and returns no total. A product decision, not a parse fix.
+4. **Array parameters.** Filters are arrays in the frontend and
+   comma-separated strings here; `http()` has no query serializer.
+5. **Credentials.** A browser cannot hold an organization-scoped API key. Until
+   user auth exists, the console needs a server-side proxy to inject it.
 
-Both are single-line changes in that one file, which is exactly what its
-transport boundary was designed for.
+The first, second and fourth are contained changes in that one file, which is
+what the transport boundary was designed for. The third and fifth are decisions —
+both are argued out in the contract document.

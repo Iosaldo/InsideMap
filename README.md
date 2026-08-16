@@ -130,6 +130,11 @@ component → hook (query keys, cache) → *.api.ts → client.ts → mock | HTT
 Cache keys live in one place (`lib/api/query-keys.ts`) so invalidation can target
 a whole domain or a single entity without any component knowing the layout.
 
+Every call the console makes is mapped to the backend endpoint that has to answer
+it — with the transport deltas, the field-level differences and the order to
+build them in — in
+[`docs/frontend-backend-contract.md`](docs/frontend-backend-contract.md).
+
 ### Optimistic updates, deliberately asymmetric
 
 Acknowledging a signal updates the cache immediately — it is reversible and low
