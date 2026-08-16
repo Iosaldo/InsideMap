@@ -6,7 +6,9 @@ import { Check, ChevronsUpDown, LogOut, Moon, Sun, UserCog } from "lucide-react"
 import { useTheme } from "next-themes";
 
 import { NAV_SECTIONS, type NavItem } from "@/components/layout/navigation";
+import { BrandGlyph } from "@/components/common/brand-glyph";
 import { StatusDot } from "@/components/common/status-indicator";
+import { ThemeToggle } from "@/components/common/theme-toggle";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -92,12 +94,7 @@ function BrandMark() {
         className="group flex items-center gap-2 rounded outline-none focus-visible:outline-2 focus-visible:outline-ring"
       >
         <span className="relative flex size-5 items-center justify-center">
-          <svg viewBox="0 0 20 20" className="size-5" aria-hidden>
-            <rect x="0.75" y="0.75" width="18.5" height="18.5" rx="4.5" className="fill-primary/12 stroke-primary/35" strokeWidth="1.5" />
-            <circle cx="10" cy="10" r="2" className="fill-primary" />
-            <circle cx="10" cy="10" r="5.25" className="stroke-primary/55" strokeWidth="1.25" fill="none" />
-            <path d="M10 2.5 L10 4.75" className="stroke-primary" strokeWidth="1.5" strokeLinecap="round" />
-          </svg>
+          <BrandGlyph />
         </span>
         <span className="text-[0.8125rem] font-semibold tracking-[0.14em]">INSIGHTOS</span>
       </Link>
@@ -254,11 +251,7 @@ export function SidebarRail({ className }: { className?: string }) {
         aria-label="InsightOS overview"
         className="flex h-12 shrink-0 items-center justify-center"
       >
-        <svg viewBox="0 0 20 20" className="size-5" aria-hidden>
-          <rect x="0.75" y="0.75" width="18.5" height="18.5" rx="4.5" className="fill-primary/12 stroke-primary/35" strokeWidth="1.5" />
-          <circle cx="10" cy="10" r="2" className="fill-primary" />
-          <circle cx="10" cy="10" r="5.25" className="stroke-primary/55" strokeWidth="1.25" fill="none" />
-        </svg>
+        <BrandGlyph probe={false} />
       </Link>
 
       <nav aria-label="Primary" className="flex min-h-0 flex-1 flex-col items-center gap-0.5 overflow-y-auto py-1">
@@ -284,30 +277,9 @@ export function SidebarRail({ className }: { className?: string }) {
       </nav>
 
       <div className="shrink-0 py-2">
-        <ThemeToggleCompact />
+        <ThemeToggle />
       </div>
     </aside>
-  );
-}
-
-/**
- * The resolved theme is unknowable on the server, so the icon stays fixed until
- * after mount. Branching before then is a guaranteed hydration mismatch.
- */
-function ThemeToggleCompact() {
-  const { resolvedTheme, setTheme } = useTheme();
-  const mounted = useMounted();
-  const isDark = mounted ? resolvedTheme === "dark" : true;
-
-  return (
-    <Button
-      variant="ghost"
-      size="icon-sm"
-      aria-label={`Switch to ${isDark ? "light" : "dark"} appearance`}
-      onClick={() => setTheme(isDark ? "light" : "dark")}
-    >
-      {isDark ? <Sun /> : <Moon />}
-    </Button>
   );
 }
 
