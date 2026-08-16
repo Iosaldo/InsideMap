@@ -1,0 +1,108 @@
+# Local stack: `docker compose up`.
+#
+# The API and the worker run as separate services from one image. That split is
+# not ceremony — detection is bursty and CPU-bound, and running it in the API
+# process would let a spike in event volume add latency to ingestion.
+
+name: insightos
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: insightos
+      POSTGRES_PASSWORD: insightos
+      POSTGRES_DB: insightos
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      # Dependants wait for readiness, not merely for the container to exist —
+      # Postgres accepts connections several seconds after the process starts.
+      test: ["CMD-SHELL", "pg_isready -U insightos -d insightos"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    # AOF so queued-but-unprocessed events survive a restart of this container.
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  migrate:
+    build:
+      context: .
+      target: runtime
+    command: ["npx", "prisma", "migrate", "deploy"]
+    environment:
+      DATABASE_URL: postgresql://insightos:insightos@postgres:5432/insightos?schema=public
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Runs once and exits; api and worker wait for it to succeed so neither ever
+    # starts against a schema that has not been applied.
+    restart: "no"
+
+  api:
+    build:
+      context: .
+      target: runtime
+    command: ["node", "dist/main.js"]
+    environment:
+      NODE_ENV: production
+      PORT: 4000
+      DATABASE_URL: postgresql://insightos:insightos@postgres:5432/insightos?schema=public
+      REDIS_URL: redis://redis:6379
+      PERSISTENCE_DRIVER: postgres
+      STREAM_DRIVER: redis
+      CORS_ORIGIN: http://localhost:3000
+      # Development-only values. Production secrets come from the platform's
+      # secret store, never from a compose file.
+      JWT_SECRET: local-development-only-secret-not-for-production
+      JWT_REFRESH_SECRET: local-development-only-refresh-secret-differs
+      LOG_LEVEL: info
+    ports:
+      - "4000:4000"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+
+  worker:
+    build:
+      context: .
+      target: runtime
+    command: ["node", "dist/worker.js"]
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://insightos:insightos@postgres:5432/insightos?schema=public
+      REDIS_URL: redis://redis:6379
+      PERSISTENCE_DRIVER: postgres
+      STREAM_DRIVER: redis
+      JWT_SECRET: local-development-only-secret-not-for-production
+      JWT_REFRESH_SECRET: local-development-only-refresh-secret-differs
+      LOG_LEVEL: info
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+    # Consumer groups make this safe to scale: each message goes to exactly one
+    # consumer, and idempotency covers the redelivery case.
+    deploy:
+      replicas: 1
+
+volumes:
+  postgres-data:
+  redis-data:
