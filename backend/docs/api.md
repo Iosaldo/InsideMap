@@ -43,7 +43,7 @@ bodies never contain stack traces.
 | `invalid_api_key` | 401 | Key unknown, revoked or expired — deliberately indistinguishable |
 | `invalid_signature` | 401 | Webhook signature missing, stale or wrong |
 | `permission_denied` | 403 | Credential lacks a required scope |
-| `not_found` / `signal_not_found` / `event_not_found` | 404 | Absent, or belongs to another tenant |
+| `not_found` / `signal_not_found` / `event_not_found` / `process_not_found` / `integration_not_found` | 404 | Absent, or belongs to another tenant |
 | `payload_too_large` | 413 | Body exceeds `MAX_EVENT_PAYLOAD_BYTES` |
 | `invalid_payload` | 422 | Body does not satisfy the event schema |
 | `rate_limited` | 429 | Organization quota exceeded |
@@ -52,7 +52,13 @@ bodies never contain stack traces.
 ## Authentication
 
 **API key** — `X-API-Key: iok_<prefix>_<secret>` (or `Authorization: Bearer`).
-Scopes: `events:write`, `signals:read`, `signals:write`.
+
+Scopes: `events:write`, `events:read`, `signals:read`, `signals:write`,
+`processes:read`.
+
+Read and write are separate scopes on purpose: a collector credential posting
+events has no business reading the organisation's history, and a console
+credential reading it has no business injecting events.
 
 **Webhook signature** — for provider deliveries, which cannot hold an API key.
 The integration handle appears in the URL and the HMAC proves the body.
@@ -191,6 +197,58 @@ they are separate kinds of claim, and no hypothesis is ever promoted to a cause.
 
 Records operator ownership. Requires `signals:write`. Acknowledgement survives
 re-detection — the engine updates the signal in place rather than reopening it.
+
+## Read endpoints
+
+All of these are window-scoped by `from` and `to` (epoch milliseconds),
+defaulting to the last 24 hours. A window wider than **30 days is rejected**, not
+clamped — silently narrowing a caller's range answers a question they did not
+ask and labels it as the one they did.
+
+Repeatable filters are comma-separated (`?severities=high,critical`). An empty
+value (`?severities=`) is a validation error rather than "no filter": it almost
+always means a client built the string wrong, and answering it with every row
+hides the bug.
+
+| Endpoint | Scope | Purpose |
+| --- | --- | --- |
+| `GET /events` | `events:read` | Cursor-paginated stream, newest first |
+| `GET /events/:id` | `events:read` | One event with payload and correlation group |
+| `GET /events/:id/related` | `events:read` | The correlation group, **oldest first** |
+| `GET /events/histogram` | `events:read` | Fixed-width buckets, empty ones included |
+| `GET /events/facets` | `events:read` | Distinct sources, types and process ids present |
+| `GET /processes` | `processes:read` | Observed health per process |
+| `GET /processes/:id` | `processes:read` | Detail, series, and the health decomposition |
+| `GET /processes/domains` | `processes:read` | Distinct domains |
+| `GET /processes/options` | `processes:read` | Id, name and status only |
+| `GET /overview/kpis` | `processes:read` | Headline metrics with deltas |
+| `GET /overview/health` | `processes:read` | Composite health, impact-weighted |
+| `GET /overview/risks` | `processes:read` + `signals:read` | Open signals by risk score |
+| `GET /overview/volume` | `processes:read` | Estate-wide event volume |
+| `GET /integrations` | `processes:read` | Sources and their ingestion health |
+| `GET /integrations/:id` | `processes:read` | One source, by handle |
+| `GET /search?q=` | `processes:read` + `signals:read` | Processes, signals and events |
+| `GET /signals/category-counts` | `signals:read` | Open counts per category |
+| `GET /signals/:id/events` | `signals:read` + `events:read` | The events a signal cites |
+| `POST /signals/:id/mute` | `signals:write` | Suppress an expected condition |
+
+Three properties hold across every one of them, and they are the reason this
+API is worth trusting:
+
+**Unmeasured is null, never zero.** A process that reported nothing returns
+`healthScore: null` and `status: "unknown"`. A source that has gone silent
+reports `unknown` health, not `critical` — silence is an absence of measurement,
+not a measurement of failure. `slaCompliancePct` is null without a configured
+target, because an unmeasured obligation is not a met one.
+
+**A field whose domain does not exist is absent, not zero.** There is no
+`openRecommendations` on a process, because recommendations do not exist yet. An
+absent field is a question the client can decline to ask; a zero is an answer.
+
+**Derived at read time, from the same code the detectors use.** Process metrics
+come from `computeObservations` — the function that builds the windows detectors
+judge — so a process page and the detector that fired on it cannot disagree about
+what happened. There is no summary table to fall out of date.
 
 ## Health
 

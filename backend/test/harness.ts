@@ -1,6 +1,8 @@
 import { Test } from "@nestjs/testing";
 import type { INestApplication } from "@nestjs/common";
 
+import type { ProcessConfigRecord } from "../src/ports";
+
 /**
  * End-to-end harness.
  *
@@ -25,6 +27,8 @@ export interface Harness {
   close: () => Promise<void>;
   /** Registers a second tenant, for isolation tests. */
   addTenant: (organizationId: string) => Promise<{ apiKey: string }>;
+  /** Writes a process configuration, which has no API of its own yet. */
+  seedProcess: (record: Partial<ProcessConfigRecord> & { scopeKey: string }) => void;
 }
 
 export async function createHarness(options: { scopes?: string[] } = {}): Promise<Harness> {
@@ -40,7 +44,7 @@ export async function createHarness(options: { scopes?: string[] } = {}): Promis
   const { configureApp } = await import("../src/bootstrap");
   const { AppConfigService } = await import("../src/config/config.service");
   const { ApiKeyService } = await import("../src/modules/auth/api-key.service");
-  const { MemoryApiKeyRepository } = await import(
+  const { MemoryApiKeyRepository, MemoryProcessConfigRepository } = await import(
     "../src/infrastructure/memory/memory.adapters"
   );
   const { EventWorkerService } = await import("../src/modules/processing/event-worker.service");
@@ -53,9 +57,16 @@ export async function createHarness(options: { scopes?: string[] } = {}): Promis
 
   const apiKeys = app.get(ApiKeyService);
   const repository = app.get(MemoryApiKeyRepository);
+  const processConfigs = app.get(MemoryProcessConfigRepository);
   const worker = app.get(EventWorkerService);
 
-  const scopes = options.scopes ?? ["events:write", "signals:read", "signals:write"];
+  const scopes = options.scopes ?? [
+    "events:write",
+    "events:read",
+    "signals:read",
+    "signals:write",
+    "processes:read",
+  ];
   const organizationId = "org_primary";
   const webhookSecret = "whsec_test_secret_value";
 
@@ -95,6 +106,24 @@ export async function createHarness(options: { scopes?: string[] } = {}): Promis
     },
     async close() {
       await app.close();
+    },
+    seedProcess(record) {
+      const slug = record.slug ?? record.scopeKey.split(":").pop() ?? record.scopeKey;
+      processConfigs.seed({
+        id: record.id ?? `pcfg_${slug}`,
+        organizationId: record.organizationId ?? organizationId,
+        scopeKey: record.scopeKey,
+        slug,
+        displayName: record.displayName ?? slug,
+        domain: record.domain ?? "Unassigned",
+        owner: record.owner ?? "Unassigned",
+        ownerTeam: record.ownerTeam ?? "Unassigned",
+        description: record.description ?? "",
+        businessImpact: record.businessImpact ?? 0.5,
+        slaTargetMs: record.slaTargetMs ?? null,
+        costPerFailure: record.costPerFailure ?? null,
+        currency: record.currency ?? "EUR",
+      });
     },
     async addTenant(otherOrganizationId: string) {
       tenantCounter += 1;

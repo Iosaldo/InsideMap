@@ -7,6 +7,7 @@ import {
   MemoryConditionStore,
   MemoryEventRepository,
   MemoryEventStream,
+  MemoryProcessConfigRepository,
   MemorySignalRepository,
 } from "./memory/memory.adapters";
 import {
@@ -14,6 +15,7 @@ import {
   PrismaBaselineStore,
   PrismaConditionStore,
   PrismaEventRepository,
+  PrismaProcessConfigRepository,
   PrismaSignalRepository,
 } from "./prisma/prisma.adapters";
 import { PrismaService } from "./prisma/prisma.service";
@@ -27,6 +29,7 @@ import {
   EVENT_REPOSITORY,
   EVENT_STREAM,
   ID_GENERATOR,
+  PROCESS_CONFIG_REPOSITORY,
   SIGNAL_REPOSITORY,
 } from "../ports";
 
@@ -50,11 +53,13 @@ function persistenceProviders(config: AppConfigService): Provider[] {
       MemoryBaselineStore,
       MemoryConditionStore,
       MemoryApiKeyRepository,
+      MemoryProcessConfigRepository,
       { provide: EVENT_REPOSITORY, useExisting: MemoryEventRepository },
       { provide: SIGNAL_REPOSITORY, useExisting: MemorySignalRepository },
       { provide: BASELINE_STORE, useExisting: MemoryBaselineStore },
       { provide: CONDITION_STORE, useExisting: MemoryConditionStore },
       { provide: API_KEY_REPOSITORY, useExisting: MemoryApiKeyRepository },
+      { provide: PROCESS_CONFIG_REPOSITORY, useExisting: MemoryProcessConfigRepository },
     ];
   }
 
@@ -65,11 +70,13 @@ function persistenceProviders(config: AppConfigService): Provider[] {
     PrismaBaselineStore,
     PrismaConditionStore,
     PrismaApiKeyRepository,
+    PrismaProcessConfigRepository,
     { provide: EVENT_REPOSITORY, useExisting: PrismaEventRepository },
     { provide: SIGNAL_REPOSITORY, useExisting: PrismaSignalRepository },
     { provide: BASELINE_STORE, useExisting: PrismaBaselineStore },
     { provide: CONDITION_STORE, useExisting: PrismaConditionStore },
     { provide: API_KEY_REPOSITORY, useExisting: PrismaApiKeyRepository },
+    { provide: PROCESS_CONFIG_REPOSITORY, useExisting: PrismaProcessConfigRepository },
   ];
 }
 
@@ -106,12 +113,18 @@ export class InfrastructureModule {
         BASELINE_STORE,
         CONDITION_STORE,
         API_KEY_REPOSITORY,
+        PROCESS_CONFIG_REPOSITORY,
         EVENT_STREAM,
         // Concrete classes are exported too so that seeding and tests can reach
         // adapter-specific helpers (`MemoryApiKeyRepository.seed`) without
         // weakening the port abstraction for application code.
         ...(config.get("PERSISTENCE_DRIVER") === "memory"
-          ? [MemoryApiKeyRepository, MemoryEventRepository, MemorySignalRepository]
+          ? [
+              MemoryApiKeyRepository,
+              MemoryEventRepository,
+              MemorySignalRepository,
+              MemoryProcessConfigRepository,
+            ]
           : [PrismaService]),
         ...(config.get("STREAM_DRIVER") === "memory" ? [MemoryEventStream] : [RedisEventStream]),
       ],

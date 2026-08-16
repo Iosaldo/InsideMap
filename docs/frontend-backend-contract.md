@@ -17,8 +17,9 @@ This document is the input to that rewrite.
 (`NEXT_PUBLIC_API_URL` overrides it), which is already the backend's base path.
 Every path below is relative to it.
 
-**Status today.** The console makes **42** distinct calls. **3** have a
-server-side counterpart, and one of those three is only a partial match.
+**Status today.** The console makes **42** distinct calls. **22** have a
+server-side counterpart; one of them (`acknowledgeSignal`) is a partial match.
+The remaining 20 are blocked on domain models that do not exist yet — see §5.
 
 ---
 
@@ -132,9 +133,9 @@ not fully satisfy the caller · **to build**.
 | `listSignals(query)` | `Signal[]` | `GET /signals` | **live** |
 | `getSignal(id)` | `Signal` | `GET /signals/:id` | **live** |
 | `acknowledgeSignal(id, actor)` | `Signal` | `POST /signals/:id/acknowledge` | **partial** |
-| `muteSignal(id)` | `Signal` | `POST /signals/:id/mute` | to build |
-| `listSignalEvents(id)` | `OperationalEvent[]` | `GET /signals/:id/events` | to build |
-| `listSignalCategoryCounts()` | `{ category, count }[]` | `GET /signals/category-counts` | to build |
+| `muteSignal(id)` | `Signal` | `POST /signals/:id/mute` | **live** |
+| `listSignalEvents(id)` | `OperationalEvent[]` | `GET /signals/:id/events` | **live** |
+| `listSignalCategoryCounts()` | `{ category, count }[]` | `GET /signals/category-counts` | **live** |
 
 `SignalQuery` maps cleanly onto the backend's `listQuerySchema`: `search`,
 `categories`, `severities`, `states`, `processIds`, `minConfidence`, `limit`
@@ -151,15 +152,16 @@ waiting**: this is the audit trail of an operator taking ownership.
 
 | Frontend call | Returns | Endpoint | Status |
 | --- | --- | --- | --- |
-| `listEvents(query)` | `DataEnvelope<Paginated<OperationalEvent>>` | `GET /events` | to build |
-| `getEvent(id)` | `OperationalEvent` | `GET /events/:id` | to build |
-| `listRelatedEvents(id)` | `OperationalEvent[]` | `GET /events/:id/related` | to build |
-| `getEventHistogram(query)` | `EventBucket[]` | `GET /events/histogram` | to build |
-| `listEventFacets()` | `{ sources, types }` | `GET /events/facets` | to build |
+| `listEvents(query)` | `DataEnvelope<Paginated<OperationalEvent>>` | `GET /events` | **live** |
+| `getEvent(id)` | `OperationalEvent` | `GET /events/:id` | **live** |
+| `listRelatedEvents(id)` | `OperationalEvent[]` | `GET /events/:id/related` | **live** |
+| `getEventHistogram(query)` | `EventBucket[]` | `GET /events/histogram` | **live** |
+| `listEventFacets()` | `{ sources, types, processIds }` | `GET /events/facets` | **live** |
 
 Write-side ingestion (`POST /events`, `POST /webhooks/:source/:integrationId`)
-is live, but the console never writes events — it only reads them. The read side
-does not exist.
+was already live; the read side now exists beside it, behind a separate
+`events:read` scope so a collector credential cannot read an organisation's
+history and a console credential cannot inject events.
 
 `EventQuery` → query params: `search`, `sources`, `processIds`, `types`,
 `statuses`, `severities`, `from`, `to` (epoch ms), plus pagination per §1.3.
@@ -180,17 +182,22 @@ Two shape notes:
 
 | Frontend call | Returns | Endpoint | Status |
 | --- | --- | --- | --- |
-| `listProcesses(params)` | `ProcessSummary[]` | `GET /processes` | to build |
-| `getProcess(id)` | `ProcessDetail` | `GET /processes/:id` | to build |
-| `getProcessGraph(id)` | `ProcessGraph` | `GET /processes/:id/graph` | to build |
-| `listProcessDomains()` | `string[]` | `GET /processes/domains` | to build |
-| `listProcessOptions()` | `{ id, name, status }[]` | `GET /processes/options` | to build |
+| `listProcesses(params)` | `ProcessSummary[]` | `GET /processes` | **live** |
+| `getProcess(id)` | `ProcessDetail` | `GET /processes/:id` | **live** |
+| `getProcessGraph(id)` | `ProcessGraph` | `GET /processes/:id/graph` | blocked |
+| `listProcessDomains()` | `string[]` | `GET /processes/domains` | **live** |
+| `listProcessOptions()` | `{ id, name, status }[]` | `GET /processes/options` | **live** |
 
-The backend has a `ProcessConfig` table and a deterministic prefix rule for
-correlation, but no process *model*: no health score, no per-step contribution,
-no topology. `ProcessSummary.healthScore` and `ProcessGraph` have no server-side
-source today. This domain is blocked on the correlation engine, not merely
-unimplemented — sequence it accordingly.
+Health, throughput, latency, error rate and SLA compliance are now derived from
+the event log at read time — by the same `computeObservations` that builds the
+windows detectors judge, so a process page and the detector that fired on it
+cannot disagree. `ProcessConfig` gained the declarative descriptors the console
+needs (`slug`, `domain`, `owner`, `ownerTeam`, `description`).
+
+**`ProcessGraph` remains blocked.** Topology, per-step contribution and
+dependency edges are what the correlation engine produces; there is no honest
+way to derive them from a prefix rule, and inventing a shape would be worse than
+the gap.
 
 `ProcessListParams.sort` is `{ key: keyof ProcessSummary, direction }`. Do not
 map that to a free-text `?sort=` parameter: an allow-list of sortable columns is
@@ -240,28 +247,31 @@ transcription:
 
 | Frontend call | Returns | Endpoint | Status |
 | --- | --- | --- | --- |
-| `getOverviewKpis()` | `Metric[]` | `GET /overview/kpis` | to build |
-| `getOperationalHealth()` | `OperationalHealth` | `GET /overview/health` | to build |
-| `listEmergingRisks()` | `EmergingRisk[]` | `GET /overview/risks` | to build |
-| `getEventVolume()` | `EventBucket[]` | `GET /overview/volume` | to build |
+| `getOverviewKpis()` | `Metric[]` | `GET /overview/kpis` | **live** |
+| `getOperationalHealth()` | `OperationalHealth` | `GET /overview/health` | **live** |
+| `listEmergingRisks()` | `EmergingRisk[]` | `GET /overview/risks` | **live** |
+| `getEventVolume()` | `EventBucket[]` | `GET /overview/volume` | **live** |
 
-Every one of these is an aggregate over events, signals and processes. They are
-the *last* thing to build, not the first: each is derivable once its inputs
-exist, and building them early means building them twice. Note that
-`/overview/volume` and `/events/histogram` are the same query with different
-windows — implement one and parameterise it.
+Every one of these is an aggregate over the observations the process endpoints
+already expose — nothing is measured a second time by a second code path, so the
+KPI row and the process table cannot drift apart. `/overview/volume` and
+`/events/histogram` share one bucketing function, parameterised by window and
+bucket count.
 
 ### Integrations — `src/lib/api/integrations.api.ts`
 
 | Frontend call | Returns | Endpoint | Status |
 | --- | --- | --- | --- |
-| `listIntegrations(query)` | `Integration[]` | `GET /integrations` | to build |
-| `getIntegration(id)` | `Integration` | `GET /integrations/:id` | to build |
+| `listIntegrations(query)` | `Integration[]` | `GET /integrations` | **live** |
+| `getIntegration(id)` | `Integration` | `GET /integrations/:id` | **live** |
 
-The closest domain to shippable after signals. The backend already knows every
-integration by handle (webhook routing resolves `:integrationId`), and ingestion
-health — last event received, lag, failure rate — falls out of the events table
-without any new model.
+An integration is a **source that has delivered events**, so its state cannot go
+stale: connected because events arrived, disconnected because they stopped. A
+silent source reports `unknown` health, not `critical` — silence is an absence of
+measurement, not a measurement of failure.
+
+The trade-off, stated rather than hidden: a source configured but never used does
+not appear, because there is nothing truthful to say about its health.
 
 ### Organization — `src/lib/api/organization.api.ts`
 
@@ -290,12 +300,16 @@ console's key list should show prefix, scopes, creation and last use.
 
 | Frontend call | Returns | Endpoint | Status |
 | --- | --- | --- | --- |
-| `search(query)` | `SearchResult[]` | `GET /search?q=` | to build |
+| `search(query)` | `SearchResult[]` | `GET /search?q=` | **live** (3 of 5 groups) |
 
-Federated across processes, signals, events, recommendations and simulations —
-so it is only as good as the domains beneath it. Build it last, and give it a
-per-group result cap so one noisy domain cannot crowd out the rest of the
-palette.
+Federated across processes, signals and events. Recommendations and simulations
+join it when those domains exist — it is only as good as the domains beneath it.
+
+Capped at five results per group, so an organisation with 40,000 events and six
+processes still gets its processes back. Every result names the field it matched
+on, so a hit that looks unrelated can be explained rather than eroding trust in
+the palette. It requires read scope on **every** domain it searches: a partial
+result would make an authorization gap read as an empty index.
 
 ---
 
@@ -327,20 +341,77 @@ The vocabulary was mirrored deliberately and it held.
 
 ---
 
-## 4. Suggested order
+## 4. What the server side now returns that the console does not yet type
+
+The read endpoints follow one rule the frontend types do not yet allow for:
+**anything unmeasured is `null`, never a substituted zero, and a field whose
+domain does not exist is absent rather than zero.**
+
+| Field | Backend | Frontend today | Why |
+| --- | --- | --- | --- |
+| `healthScore`, `healthDelta` | `number \| null` | `number` | A process that reported nothing has unmeasurable health. Zero would invent a crisis; 100 would hide one. |
+| `slaCompliancePct` | `number \| null` | `number` | An unmeasured obligation is not a met obligation. |
+| `avgDurationMs`, `p95DurationMs` | `number \| null` | `number` | Null when nothing in the window reported a duration. |
+| `lastEventAt` | `number \| null` | `number` | Null when the process has never been observed. |
+| `errorRatePct` on an integration | `number \| null` | `number` | Null when the source delivered nothing to divide by. |
+| `openRecommendations` | **absent** | `number` | The domain does not exist. An absent field is a question the client can decline to ask; a zero is an answer. |
+| `healthContributions` | present on process detail | — | The decomposition behind the score, so the number can be argued with. Worth adopting. |
+| `unmeasurableProcessIds` | present on overview health | — | Named rather than averaged in. Worth adopting. |
+| `matchedOn` | present on every search result | — | Explains a hit that looks unrelated. Worth adopting. |
+
+Widening these types is the frontend's side of the work. Coercing at the
+boundary instead would move the lie into the API, which is the one place this
+system has been careful to keep it out of.
+
+Two more behaviours worth knowing before wiring up:
+
+- **Every read endpoint is window-scoped** via `from` / `to` (epoch ms),
+  defaulting to the last 24 hours and **rejecting** anything wider than 30 days
+  rather than clamping it. The window bound is what makes it safe to aggregate in
+  process — one implementation shared by both drivers, rather than hand-written
+  aggregate SQL per driver that could disagree with the detectors.
+- **New scopes.** `events:read` covers `/events/*`; `processes:read` covers
+  `/processes/*`, `/overview/*` and `/integrations/*`; `/search` requires
+  `processes:read` **and** `signals:read`. Keys issued before this change do not
+  carry them — reseed, or add the scopes to the existing row.
+
+---
+
+## 5. What is still blocked, and on what
+
+| Domain | Calls | Blocked on |
+| --- | --- | --- |
+| Recommendations | 4 | The domain model, and user auth for `recordDecision`'s actor |
+| Simulations | 5 | The domain model, plus the preview-latency decision below |
+| Organization (`/me`, members, permissions, audit, notifications, keys, webhooks) | 10 | User authentication, RBAC and the audit log table |
+| `getProcessGraph` | 1 | The correlation engine — topology cannot be derived from a prefix rule |
+
+That is 20 calls. None of them is blocked on effort alone: each needs a domain
+model whose shape is a product decision, and the schema deliberately does not
+sketch tables ahead of the code that reads them.
+
+The one design question already visible in simulations: `previewSimulation`
+fires continuously while a lever moves, so a network round trip per drag is not
+acceptable. Either the model runs in two places — two implementations to keep in
+agreement, whose failure mode is a preview that disagrees with the saved run — or
+preview stays client-side and only `runSimulation` persists. Keeping one
+implementation server-side and debouncing the client is the recommendation.
+
+---
+
+## 6. Suggested order
 
 1. **Transport** (§1.1, §1.2, §1.4) plus the BFF proxy (§1.5). One file, no new
    endpoints, and nothing else can be verified end to end until it is done.
-2. **Signals.** Switch `signals.api.ts` to `http()` against the live endpoints.
-   Three calls work immediately; the remaining three are small additions to an
-   existing controller. This is the proof that the boundary holds.
-3. **Integrations.** Second-cheapest, and it exercises a domain the frontend has
-   never seen real data for.
-4. **Events read side.** Requires the pagination decision (§1.3) first.
-5. **User auth, RBAC, audit log** — unblocks acknowledge attribution, decisions
+2. **Signals, events, processes, overview, integrations and search.** All six
+   domains now have endpoints; switching them over is frontend work plus the
+   type widening in §4. Signals first — it is the smallest, and it is the proof
+   that the boundary holds.
+3. **The pagination decision** (§1.3), which `/events` needs before its list can
+   be wired.
+4. **User auth, RBAC, audit log** — unblocks acknowledge attribution, decisions
    and the whole organization domain.
-6. **Correlation engine** → processes → recommendations → simulations.
-7. **Overview and search** last, once their inputs are real.
+5. **Correlation engine** → process graph → recommendations → simulations.
 
-Steps 1–3 are unblocked today. Everything from 5 down is sequenced by the
-backend roadmap in `backend/README.md`, not by frontend readiness.
+Steps 1–3 are unblocked today. Everything from 4 down is sequenced by the backend
+roadmap in `backend/README.md`, not by frontend readiness.

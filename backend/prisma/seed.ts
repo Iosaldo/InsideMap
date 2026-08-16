@@ -47,7 +47,13 @@ async function main(): Promise<void> {
       name: "local development",
       prefix: issued.prefix,
       hash: issued.hash,
-      scopes: ["events:write", "signals:read", "signals:write"],
+      scopes: [
+        "events:write",
+        "events:read",
+        "signals:read",
+        "signals:write",
+        "processes:read",
+      ],
       webhookSecret,
     },
   });
@@ -60,7 +66,13 @@ async function main(): Promise<void> {
       id: ids.generate("pcfg"),
       organizationId: organization.id,
       scopeKey: "process:checkout",
+      slug: "checkout",
       displayName: "Checkout",
+      domain: "Revenue",
+      owner: "Unassigned",
+      ownerTeam: "Payments",
+      description:
+        "Order capture through settlement. Every event whose type begins `checkout.` belongs here.",
       businessImpact: 0.9,
       slaTargetMs: 800,
       costPerFailure: "12.50",

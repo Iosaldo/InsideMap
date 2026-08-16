@@ -18,6 +18,8 @@ export type ErrorCode =
   | "not_found"
   | "signal_not_found"
   | "event_not_found"
+  | "process_not_found"
+  | "integration_not_found"
   | "rate_limited"
   | "clock_skew"
   | "internal_error";
@@ -69,9 +71,25 @@ export class AppError extends Error {
     );
   }
 
+  /**
+   * Resources with a code of their own.
+   *
+   * A client that can tell "this signal is gone" from "this process is gone"
+   * can react differently to each; one shared `not_found` forces it to parse
+   * the message, which is the one field explicitly allowed to change.
+   */
+  private static readonly SCOPED_NOT_FOUND = new Set([
+    "signal",
+    "event",
+    "process",
+    "integration",
+  ]);
+
   static notFound(resource: string): AppError {
-    const code: ErrorCode =
-      resource === "signal" ? "signal_not_found" : resource === "event" ? "event_not_found" : "not_found";
+    const code = (
+      AppError.SCOPED_NOT_FOUND.has(resource) ? `${resource}_not_found` : "not_found"
+    ) as ErrorCode;
+
     return new AppError(code, `${capitalize(resource)} not found`, 404, `No ${resource} matched the request.`);
   }
 

@@ -2,7 +2,7 @@ import { Injectable } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
 import { PrismaService } from "./prisma.service";
-import { clampLimit, decodeCursor, encodeCursor } from "../pagination";
+import { MAX_PAGE_SIZE, clampLimit, decodeCursor, encodeCursor } from "../pagination";
 import type { Baseline, BaselineMetric } from "../../domain/detection/baseline";
 import type {
   CanonicalEvent,
@@ -27,6 +27,8 @@ import type {
   EventQuery,
   EventRepository,
   EventWriteResult,
+  ProcessConfigRecord,
+  ProcessConfigRepository,
   SignalRepository,
 } from "../../ports";
 
@@ -175,6 +177,7 @@ export class PrismaEventRepository implements EventRepository {
   async list(query: EventQuery): Promise<EventPage> {
     const limit = clampLimit(query.limit);
     const cursor = query.cursor ? decodeCursor(query.cursor) : null;
+    const search = query.search?.trim();
 
     const rows = await this.prisma.event.findMany({
       where: {
@@ -188,16 +191,53 @@ export class PrismaEventRepository implements EventRepository {
             }
           : {}),
         ...(query.processId !== undefined ? { processId: query.processId } : {}),
+        ...(query.processIds?.length ? { processId: { in: query.processIds } } : {}),
         ...(query.sources?.length ? { source: { in: query.sources } } : {}),
-        // Keyset predicate: strictly older, or same instant with a lower id.
-        ...(cursor
+        ...(query.types?.length ? { eventType: { in: query.types } } : {}),
+        ...(query.outcomes?.length
+          ? { outcome: { in: query.outcomes.map((outcome) => OUTCOME_TO_DB[outcome]) as never } }
+          : {}),
+        ...(query.severities?.length
           ? {
-              OR: [
-                { timestamp: { lt: BigInt(cursor.timestamp) } },
-                { timestamp: BigInt(cursor.timestamp), id: { lt: cursor.id } },
-              ],
+              severity: {
+                in: query.severities.map(
+                  (severity) => EVENT_SEVERITY_TO_DB[severity],
+                ) as never,
+              },
             }
           : {}),
+        // Both the search predicate and the keyset predicate are disjunctions,
+        // and they must both hold. They are combined under AND rather than
+        // written as two `OR` keys, which would silently overwrite each other
+        // and page through unfiltered rows.
+        AND: [
+          // Substring, case-insensitive, across the fields an operator types
+          // into the filter bar. Deliberately not a ranked index — see
+          // `EventQuery`.
+          ...(search
+            ? [
+                {
+                  OR: [
+                    { eventType: { contains: search, mode: "insensitive" as const } },
+                    { message: { contains: search, mode: "insensitive" as const } },
+                    { correlationId: { contains: search, mode: "insensitive" as const } },
+                    { source: { contains: search, mode: "insensitive" as const } },
+                  ],
+                },
+              ]
+            : []),
+          // Keyset predicate: strictly older, or same instant with a lower id.
+          ...(cursor
+            ? [
+                {
+                  OR: [
+                    { timestamp: { lt: BigInt(cursor.timestamp) } },
+                    { timestamp: BigInt(cursor.timestamp), id: { lt: cursor.id } },
+                  ],
+                },
+              ]
+            : []),
+        ],
       },
       orderBy: [{ timestamp: "desc" }, { id: "desc" }],
       // One extra row answers "is there another page?" without a second count
@@ -215,6 +255,33 @@ export class PrismaEventRepository implements EventRepository {
       nextCursor:
         hasMore && last ? encodeCursor({ timestamp: Number(last.timestamp), id: last.id }) : null,
     };
+  }
+
+  async findByCorrelationId(
+    organizationId: string,
+    correlationId: string,
+    limit: number,
+  ): Promise<CanonicalEvent[]> {
+    const rows = await this.prisma.event.findMany({
+      where: { organizationId, correlationId },
+      // Ascending: a correlation group is a trace, and a trace reads forwards.
+      orderBy: [{ timestamp: "asc" }, { id: "asc" }],
+      take: clampLimit(limit),
+    });
+
+    return rows.map(fromEventRow);
+  }
+
+  async findByIds(organizationId: string, ids: readonly string[]): Promise<CanonicalEvent[]> {
+    if (ids.length === 0) return [];
+
+    const rows = await this.prisma.event.findMany({
+      // Bounded by the caller's id list, which the signal itself supplies.
+      where: { organizationId, id: { in: [...ids].slice(0, MAX_PAGE_SIZE) } },
+      orderBy: [{ timestamp: "asc" }, { id: "asc" }],
+    });
+
+    return rows.map(fromEventRow);
   }
 
   async markProcessingStatus(
@@ -419,6 +486,80 @@ export class PrismaSignalRepository implements SignalRepository {
       where: { organizationId, fingerprint, detectedAt: { gte: BigInt(Math.trunc(since)) } },
     });
   }
+
+  async countByCategory(
+    organizationId: string,
+    states: readonly SignalState[],
+  ): Promise<Array<{ category: SignalCategory; count: number }>> {
+    // Grouped in the database rather than by counting a fetched page: the page
+    // is bounded at 200, and a count taken from a truncated list is wrong in
+    // precisely the situation where the count matters.
+    const rows = await this.prisma.signal.groupBy({
+      by: ["category"],
+      where: {
+        organizationId,
+        ...(states.length > 0
+          ? { state: { in: states.map((state) => SIGNAL_STATE_TO_DB[state]) as never } }
+          : {}),
+      },
+      _count: { _all: true },
+    });
+
+    return rows
+      .map((row) => ({
+        category: CATEGORY_FROM_DB[row.category] ?? "anomaly",
+        count: row._count._all,
+      }))
+      .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category));
+  }
+}
+
+/**
+ * Process configuration.
+ *
+ * Read-only here. Configuration is written by an operator through a surface that
+ * does not exist yet, and a write path with no caller is a guess about an API
+ * nobody has designed.
+ */
+@Injectable()
+export class PrismaProcessConfigRepository implements ProcessConfigRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async list(organizationId: string): Promise<ProcessConfigRecord[]> {
+    const rows = await this.prisma.processConfig.findMany({
+      where: { organizationId },
+      orderBy: { displayName: "asc" },
+    });
+
+    return rows.map(fromProcessConfigRow);
+  }
+
+  async findById(organizationId: string, id: string): Promise<ProcessConfigRecord | null> {
+    const row = await this.prisma.processConfig.findFirst({ where: { id, organizationId } });
+    return row ? fromProcessConfigRow(row) : null;
+  }
+}
+
+function fromProcessConfigRow(
+  row: Prisma.ProcessConfigGetPayload<Record<string, never>>,
+): ProcessConfigRecord {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    scopeKey: row.scopeKey,
+    slug: row.slug,
+    displayName: row.displayName,
+    domain: row.domain,
+    owner: row.owner,
+    ownerTeam: row.ownerTeam,
+    description: row.description,
+    businessImpact: row.businessImpact,
+    slaTargetMs: row.slaTargetMs,
+    // Decimal keeps money exact in the database; the read side needs a number,
+    // and a cost per failure is far below the precision limit of a double.
+    costPerFailure: row.costPerFailure === null ? null : Number(row.costPerFailure),
+    currency: row.currency,
+  };
 }
 
 type SignalRowWithRelations = Prisma.SignalGetPayload<{

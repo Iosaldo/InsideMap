@@ -1,6 +1,16 @@
 import type { Baseline, BaselineMetric } from "../domain/detection/baseline";
-import type { CanonicalEvent, ProcessingStatus } from "../domain/events/canonical-event";
-import type { Signal, SignalFilters } from "../domain/signals/signal";
+import type {
+  CanonicalEvent,
+  EventOutcome,
+  EventSeverity,
+  ProcessingStatus,
+} from "../domain/events/canonical-event";
+import type {
+  Signal,
+  SignalCategory,
+  SignalFilters,
+  SignalState,
+} from "../domain/signals/signal";
 
 /**
  * Ports.
@@ -21,6 +31,7 @@ export const BASELINE_STORE = Symbol("BaselineStore");
 export const CONDITION_STORE = Symbol("ConditionStore");
 export const EVENT_STREAM = Symbol("EventStream");
 export const API_KEY_REPOSITORY = Symbol("ApiKeyRepository");
+export const PROCESS_CONFIG_REPOSITORY = Symbol("ProcessConfigRepository");
 
 export interface Clock {
   now(): number;
@@ -43,7 +54,20 @@ export interface EventQuery {
   from?: number;
   to?: number;
   processId?: string;
+  /** Multi-select variant used by the console's filter bar. */
+  processIds?: string[];
   sources?: string[];
+  types?: string[];
+  outcomes?: EventOutcome[];
+  severities?: EventSeverity[];
+  /**
+   * Free-text match across type, message, correlation id and source.
+   *
+   * Substring matching, not a ranked index: the console uses it to narrow a
+   * visible timeline, and pretending to relevance-rank a filter would be a
+   * claim the implementation cannot support.
+   */
+  search?: string;
   /** Opaque cursor; see `encodeCursor`. Cursor pagination only — no offsets. */
   cursor?: string;
   limit?: number;
@@ -77,6 +101,21 @@ export interface EventRepository {
 
   list(query: EventQuery): Promise<EventPage>;
 
+  /**
+   * Every event sharing a correlation id, oldest first.
+   *
+   * Ordered ascending on purpose: the console renders a correlation group as a
+   * trace, and a trace read newest-first tells the story backwards.
+   */
+  findByCorrelationId(
+    organizationId: string,
+    correlationId: string,
+    limit: number,
+  ): Promise<CanonicalEvent[]>;
+
+  /** Resolves the event ids a signal cites as evidence. */
+  findByIds(organizationId: string, ids: readonly string[]): Promise<CanonicalEvent[]>;
+
   markProcessingStatus(
     organizationId: string,
     id: string,
@@ -94,6 +133,49 @@ export interface SignalRepository {
   list(organizationId: string, filters: SignalFilters, limit: number): Promise<Signal[]>;
   /** Trailing-30-day occurrence count for a fingerprint, for `recurrence`. */
   countRecurrence(organizationId: string, fingerprint: string, since: number): Promise<number>;
+
+  /**
+   * Open-signal counts per category.
+   *
+   * A dedicated method rather than counting a `list()` result, because that list
+   * is bounded at 200 and a count taken from a truncated page is wrong in
+   * exactly the situation the count matters most.
+   */
+  countByCategory(
+    organizationId: string,
+    states: readonly SignalState[],
+  ): Promise<Array<{ category: SignalCategory; count: number }>>;
+}
+
+/**
+ * Per-process configuration.
+ *
+ * Everything here is something the platform cannot observe and must be told —
+ * who owns a process, which domain it belongs to, what its SLA is. Measured
+ * properties (health, throughput, error rate) are never stored here; they are
+ * derived from events at read time, so a stale row can never contradict the
+ * event log.
+ */
+export interface ProcessConfigRecord {
+  id: string;
+  organizationId: string;
+  /** Series key, e.g. `process:checkout`. */
+  scopeKey: string;
+  slug: string;
+  displayName: string;
+  domain: string;
+  owner: string;
+  ownerTeam: string;
+  description: string;
+  businessImpact: number;
+  slaTargetMs: number | null;
+  costPerFailure: number | null;
+  currency: string;
+}
+
+export interface ProcessConfigRepository {
+  list(organizationId: string): Promise<ProcessConfigRecord[]>;
+  findById(organizationId: string, id: string): Promise<ProcessConfigRecord | null>;
 }
 
 export interface BaselineStore {

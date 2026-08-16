@@ -126,12 +126,24 @@ model ApiKey {
 }
 
 /// Per-process configuration the platform cannot observe and must be told.
+///
+/// Strictly declarative. Nothing measured lives here — health, throughput, error
+/// rate and SLA compliance are derived from the event log at read time, so a
+/// stale row can never contradict what was actually observed.
 model ProcessConfig {
   id             String   @id
   organizationId String
   /// Series key, e.g. `process:checkout`.
   scopeKey       String
   displayName    String
+  /// URL-safe handle used by the console's routes.
+  slug           String
+  /// Business grouping the console filters and ranks by, e.g. `Revenue`.
+  domain         String   @default("Unassigned")
+  /// Accountable person, and the team that carries the pager.
+  owner          String   @default("Unassigned")
+  ownerTeam      String   @default("Unassigned")
+  description    String   @default("") @db.Text
   /// 0..1 weight of this process in risk scoring.
   businessImpact Float    @default(0.5)
   slaTargetMs    Int?
@@ -142,6 +154,8 @@ model ProcessConfig {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@unique([organizationId, scopeKey])
+  /// The console resolves a process by slug, so two cannot collide in one tenant.
+  @@unique([organizationId, slug], map: "process_configs_org_slug")
   @@map("process_configs")
 }
 

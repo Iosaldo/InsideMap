@@ -14,22 +14,29 @@ impact is reported unless someone configured a cost basis.
 
 ## Status
 
-The first vertical slice is **implemented and tested end to end**:
+The ingestion pipeline is **implemented and tested end to end**:
 
 ```
 webhook / API event → validate → normalize → idempotency → store → queue
   → worker → detect → score → evidence → signal → read back via API
 ```
 
-**121 tests pass** across 10 files, with no infrastructure required. That
-includes the full pipeline driven through real HTTP, tenant isolation,
-idempotency under tenfold redelivery, webhook signature forgery and replay, and
-worker retry and dead-lettering.
+The **read API the console needs** is built on top of it: events, processes,
+overview, integrations and search, alongside signals. Every figure is derived
+from the event log at read time by the same `computeObservations` the detectors
+use, so a process page and the detector that fired on it cannot disagree about
+what happened — there is no summary table to fall out of date.
 
-Not yet built: user/JWT authentication, RBAC, the full correlation engine,
-recommendations, simulations, and the execution engine. Their tables are
-deliberately absent from the schema — an unused table with a guessed shape is a
-migration to undo later, not a head start.
+**176 tests pass** across 12 files, with no infrastructure required. That
+includes the full pipeline driven through real HTTP, tenant isolation,
+idempotency under tenfold redelivery, webhook signature forgery and replay,
+worker retry and dead-lettering, and the read API's bounds, scopes and
+cursor paging.
+
+Not yet built: user/JWT authentication, RBAC, the full correlation engine (and
+therefore process topology), recommendations, simulations, and the execution
+engine. Their tables are deliberately absent from the schema — an unused table
+with a guessed shape is a migration to undo later, not a head start.
 
 ## Quick start
 
@@ -57,6 +64,7 @@ npm run db:seed        # prints an API key, once
 | Path | Why |
 | --- | --- |
 | [`src/domain/detection/`](src/domain/detection) | The statistical core: EWMA baselines, three detectors, explainable scoring |
+| [`src/domain/analytics/health.ts`](src/domain/analytics/health.ts) | Why a silent collector scores `unknown` rather than 100, and why health is a geometric mean |
 | [`src/domain/detection/scoring.ts`](src/domain/detection/scoring.ts) | Weighted geometric mean, and why the arithmetic product is wrong |
 | [`src/domain/events/idempotency.ts`](src/domain/events/idempotency.ts) | Key derivation and the content-digest fallback |
 | [`src/ports/index.ts`](src/ports/index.ts) | Every external interaction, as an interface |
@@ -72,6 +80,8 @@ npm run db:seed        # prints an API key, once
 - [Security](docs/security.md) — tenancy, credentials, signatures, and a frank
   list of known gaps
 - [API](docs/api.md) — endpoints, envelopes, error codes
+- [Frontend contract](../docs/frontend-backend-contract.md) — every console call
+  mapped to the endpoint that answers it, and what is still blocked
 - [Development](docs/development.md) — how to work on it, including traps that
   have already caused real bugs
 - Decisions: [ADR-001 modular monolith](docs/decisions/ADR-001-modular-monolith.md) ·

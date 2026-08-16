@@ -4,7 +4,12 @@ import { clampLimit, decodeCursor, encodeCursor } from "../pagination";
 import { SEVERITY_RANK } from "../../domain/shared/vocabulary";
 import type { Baseline, BaselineMetric } from "../../domain/detection/baseline";
 import type { CanonicalEvent, ProcessingStatus } from "../../domain/events/canonical-event";
-import type { Signal, SignalFilters } from "../../domain/signals/signal";
+import type {
+  Signal,
+  SignalCategory,
+  SignalFilters,
+  SignalState,
+} from "../../domain/signals/signal";
 import type {
   ApiKeyRecord,
   ApiKeyRepository,
@@ -16,6 +21,8 @@ import type {
   EventRepository,
   EventStream,
   EventWriteResult,
+  ProcessConfigRecord,
+  ProcessConfigRepository,
   SignalRepository,
   StreamMessage,
 } from "../../ports";
@@ -80,13 +87,29 @@ export class MemoryEventRepository implements EventRepository {
     const limit = clampLimit(query.limit);
     const cursor = query.cursor ? decodeCursor(query.cursor) : null;
 
+    const search = query.search?.trim().toLowerCase();
+
     const filtered = [...this.byId.values()]
       .filter((event) => {
         if (event.organizationId !== query.organizationId) return false;
         if (query.from !== undefined && event.timestamp < query.from) return false;
         if (query.to !== undefined && event.timestamp > query.to) return false;
         if (query.processId !== undefined && event.processId !== query.processId) return false;
+        if (
+          query.processIds?.length &&
+          (event.processId === null || !query.processIds.includes(event.processId))
+        ) {
+          return false;
+        }
         if (query.sources?.length && !query.sources.includes(event.source)) return false;
+        if (query.types?.length && !query.types.includes(event.eventType)) return false;
+        if (query.outcomes?.length && !query.outcomes.includes(event.outcome)) return false;
+        if (query.severities?.length && !query.severities.includes(event.severity)) return false;
+        if (search) {
+          const haystack =
+            `${event.eventType} ${event.message} ${event.correlationId ?? ""} ${event.source}`.toLowerCase();
+          if (!haystack.includes(search)) return false;
+        }
         return true;
       })
       // Newest first, with id as a deterministic tiebreak so events sharing a
@@ -111,6 +134,28 @@ export class MemoryEventRepository implements EventRepository {
       nextCursor:
         hasMore && last ? encodeCursor({ timestamp: last.timestamp, id: last.id }) : null,
     };
+  }
+
+  async findByCorrelationId(
+    organizationId: string,
+    correlationId: string,
+    limit: number,
+  ): Promise<CanonicalEvent[]> {
+    return [...this.byId.values()]
+      .filter(
+        (event) =>
+          event.organizationId === organizationId && event.correlationId === correlationId,
+      )
+      // Ascending: a correlation group is a trace, and a trace reads forwards.
+      .sort((a, b) => a.timestamp - b.timestamp || (a.id < b.id ? -1 : 1))
+      .slice(0, clampLimit(limit));
+  }
+
+  async findByIds(organizationId: string, ids: readonly string[]): Promise<CanonicalEvent[]> {
+    const wanted = new Set(ids);
+    return [...this.byId.values()]
+      .filter((event) => event.organizationId === organizationId && wanted.has(event.id))
+      .sort((a, b) => a.timestamp - b.timestamp);
   }
 
   async markProcessingStatus(
@@ -222,6 +267,51 @@ export class MemorySignalRepository implements SignalRepository {
   ): Promise<number> {
     const key = `${organizationId}|${fingerprint}`;
     return this.occurrences.filter((entry) => entry.key === key && entry.at >= since).length;
+  }
+
+  async countByCategory(
+    organizationId: string,
+    states: readonly SignalState[],
+  ): Promise<Array<{ category: SignalCategory; count: number }>> {
+    const counts = new Map<SignalCategory, number>();
+
+    for (const signal of this.byId.values()) {
+      if (signal.organizationId !== organizationId) continue;
+      if (states.length > 0 && !states.includes(signal.state)) continue;
+      counts.set(signal.category, (counts.get(signal.category) ?? 0) + 1);
+    }
+
+    return [...counts.entries()]
+      .map(([category, count]) => ({ category, count }))
+      .sort((a, b) => b.count - a.count || a.category.localeCompare(b.category));
+  }
+}
+
+/**
+ * Process configuration, in memory.
+ *
+ * `seed` exists because configuration is written by an operator through a
+ * surface that does not exist yet; until it does, tests and the memory driver
+ * need a way to put a row in.
+ */
+@Injectable()
+export class MemoryProcessConfigRepository implements ProcessConfigRepository {
+  private readonly byId = new Map<string, ProcessConfigRecord>();
+
+  seed(record: ProcessConfigRecord): void {
+    this.byId.set(record.id, record);
+  }
+
+  async list(organizationId: string): Promise<ProcessConfigRecord[]> {
+    return [...this.byId.values()]
+      .filter((record) => record.organizationId === organizationId)
+      .sort((a, b) => a.displayName.localeCompare(b.displayName));
+  }
+
+  async findById(organizationId: string, id: string): Promise<ProcessConfigRecord | null> {
+    const record = this.byId.get(id);
+    if (!record || record.organizationId !== organizationId) return null;
+    return record;
   }
 }
 

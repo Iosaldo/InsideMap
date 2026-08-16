@@ -17,7 +17,13 @@ import { ApiKeyService } from "./modules/auth/api-key.service";
 import { WebhookGuard } from "./modules/auth/webhook.guard";
 import { WebhookSignatureService } from "./modules/auth/webhook-signature.service";
 import { RateLimitGuard } from "./common/guards/rate-limit.guard";
+import { AnalyticsService } from "./modules/analytics/analytics.service";
+import { EventsController } from "./modules/events/events.controller";
 import { HealthController } from "./modules/health/health.controller";
+import { IntegrationsController } from "./modules/integrations/integrations.controller";
+import { OverviewController } from "./modules/overview/overview.controller";
+import { ProcessesController } from "./modules/processes/processes.controller";
+import { SearchController } from "./modules/search/search.controller";
 import { IngestionController } from "./modules/ingestion/ingestion.controller";
 import { IngestionService } from "./modules/ingestion/ingestion.service";
 import { EventWorkerService } from "./modules/processing/event-worker.service";
@@ -34,7 +40,16 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
  */
 @Module({
   imports: [AppConfigModule, InfrastructureModule.forRoot()],
-  controllers: [HealthController, IngestionController, SignalsController],
+  controllers: [
+    HealthController,
+    IngestionController,
+    SignalsController,
+    EventsController,
+    ProcessesController,
+    OverviewController,
+    IntegrationsController,
+    SearchController,
+  ],
   providers: [
     ApiKeyService,
     WebhookSignatureService,
@@ -42,6 +57,7 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
     WebhookGuard,
     RateLimitGuard,
     IngestionService,
+    AnalyticsService,
     ProcessingService,
     EventWorkerService,
     {

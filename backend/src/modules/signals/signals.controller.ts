@@ -15,7 +15,14 @@ import { ApiKeyGuard, RequireScopes } from "../auth/api-key.guard";
 import { Tenant, type AuthenticatedRequest, type TenantContext } from "../auth/tenant-context";
 import { AppError } from "../../common/errors/app-error";
 import { success, type SuccessEnvelope } from "../../common/http/envelope";
-import { SIGNAL_REPOSITORY, type SignalRepository } from "../../ports";
+import {
+  EVENT_REPOSITORY,
+  SIGNAL_REPOSITORY,
+  type EventRepository,
+  type SignalRepository,
+} from "../../ports";
+import { toEventListItem } from "../../domain/analytics/timeline";
+import type { EventListItemModel } from "../../domain/analytics/read-models";
 import type { Signal, SignalFilters } from "../../domain/signals/signal";
 
 /**
@@ -59,7 +66,10 @@ const listQuerySchema = z.object({
 @Controller("signals")
 @UseGuards(ApiKeyGuard)
 export class SignalsController {
-  constructor(@Inject(SIGNAL_REPOSITORY) private readonly signals: SignalRepository) {}
+  constructor(
+    @Inject(SIGNAL_REPOSITORY) private readonly signals: SignalRepository,
+    @Inject(EVENT_REPOSITORY) private readonly events: EventRepository,
+  ) {}
 
   @Get()
   @RequireScopes("signals:read")
@@ -91,6 +101,27 @@ export class SignalsController {
       ...this.meta(request),
       pagination: { nextCursor: null, hasMore: results.length === limit, limit },
     });
+  }
+
+  @Get("category-counts")
+  @RequireScopes("signals:read")
+  @ApiOperation({
+    summary: "Open-signal counts per category",
+    description:
+      "Counted in the store, not by tallying the list endpoint — that list is " +
+      "bounded at 200, and a count taken from a truncated page is wrong in " +
+      "exactly the situation where the count matters.",
+  })
+  async categoryCounts(
+    @Tenant() tenant: TenantContext,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<SuccessEnvelope<Array<{ category: string; count: number }>>> {
+    const counts = await this.signals.countByCategory(tenant.organizationId, [
+      "active",
+      "acknowledged",
+    ]);
+
+    return success(counts, this.meta(request));
   }
 
   @Get(":id")
@@ -133,6 +164,54 @@ export class SignalsController {
     });
 
     return success(updated, this.meta(request));
+  }
+
+  @Post(":id/mute")
+  @RequireScopes("signals:write")
+  @ApiOperation({
+    summary: "Mute a signal",
+    description:
+      "Suppresses a condition the operator has judged expected. Unlike " +
+      "acknowledgement, muting persists through re-detection until it is " +
+      "explicitly lifted — which is why it is a separate, deliberate action " +
+      "rather than a stronger acknowledgement.",
+  })
+  async mute(
+    @Tenant() tenant: TenantContext,
+    @Param("id") id: string,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<SuccessEnvelope<Signal>> {
+    const signal = await this.signals.findById(tenant.organizationId, id);
+    if (!signal) throw AppError.notFound("signal");
+
+    const updated = await this.signals.upsertByFingerprint({
+      ...signal,
+      state: "muted",
+      acknowledgedBy: tenant.apiKeyId,
+    });
+
+    return success(updated, this.meta(request));
+  }
+
+  @Get(":id/events")
+  @RequireScopes("signals:read", "events:read")
+  @ApiOperation({
+    summary: "The events a signal cites as evidence",
+    description:
+      "Resolved from the signal's own related-event ids, oldest first. Requires " +
+      "event read scope as well: this endpoint returns event bodies, and a " +
+      "credential that may read signals is not thereby entitled to the stream.",
+  })
+  async listEvidenceEvents(
+    @Tenant() tenant: TenantContext,
+    @Param("id") id: string,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<SuccessEnvelope<EventListItemModel[]>> {
+    const signal = await this.signals.findById(tenant.organizationId, id);
+    if (!signal) throw AppError.notFound("signal");
+
+    const events = await this.events.findByIds(tenant.organizationId, signal.relatedEventIds);
+    return success(events.map(toEventListItem), this.meta(request));
   }
 
   private meta(request: AuthenticatedRequest) {
