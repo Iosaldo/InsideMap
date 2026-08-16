@@ -107,6 +107,32 @@ two custom headers the API actually reads. Request bodies capped before parsing
 caps at 200 and rejects a larger request rather than silently clamping, and event
 listing is cursor-paginated with a hard ceiling.
 
+## Dependency overrides
+
+`package.json` carries one `overrides` entry, and it exists for a reason worth
+recording:
+
+```json
+"overrides": { "js-yaml": "^5.2.2" }
+```
+
+`@nestjs/swagger@11.4.6` — the latest published release — pins `js-yaml` to
+exactly `5.2.1`, which is covered by
+[GHSA-pm4m-ph32-ghv5](https://github.com/advisories/GHSA-pm4m-ph32-ghv5): a
+high-severity denial of service via exponential parsing time in flow
+collections. No swagger release depends on a patched version, so the pin cannot
+be resolved by upgrading the parent.
+
+The override lifts it to the patched line **within the same major**, so this is a
+patch-level bump whose only content is the fix. It was verified rather than
+assumed: the built application was started and both `/api/v1/docs-json` and
+`/api/v1/docs-yaml` were exercised, the latter being the path that actually runs
+js-yaml. Both serve correctly on `5.3.0`.
+
+Remove the override once `@nestjs/swagger` ships a dependency on `js-yaml >=
+5.2.2`. CI will not let it rot silently — `npm audit --audit-level=high` runs on
+every pull request.
+
 ## Known gaps
 
 Stated plainly rather than left to be discovered:
