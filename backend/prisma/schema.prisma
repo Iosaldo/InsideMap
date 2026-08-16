@@ -1,0 +1,301 @@
+// InsightOS — data model.
+//
+// Scope: the tables the first vertical slice actually reads and writes
+// (ingestion → detection → signals), plus the tenancy and credential tables they
+// depend on. Tables for later phases — recommendations, simulations, executions —
+// are intentionally absent rather than sketched, because an unused table with a
+// guessed shape is a migration to undo later, not a head start.
+//
+// Conventions:
+//   - every tenant-owned row carries organizationId and is indexed on it first;
+//   - timestamps are stored as BigInt epoch milliseconds, matching the domain
+//     model and the frontend, which avoids a timezone-semantics mismatch at
+//     three separate boundaries;
+//   - deletion is soft where an audit trail matters (credentials), hard where
+//     it does not.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Plan {
+  TRIAL
+  BUSINESS
+  ENTERPRISE
+}
+
+enum ProcessingStatus {
+  PENDING
+  PROCESSING
+  PROCESSED
+  FAILED
+  DUPLICATE
+}
+
+enum EventOutcome {
+  SUCCESS
+  FAILURE
+  RETRY
+  TIMEOUT
+  DEGRADED
+}
+
+enum EventSeverity {
+  INFO
+  NOTICE
+  WARNING
+  ERROR
+}
+
+enum SignalSeverity {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum SignalState {
+  ACTIVE
+  ACKNOWLEDGED
+  RESOLVED
+  MUTED
+}
+
+enum SignalCategory {
+  ANOMALY
+  LATENCY
+  FAILURE_RISK
+  CAPACITY
+  DEPENDENCY
+  SLA
+  BEHAVIOR_CHANGE
+}
+
+enum BaselineMetric {
+  ERROR_RATE
+  LATENCY_P95
+  THROUGHPUT
+}
+
+model Organization {
+  id        String   @id
+  name      String
+  slug      String   @unique
+  plan      Plan     @default(TRIAL)
+  region    String   @default("eu-west-1")
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  apiKeys    ApiKey[]
+  events     Event[]
+  signals    Signal[]
+  baselines  Baseline[]
+  conditions DetectedCondition[]
+  processes  ProcessConfig[]
+
+  @@map("organizations")
+}
+
+/// API credentials. The key itself is never stored — only its SHA-256 digest.
+model ApiKey {
+  id             String    @id
+  organizationId String
+  name           String
+  /// Non-secret lookup handle. Also the integration handle in webhook URLs.
+  prefix         String    @unique
+  /// SHA-256 of the full presented key.
+  hash           String
+  scopes         String[]
+  /// Per-integration HMAC secret for verifying inbound webhook signatures.
+  webhookSecret  String?
+  createdAt      DateTime  @default(now())
+  lastUsedAt     DateTime?
+  expiresAt      DateTime?
+  /// Soft delete: a revoked key must stay resolvable so audit rows still name it.
+  revokedAt      DateTime?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@map("api_keys")
+}
+
+/// Per-process configuration the platform cannot observe and must be told.
+model ProcessConfig {
+  id             String   @id
+  organizationId String
+  /// Series key, e.g. `process:checkout`.
+  scopeKey       String
+  displayName    String
+  /// 0..1 weight of this process in risk scoring.
+  businessImpact Float    @default(0.5)
+  slaTargetMs    Int?
+  /// Cost of one failed operation. Null means impact is reported without currency.
+  costPerFailure Decimal? @db.Decimal(12, 4)
+  currency       String   @default("EUR")
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, scopeKey])
+  @@map("process_configs")
+}
+
+model Event {
+  id               String           @id
+  organizationId   String
+  source           String
+  sourceEventId    String
+  eventType        String
+  entityType       String?
+  entityId         String?
+  correlationId    String?
+  processId        String?
+  /// Source-reported instant, epoch ms.
+  timestamp        BigInt
+  /// Platform receipt instant, epoch ms. Diverges under lag or replay.
+  receivedAt       BigInt
+  outcome          EventOutcome
+  severity         EventSeverity
+  durationMs       Int?
+  message          String           @db.Text
+  payload          Json
+  metadata         Json
+  schemaVersion    Int              @default(1)
+  processingStatus ProcessingStatus @default(PENDING)
+  processingError  String?          @db.Text
+  /// SHA-256 over (organizationId, source, sourceEventId) or a content digest.
+  idempotencyKey   String
+  createdAt        DateTime         @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  /// The idempotency guarantee, enforced by the database rather than by a
+  /// read-then-write in application code, which duplicate deliveries would race.
+  @@unique([organizationId, idempotencyKey], map: "events_org_idempotency_key")
+  /// The detection-window query: events for one tenant and process over a range.
+  @@index([organizationId, processId, timestamp], map: "events_org_process_time")
+  /// The console timeline: newest-first within a tenant, with id as a tiebreak
+  /// so cursor pagination is stable across rows sharing a millisecond.
+  @@index([organizationId, timestamp, id], map: "events_org_time_id")
+  /// Backs the worker's recovery sweep for events stuck in PENDING/PROCESSING.
+  @@index([organizationId, processingStatus], map: "events_org_status")
+  /// Correlation lookups: "what else happened in this unit of work?"
+  @@index([organizationId, correlationId], map: "events_org_correlation")
+  @@map("events")
+}
+
+model Signal {
+  id                      String         @id
+  organizationId          String
+  /// Stable identity of the underlying condition, `<detector>:<scopeKey>`.
+  fingerprint             String
+  scopeKey                String
+  processId               String?
+  processName             String
+  title                   String
+  summary                 String         @db.Text
+  category                SignalCategory
+  severity                SignalSeverity
+  state                   SignalState    @default(ACTIVE)
+  confidence              Float
+  detector                String
+  detectedAt              BigInt
+  lastSeenAt              BigInt
+  durationMinutes         Int            @default(0)
+  impactStatement         String         @db.Text
+  potentialImpactAmount   Decimal        @default(0) @db.Decimal(14, 2)
+  potentialImpactCurrency String         @default("EUR")
+  /// Decomposed risk score. Stored whole so a ranking stays explainable even
+  /// after the weighting changes.
+  riskScore               Float
+  riskComponents          Json
+  recurrence              Int            @default(0)
+  acknowledgedBy          String?
+  relatedEventIds         String[]
+  createdAt               DateTime       @default(now())
+  updatedAt               DateTime       @updatedAt
+
+  organization Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  evidence     SignalEvidence[]
+  hypotheses   SignalHypothesis[]
+
+  /// One open signal per condition per tenant. A partial unique index would be
+  /// better still (allowing resolved duplicates); Prisma cannot express one, so
+  /// the repository releases the fingerprint on resolve. See docs/database.md.
+  @@unique([organizationId, fingerprint, state], map: "signals_org_fingerprint_state")
+  /// The console's default ordering: severity first, then recency.
+  @@index([organizationId, state, severity, detectedAt], map: "signals_org_state_severity")
+  @@index([organizationId, processId], map: "signals_org_process")
+  @@map("signals")
+}
+
+/// A measurement backing a signal. Never an inference — those are hypotheses.
+model SignalEvidence {
+  id          String  @id
+  signalId    String
+  statement   String  @db.Text
+  measurement String  @db.Text
+  metric      String
+  value       Float
+  baseline    Float?
+  /// Signed fractional deviation from baseline. Null when no baseline existed.
+  deviation   Float?
+  source      String
+  observedAt  BigInt
+
+  signal Signal @relation(fields: [signalId], references: [id], onDelete: Cascade)
+
+  @@index([signalId])
+  @@map("signal_evidence")
+}
+
+/// A candidate explanation, with what would have to be checked to confirm it.
+model SignalHypothesis {
+  id                       String   @id
+  signalId                 String
+  statement                String   @db.Text
+  likelihood               Float
+  supportingEvidenceIds    String[]
+  contradictingEvidenceIds String[]
+  verificationStep         String   @db.Text
+
+  signal Signal @relation(fields: [signalId], references: [id], onDelete: Cascade)
+
+  @@index([signalId])
+  @@map("signal_hypotheses")
+}
+
+/// EWMA state per (tenant, series, metric).
+model Baseline {
+  organizationId String
+  scopeKey       String
+  metric         BaselineMetric
+  mean           Float
+  variance       Float
+  observations   Int            @default(0)
+  updatedAt      BigInt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@id([organizationId, scopeKey, metric])
+  @@map("baselines")
+}
+
+/// How long a detected condition has been continuously present.
+model DetectedCondition {
+  organizationId  String
+  fingerprint     String
+  consecutiveHits Int    @default(0)
+  firstSeenAt     BigInt
+  lastSeenAt      BigInt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@id([organizationId, fingerprint])
+  @@map("detected_conditions")
+}

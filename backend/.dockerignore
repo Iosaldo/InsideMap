@@ -1,0 +1,14 @@
+node_modules
+dist
+coverage
+.env
+.env.*
+!.env.example
+*.log
+.git
+.github
+.vscode
+**/*.spec.ts
+test
+README.md
+docs
