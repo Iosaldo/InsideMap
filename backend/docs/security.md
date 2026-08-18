@@ -162,11 +162,11 @@ listing is cursor-paginated with a hard ceiling.
 
 ## Dependency overrides
 
-`package.json` carries one `overrides` entry, and it exists for a reason worth
+`package.json` carries two `overrides` entries, each for a reason worth
 recording:
 
 ```json
-"overrides": { "js-yaml": "^5.2.2" }
+"overrides": { "js-yaml": "^5.2.2", "deepmerge-ts": "^8.0.0" }
 ```
 
 `@nestjs/swagger@11.4.6` — the latest published release — pins `js-yaml` to
@@ -185,6 +185,22 @@ js-yaml. Both serve correctly on `5.3.0`.
 Remove the override once `@nestjs/swagger` ships a dependency on `js-yaml >=
 5.2.2`. CI will not let it rot silently — `npm audit --audit-level=high` runs on
 every pull request.
+
+`prisma@6.19.3` reaches `deepmerge-ts@7.1.5` through `@prisma/config`, which is
+covered by
+[GHSA-ggr8-5vv4-36mx](https://github.com/advisories/GHSA-ggr8-5vv4-36mx): stack
+exhaustion when merging recursive object graphs. Every published Prisma release
+in the affected range depends on the vulnerable line, so again the parent cannot
+be upgraded out of it.
+
+This one is a devDependency — the Prisma CLI is not in the runtime image, so it
+is a build-host exposure rather than a production one — and the override is a
+major bump, which is the part that needed checking rather than assuming. It was:
+`prisma validate`, `prisma generate` and `prisma migrate deploy` were all run
+against a live PostgreSQL 16 on `deepmerge-ts@8.0.1`, applying both migrations
+to an empty database.
+
+Remove it once Prisma ships a release depending on `deepmerge-ts >= 8`.
 
 ## Known gaps
 
