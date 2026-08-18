@@ -8,6 +8,13 @@ import type { Signal, SignalFilters } from "../../domain/signals/signal";
 import type {
   ApiKeyRecord,
   ApiKeyRepository,
+  AuditEntry,
+  AuditLog,
+  MembershipRecord,
+  SessionRecord,
+  SessionRepository,
+  UserRecord,
+  UserRepository,
   BaselineStore,
   ConditionRecord,
   ConditionStore,
@@ -409,5 +416,123 @@ export class MemoryApiKeyRepository implements ApiKeyRepository {
     for (const [prefix, record] of this.byPrefix) {
       if (record.id === id) this.byPrefix.set(prefix, { ...record, lastUsedAt: at });
     }
+  }
+}
+
+/**
+ * Users and memberships, in memory.
+ *
+ * Mirrors the Postgres adapter's semantics exactly where they matter for
+ * security: email lookup is case-insensitive, and a revoked membership resolves
+ * to null rather than to a record the caller might forget to check.
+ */
+@Injectable()
+export class MemoryUserRepository implements UserRepository {
+  private readonly users = new Map<string, UserRecord>();
+  private readonly memberships = new Map<string, MembershipRecord>();
+
+  async findById(id: string): Promise<UserRecord | null> {
+    return this.users.get(id) ?? null;
+  }
+
+  async findByEmail(email: string): Promise<UserRecord | null> {
+    const normalised = email.trim().toLowerCase();
+    for (const user of this.users.values()) {
+      if (user.email === normalised) return user;
+    }
+    return null;
+  }
+
+  async create(user: UserRecord): Promise<UserRecord> {
+    const stored: UserRecord = { ...user, email: user.email.trim().toLowerCase() };
+    this.users.set(stored.id, stored);
+    return stored;
+  }
+
+  async updatePasswordHash(id: string, passwordHash: string): Promise<void> {
+    const user = this.users.get(id);
+    if (user) this.users.set(id, { ...user, passwordHash });
+  }
+
+  async touchLastActive(id: string, at: number): Promise<void> {
+    const user = this.users.get(id);
+    if (user) this.users.set(id, { ...user, lastActiveAt: at });
+  }
+
+  async findMembership(userId: string, organizationId: string): Promise<MembershipRecord | null> {
+    const membership = this.memberships.get(`${organizationId}|${userId}`);
+    if (!membership || membership.revokedAt !== null) return null;
+    return membership;
+  }
+
+  async listMemberships(userId: string): Promise<MembershipRecord[]> {
+    return [...this.memberships.values()].filter(
+      (membership) => membership.userId === userId && membership.revokedAt === null,
+    );
+  }
+
+  async upsertMembership(membership: MembershipRecord): Promise<MembershipRecord> {
+    this.memberships.set(`${membership.organizationId}|${membership.userId}`, membership);
+    return membership;
+  }
+}
+
+@Injectable()
+export class MemorySessionRepository implements SessionRepository {
+  private readonly byId = new Map<string, SessionRecord>();
+  private readonly byRefreshHash = new Map<string, string>();
+
+  async create(session: SessionRecord): Promise<SessionRecord> {
+    this.byId.set(session.id, session);
+    this.byRefreshHash.set(session.refreshTokenHash, session.id);
+    return session;
+  }
+
+  async findByRefreshHash(hash: string): Promise<SessionRecord | null> {
+    const id = this.byRefreshHash.get(hash);
+    return id ? (this.byId.get(id) ?? null) : null;
+  }
+
+  async findById(id: string): Promise<SessionRecord | null> {
+    return this.byId.get(id) ?? null;
+  }
+
+  async revoke(id: string, at: number): Promise<void> {
+    const session = this.byId.get(id);
+    if (session) this.byId.set(id, { ...session, revokedAt: at });
+  }
+
+  async revokeAllForUser(userId: string, at: number): Promise<void> {
+    for (const [id, session] of this.byId) {
+      if (session.userId === userId && session.revokedAt === null) {
+        this.byId.set(id, { ...session, revokedAt: at });
+      }
+    }
+  }
+
+  async markRotated(id: string, rotatedToId: string, at: number): Promise<void> {
+    const session = this.byId.get(id);
+    if (session) this.byId.set(id, { ...session, rotatedToId, revokedAt: at });
+  }
+}
+
+@Injectable()
+export class MemoryAuditLog implements AuditLog {
+  /** Bounded: an in-process log that grows without limit is a leak. */
+  private static readonly MAX_ENTRIES = 5_000;
+  private readonly entries: AuditEntry[] = [];
+
+  async record(entry: AuditEntry): Promise<void> {
+    this.entries.push(entry);
+    if (this.entries.length > MemoryAuditLog.MAX_ENTRIES) {
+      this.entries.splice(0, this.entries.length - MemoryAuditLog.MAX_ENTRIES);
+    }
+  }
+
+  async list(organizationId: string, limit: number): Promise<AuditEntry[]> {
+    return this.entries
+      .filter((entry) => entry.organizationId === organizationId)
+      .sort((a, b) => b.occurredAt - a.occurredAt)
+      .slice(0, limit);
   }
 }

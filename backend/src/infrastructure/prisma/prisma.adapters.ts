@@ -18,8 +18,16 @@ import type {
 } from "../../domain/signals/signal";
 import type { Severity } from "../../domain/shared/vocabulary";
 import type {
+  AccountStatus,
   ApiKeyRecord,
   ApiKeyRepository,
+  AuditEntry,
+  AuditLog,
+  MembershipRecord,
+  SessionRecord,
+  SessionRepository,
+  UserRecord,
+  UserRepository,
   BaselineStore,
   ConditionRecord,
   ConditionStore,
@@ -659,4 +667,312 @@ export class PrismaApiKeyRepository implements ApiKeyRepository {
       data: { lastUsedAt: new Date(at) },
     });
   }
+}
+
+/**
+ * Identity, in Postgres.
+ *
+ * Enum values cross the boundary as the domain's lowercase vocabulary and are
+ * translated here, in one place, rather than leaking Prisma's screaming-case
+ * enums into services that have no reason to know which database is underneath.
+ */
+const ACCOUNT_STATUS_TO_DB = {
+  active: "ACTIVE",
+  invited: "INVITED",
+  suspended: "SUSPENDED",
+} as const;
+
+const ACCOUNT_STATUS_FROM_DB: Readonly<Record<string, AccountStatus>> = {
+  ACTIVE: "active",
+  INVITED: "invited",
+  SUSPENDED: "suspended",
+};
+
+const ROLE_TO_DB = {
+  owner: "OWNER",
+  admin: "ADMIN",
+  operator: "OPERATOR",
+  analyst: "ANALYST",
+  viewer: "VIEWER",
+} as const;
+
+const AUDIT_STATUS_TO_DB = {
+  success: "SUCCESS",
+  failure: "FAILURE",
+  denied: "DENIED",
+} as const;
+
+type DomainRole = keyof typeof ROLE_TO_DB;
+
+@Injectable()
+export class PrismaUserRepository implements UserRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async findById(id: string): Promise<UserRecord | null> {
+    const row = await this.prisma.user.findUnique({ where: { id } });
+    return row ? toUserRecord(row) : null;
+  }
+
+  async findByEmail(email: string): Promise<UserRecord | null> {
+    // Addresses are stored lowercased on write, so an exact match on the
+    // normalised value uses the unique index instead of a case-insensitive
+    // filter that could not.
+    const row = await this.prisma.user.findUnique({ where: { email: normaliseEmail(email) } });
+    return row ? toUserRecord(row) : null;
+  }
+
+  async create(user: UserRecord): Promise<UserRecord> {
+    const row = await this.prisma.user.create({
+      data: {
+        id: user.id,
+        email: normaliseEmail(user.email),
+        name: user.name,
+        passwordHash: user.passwordHash,
+        status: ACCOUNT_STATUS_TO_DB[user.status],
+        mfaEnabled: user.mfaEnabled,
+        avatarTone: user.avatarTone,
+        lastActiveAt: user.lastActiveAt === null ? null : new Date(user.lastActiveAt),
+        createdAt: new Date(user.createdAt),
+      },
+    });
+    return toUserRecord(row);
+  }
+
+  async updatePasswordHash(id: string, passwordHash: string): Promise<void> {
+    await this.prisma.user.update({ where: { id }, data: { passwordHash } });
+  }
+
+  async touchLastActive(id: string, at: number): Promise<void> {
+    await this.prisma.user.update({ where: { id }, data: { lastActiveAt: new Date(at) } });
+  }
+
+  async findMembership(userId: string, organizationId: string): Promise<MembershipRecord | null> {
+    const row = await this.prisma.membership.findUnique({
+      where: { organizationId_userId: { organizationId, userId } },
+    });
+    // A revoked membership is reported as absent so no caller can act on one by
+    // forgetting to check the field.
+    if (!row || row.revokedAt !== null) return null;
+    return toMembershipRecord(row);
+  }
+
+  async listMemberships(userId: string): Promise<MembershipRecord[]> {
+    const rows = await this.prisma.membership.findMany({
+      where: { userId, revokedAt: null },
+      orderBy: { invitedAt: "asc" },
+    });
+    return rows.map(toMembershipRecord);
+  }
+
+  async upsertMembership(membership: MembershipRecord): Promise<MembershipRecord> {
+    const data = {
+      role: ROLE_TO_DB[membership.role as DomainRole] ?? "VIEWER",
+      team: membership.team,
+      status: ACCOUNT_STATUS_TO_DB[membership.status],
+      joinedAt: membership.joinedAt === null ? null : new Date(membership.joinedAt),
+      revokedAt: membership.revokedAt === null ? null : new Date(membership.revokedAt),
+    };
+
+    const row = await this.prisma.membership.upsert({
+      where: {
+        organizationId_userId: {
+          organizationId: membership.organizationId,
+          userId: membership.userId,
+        },
+      },
+      create: {
+        id: membership.id,
+        organizationId: membership.organizationId,
+        userId: membership.userId,
+        ...data,
+      },
+      update: data,
+    });
+
+    return toMembershipRecord(row);
+  }
+}
+
+@Injectable()
+export class PrismaSessionRepository implements SessionRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async create(session: SessionRecord): Promise<SessionRecord> {
+    const row = await this.prisma.session.create({
+      data: {
+        id: session.id,
+        userId: session.userId,
+        organizationId: session.organizationId,
+        refreshTokenHash: session.refreshTokenHash,
+        ip: session.ip,
+        userAgent: session.userAgent,
+        createdAt: new Date(session.createdAt),
+        lastUsedAt: new Date(session.lastUsedAt),
+        expiresAt: new Date(session.expiresAt),
+      },
+    });
+    return toSessionRecord(row);
+  }
+
+  async findByRefreshHash(hash: string): Promise<SessionRecord | null> {
+    const row = await this.prisma.session.findUnique({ where: { refreshTokenHash: hash } });
+    return row ? toSessionRecord(row) : null;
+  }
+
+  async findById(id: string): Promise<SessionRecord | null> {
+    const row = await this.prisma.session.findUnique({ where: { id } });
+    return row ? toSessionRecord(row) : null;
+  }
+
+  async revoke(id: string, at: number): Promise<void> {
+    await this.prisma.session.updateMany({
+      where: { id, revokedAt: null },
+      data: { revokedAt: new Date(at) },
+    });
+  }
+
+  async revokeAllForUser(userId: string, at: number): Promise<void> {
+    await this.prisma.session.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: new Date(at) },
+    });
+  }
+
+  async markRotated(id: string, rotatedToId: string, at: number): Promise<void> {
+    await this.prisma.session.update({
+      where: { id },
+      data: { rotatedToId, revokedAt: new Date(at) },
+    });
+  }
+}
+
+@Injectable()
+export class PrismaAuditLog implements AuditLog {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async record(entry: AuditEntry): Promise<void> {
+    await this.prisma.auditLog.create({
+      data: {
+        id: entry.id,
+        organizationId: entry.organizationId,
+        actorUserId: entry.actorUserId,
+        actorApiKeyId: entry.actorApiKeyId,
+        actorEmail: entry.actorEmail,
+        actorName: entry.actorName,
+        action: entry.action,
+        resourceType: entry.resourceType,
+        resourceId: entry.resourceId,
+        status: AUDIT_STATUS_TO_DB[entry.status],
+        ip: entry.ip,
+        userAgent: entry.userAgent,
+        requestId: entry.requestId,
+        metadata: entry.metadata as Prisma.InputJsonValue,
+        occurredAt: BigInt(entry.occurredAt),
+      },
+    });
+  }
+
+  async list(organizationId: string, limit: number): Promise<AuditEntry[]> {
+    const rows = await this.prisma.auditLog.findMany({
+      where: { organizationId },
+      orderBy: { occurredAt: "desc" },
+      take: clampLimit(limit),
+    });
+
+    return rows.map((row) => ({
+      id: row.id,
+      organizationId: row.organizationId,
+      actorUserId: row.actorUserId,
+      actorApiKeyId: row.actorApiKeyId,
+      actorEmail: row.actorEmail,
+      actorName: row.actorName,
+      action: row.action,
+      resourceType: row.resourceType,
+      resourceId: row.resourceId,
+      status: row.status.toLowerCase() as AuditEntry["status"],
+      ip: row.ip,
+      userAgent: row.userAgent,
+      requestId: row.requestId,
+      metadata: (row.metadata ?? {}) as Record<string, string>,
+      occurredAt: Number(row.occurredAt),
+    }));
+  }
+}
+
+function normaliseEmail(email: string): string {
+  return email.trim().toLowerCase();
+}
+
+function toUserRecord(row: {
+  id: string;
+  email: string;
+  name: string;
+  passwordHash: string;
+  status: string;
+  mfaEnabled: boolean;
+  avatarTone: number;
+  lastActiveAt: Date | null;
+  createdAt: Date;
+}): UserRecord {
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    passwordHash: row.passwordHash,
+    status: ACCOUNT_STATUS_FROM_DB[row.status] ?? "suspended",
+    mfaEnabled: row.mfaEnabled,
+    avatarTone: row.avatarTone,
+    lastActiveAt: row.lastActiveAt?.getTime() ?? null,
+    createdAt: row.createdAt.getTime(),
+  };
+}
+
+function toMembershipRecord(row: {
+  id: string;
+  organizationId: string;
+  userId: string;
+  role: string;
+  team: string | null;
+  status: string;
+  joinedAt: Date | null;
+  revokedAt: Date | null;
+}): MembershipRecord {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    userId: row.userId,
+    role: row.role.toLowerCase(),
+    team: row.team,
+    status: ACCOUNT_STATUS_FROM_DB[row.status] ?? "suspended",
+    joinedAt: row.joinedAt?.getTime() ?? null,
+    revokedAt: row.revokedAt?.getTime() ?? null,
+  };
+}
+
+function toSessionRecord(row: {
+  id: string;
+  userId: string;
+  organizationId: string;
+  refreshTokenHash: string;
+  ip: string | null;
+  userAgent: string | null;
+  createdAt: Date;
+  lastUsedAt: Date;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  rotatedToId: string | null;
+}): SessionRecord {
+  return {
+    id: row.id,
+    userId: row.userId,
+    organizationId: row.organizationId,
+    refreshTokenHash: row.refreshTokenHash,
+    ip: row.ip,
+    userAgent: row.userAgent,
+    createdAt: row.createdAt.getTime(),
+    lastUsedAt: row.lastUsedAt.getTime(),
+    expiresAt: row.expiresAt.getTime(),
+    revokedAt: row.revokedAt?.getTime() ?? null,
+    rotatedToId: row.rotatedToId,
+  };
 }
