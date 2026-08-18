@@ -1,8 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { Check, ChevronsUpDown, LogOut, Moon, Sun, UserCog } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
+import { Check, ChevronsUpDown, Loader2, LogOut, Moon, Sun, UserCog } from "lucide-react";
 import { useTheme } from "next-themes";
 
 import { NAV_SECTIONS, type NavItem } from "@/components/layout/navigation";
@@ -199,7 +200,26 @@ function UserCard() {
   const { data: user } = useCurrentUser();
   const { resolvedTheme, setTheme } = useTheme();
   const mounted = useMounted();
+  const router = useRouter();
+  const [signingOut, setSigningOut] = useState(false);
   const isDark = mounted ? resolvedTheme === "dark" : true;
+
+  /**
+   * Signing out is a server round-trip, not a client-side forget: the route
+   * handler revokes the session at the API and clears the httpOnly cookies,
+   * neither of which this component can do on its own. `replace` rather than
+   * `push` so the back button cannot return to a console view that is no longer
+   * authorized.
+   */
+  async function signOut() {
+    setSigningOut(true);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      router.replace("/login");
+      router.refresh();
+    }
+  }
 
   return (
     <DropdownMenu>
@@ -234,9 +254,16 @@ function UserCard() {
           {isDark ? "Light appearance" : "Dark appearance"}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem destructive>
-          <LogOut />
-          Sign out
+        <DropdownMenuItem
+          destructive
+          disabled={signingOut}
+          onSelect={(event) => {
+            event.preventDefault();
+            void signOut();
+          }}
+        >
+          {signingOut ? <Loader2 className="animate-spin" /> : <LogOut />}
+          {signingOut ? "Signing out…" : "Sign out"}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

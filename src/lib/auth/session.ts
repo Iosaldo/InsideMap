@@ -1,0 +1,116 @@
+/**
+ * Session handling for the console.
+ *
+ * The tokens live in httpOnly cookies set by the route handlers under
+ * `/api/auth`, never in `localStorage` and never in a variable a component can
+ * reach. That is the difference between a cross-site scripting bug that defaces
+ * a page and one that walks away with a session.
+ *
+ * Everything here treats the access token as *opaque evidence of a session*,
+ * not as proof of anything. The console reads its expiry to decide whether to
+ * bother making a request; the API verifies the signature and re-reads the
+ * membership on every call. A claim decoded here is never used to decide what a
+ * person may do — see `src/lib/auth/permissions.ts` for how the UI asks.
+ */
+
+export const SESSION_COOKIE = "insightos_session";
+export const REFRESH_COOKIE = "insightos_refresh";
+
+/** Where to send someone after signing in, when they did not ask for a page. */
+export const DEFAULT_SIGNED_IN_PATH = "/dashboard";
+export const SIGN_IN_PATH = "/login";
+
+export interface SessionClaims {
+  /** User id. */
+  sub: string;
+  /** Organization the session is acting in. */
+  org: string;
+  /** Session id. */
+  sid: string;
+  role: string;
+  /** Expiry, epoch seconds. */
+  exp: number;
+}
+
+/**
+ * Reads the claims out of an access token **without verifying it**.
+ *
+ * Deliberately unverified: the signing key belongs to the API and must not be
+ * copied into the web tier to check something the API is going to check again
+ * anyway. A forged token gets a person past this function and no further — the
+ * first API call rejects it.
+ */
+export function decodeAccessToken(token: string): SessionClaims | null {
+  const parts = token.split(".");
+  if (parts.length !== 3) return null;
+
+  try {
+    const payload = base64UrlDecode(parts[1]!);
+    const claims = JSON.parse(payload) as Partial<SessionClaims>;
+
+    if (typeof claims.sub !== "string" || typeof claims.org !== "string") return null;
+    if (typeof claims.sid !== "string" || typeof claims.exp !== "number") return null;
+
+    return {
+      sub: claims.sub,
+      org: claims.org,
+      sid: claims.sid,
+      role: typeof claims.role === "string" ? claims.role : "viewer",
+      exp: claims.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * True when the token still has useful life left.
+ *
+ * The skew is subtracted rather than added: a token that expires in two seconds
+ * is treated as already gone, so the console refreshes instead of firing a
+ * request that will land after expiry.
+ */
+export function isLive(claims: SessionClaims, now: number = Date.now(), skewSeconds = 10): boolean {
+  return claims.exp * 1000 - skewSeconds * 1000 > now;
+}
+
+export function readSession(token: string | undefined, now: number = Date.now()): SessionClaims | null {
+  if (!token) return null;
+  const claims = decodeAccessToken(token);
+  if (!claims || !isLive(claims, now)) return null;
+  return claims;
+}
+
+/**
+ * Builds the sign-in URL, preserving where the person was going.
+ *
+ * Only same-origin paths are carried through. A `next` parameter that accepts
+ * an absolute URL is an open redirect, and an open redirect on a login page is
+ * a phishing primitive: sign in here, get bounced somewhere else that asks
+ * again.
+ */
+export function signInUrl(intendedPath?: string): string {
+  if (!intendedPath || !isSafeRedirect(intendedPath)) return SIGN_IN_PATH;
+  return `${SIGN_IN_PATH}?next=${encodeURIComponent(intendedPath)}`;
+}
+
+export function isSafeRedirect(path: string): boolean {
+  // Must be a root-relative path, and must not start a scheme-relative URL
+  // (`//evil.example`) or carry a backslash Windows browsers normalise to one.
+  return path.startsWith("/") && !path.startsWith("//") && !path.includes("\\") && !path.includes("://");
+}
+
+export function safeRedirect(path: string | null | undefined): string {
+  return path && isSafeRedirect(path) ? path : DEFAULT_SIGNED_IN_PATH;
+}
+
+function base64UrlDecode(value: string): string {
+  const padded = value.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(value.length / 4) * 4, "=");
+
+  // `atob` exists in both the edge runtime the middleware runs in and in Node,
+  // which is what lets this module be shared by middleware, route handlers and
+  // server components.
+  const binary = atob(padded);
+  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  return new TextDecoder().decode(bytes);
+}
