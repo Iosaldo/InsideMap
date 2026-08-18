@@ -1,4 +1,5 @@
 import { Module, type MiddlewareConsumer, type NestModule } from "@nestjs/common";
+import { APP_GUARD } from "@nestjs/core";
 
 import { RequestContextMiddleware } from "./common/middleware/request-context.middleware";
 import { AppConfigModule } from "./config/config.module";
@@ -12,8 +13,13 @@ import { SlackAdapter } from "./domain/events/adapters/slack.adapter";
 import { SourceAdapterRegistry } from "./domain/events/adapters/source-adapter";
 import { StripeAdapter } from "./domain/events/adapters/stripe.adapter";
 import { InfrastructureModule } from "./infrastructure/infrastructure.module";
-import { ApiKeyGuard } from "./modules/auth/api-key.guard";
+import { ApiKeyAuthenticator } from "./modules/auth/api-key.authenticator";
 import { ApiKeyService } from "./modules/auth/api-key.service";
+import { AuthController } from "./modules/auth/auth.controller";
+import { AuthService } from "./modules/auth/auth.service";
+import { AuthenticationGuard } from "./modules/auth/authentication.guard";
+import { PasswordService } from "./modules/auth/password.service";
+import { TokenService } from "./modules/auth/token.service";
 import { WebhookGuard } from "./modules/auth/webhook.guard";
 import { WebhookSignatureService } from "./modules/auth/webhook-signature.service";
 import { RateLimitGuard } from "./common/guards/rate-limit.guard";
@@ -31,14 +37,25 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
  * The detector set and the adapter registry are assembled here and nowhere else,
  * so adding a detector or an integration is a one-line change in a single file
  * rather than an edit threaded through the engine.
+ *
+ * Authentication is registered as an `APP_GUARD` rather than per controller, so
+ * the default for a new route is "protected" and exposure has to be written
+ * down with `@Public()`. Getting this the other way round is how an endpoint
+ * ships unguarded: nothing fails, nothing warns, and the omission is invisible
+ * in review.
  */
 @Module({
   imports: [AppConfigModule, InfrastructureModule.forRoot()],
-  controllers: [HealthController, IngestionController, SignalsController],
+  controllers: [AuthController, HealthController, IngestionController, SignalsController],
   providers: [
+    { provide: APP_GUARD, useClass: AuthenticationGuard },
     ApiKeyService,
+    ApiKeyAuthenticator,
+    PasswordService,
+    TokenService,
+    AuthService,
     WebhookSignatureService,
-    ApiKeyGuard,
+    AuthenticationGuard,
     WebhookGuard,
     RateLimitGuard,
     IngestionService,

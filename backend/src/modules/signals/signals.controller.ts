@@ -6,12 +6,11 @@ import {
   Post,
   Query,
   Req,
-  UseGuards,
 } from "@nestjs/common";
 import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { z } from "zod";
 
-import { ApiKeyGuard, RequireScopes } from "../auth/api-key.guard";
+import { RequireScopes } from "../auth/decorators";
 import { Tenant, type AuthenticatedRequest, type TenantContext } from "../auth/tenant-context";
 import { AppError } from "../../common/errors/app-error";
 import { success, type SuccessEnvelope } from "../../common/http/envelope";
@@ -57,7 +56,6 @@ const listQuerySchema = z.object({
 
 @ApiTags("signals")
 @Controller("signals")
-@UseGuards(ApiKeyGuard)
 export class SignalsController {
   constructor(@Inject(SIGNAL_REPOSITORY) private readonly signals: SignalRepository) {}
 

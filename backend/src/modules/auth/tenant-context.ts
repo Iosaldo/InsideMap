@@ -11,16 +11,39 @@ import { AppError } from "../../common/errors/app-error";
  * appearing in a request body, query string or header is attacker-controlled
  * input, and honouring it turns every endpoint into a cross-tenant read.
  *
- * The type is therefore only ever constructed by the guard, and handlers can
- * reach it only through the `@Tenant()` decorator below.
+ * The type is therefore only ever constructed by an authentication guard, and
+ * handlers can reach it only through the `@Tenant()` decorator below.
  */
+
+/**
+ * Which credential proved the request.
+ *
+ * Kept explicit because the two are not interchangeable: a machine key is
+ * long-lived and scope-bound, a user session is short-lived and role-bound, and
+ * some actions (rotating credentials, changing roles) must be refused to a
+ * machine no matter how broad its scopes are.
+ */
+export type PrincipalKind = "api-key" | "user";
+
 export interface TenantContext {
   organizationId: string;
-  apiKeyId: string;
+  kind: PrincipalKind;
+  /** Set when `kind` is `api-key`. */
+  apiKeyId?: string;
+  /** Set when `kind` is `user`. */
+  userId?: string;
+  /** The session the access token was issued under. Set for user principals. */
+  sessionId?: string;
+  /** The user's role in this organization. Set for user principals. */
+  role?: string;
+  /**
+   * Effective scopes. Granted directly for a key, derived from the role for a
+   * user, so authorization checks in handlers read the same either way.
+   */
   scopes: string[];
 }
 
-/** Property name under which the guard stashes the context on the request. */
+/** Property name under which a guard stashes the context on the request. */
 export const TENANT_CONTEXT_KEY = "insightosTenant" as const;
 
 export interface AuthenticatedRequest extends Request {

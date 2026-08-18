@@ -11,7 +11,7 @@ import {
 import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 
 import { IngestionService } from "./ingestion.service";
-import { ApiKeyGuard, RequireScopes } from "../auth/api-key.guard";
+import { Public, RequireScopes } from "../auth/decorators";
 import { WebhookGuard } from "../auth/webhook.guard";
 import { Tenant, type AuthenticatedRequest, type TenantContext } from "../auth/tenant-context";
 import { RateLimitGuard } from "../../common/guards/rate-limit.guard";
@@ -35,7 +35,7 @@ export class IngestionController {
   constructor(private readonly ingestion: IngestionService) {}
 
   @Post("events")
-  @UseGuards(ApiKeyGuard, RateLimitGuard)
+  @UseGuards(RateLimitGuard)
   @RequireScopes("events:write")
   @HttpCode(202)
   @ApiOperation({
@@ -60,6 +60,10 @@ export class IngestionController {
   }
 
   @Post("webhooks/:source/:integrationId")
+  // Not unauthenticated: `WebhookGuard` authenticates the delivery by HMAC over
+  // the raw body. `@Public()` only opts out of the credential the global guard
+  // would otherwise demand, which a third-party provider cannot hold.
+  @Public()
   @UseGuards(WebhookGuard, RateLimitGuard)
   @HttpCode(202)
   @ApiOperation({

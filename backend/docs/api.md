@@ -51,11 +51,56 @@ bodies never contain stack traces.
 
 ## Authentication
 
+Every endpoint requires a credential except `POST /auth/login`,
+`POST /auth/refresh` and the health probes. Provider webhooks take no
+first-party credential but must carry a valid signature.
+
 **API key** — `X-API-Key: iok_<prefix>_<secret>` (or `Authorization: Bearer`).
-Scopes: `events:write`, `signals:read`, `signals:write`.
+Authorization comes from the scopes stored on the key: `events:write`,
+`signals:read`, `signals:write`, and the rest listed in
+`src/modules/auth/authorization.ts`.
+
+**Session** — `Authorization: Bearer <access token>`, from `POST /auth/login`.
+Authorization comes from the caller's role in the organization, re-read on every
+request, so a demotion or a revocation takes effect immediately.
 
 **Webhook signature** — for provider deliveries, which cannot hold an API key.
 The integration handle appears in the URL and the HMAC proves the body.
+
+### `POST /auth/login`
+
+```json
+{ "email": "operator@acme.com", "password": "…", "organizationId": "org_…" }
+```
+
+`organizationId` is required only when the account belongs to more than one
+organization; omitting it then returns 400 rather than picking one. Responds
+with `accessToken`, `refreshToken`, `expiresIn` and a `profile` carrying the
+role and the permissions the API will enforce.
+
+Unknown address, wrong password and suspended account all answer 401 with the
+same message.
+
+### `POST /auth/refresh`
+
+```json
+{ "refreshToken": "…" }
+```
+
+Returns a new pair and invalidates the presented token. Re-presenting a spent
+token revokes every session the account holds — two live copies of one token
+means one of them was stolen.
+
+### `POST /auth/logout`
+
+Session only. Revokes the session server-side; 204 on success, and repeating it
+is not an error.
+
+### `GET /auth/me`
+
+Session only. The signed-in user, their role, scopes and permissions. The
+console renders its navigation from this, so a hidden button and a refused
+action cannot disagree.
 
 ---
 
