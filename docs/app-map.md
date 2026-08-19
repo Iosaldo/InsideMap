@@ -28,8 +28,8 @@ visitor to `/login`, and `src/app/(app)/layout.tsx` re-checks on the server. The
 | `/processes/[id]` | One process: stages, dependencies, series | mock | *planned* `GET /processes/:id` | `process_configs`, `process_nodes`, `process_edges`, `process_dependencies` |
 | `/process-map` | Cross-process graph | mock | *planned* `GET /processes/graph` | `process_nodes`, `process_edges` |
 | `/events` | Event timeline and inspector | mock | *planned* `GET /events` | `events` |
-| `/signals` | Signal console | mock | **`GET /signals`** | `signals`, `signal_evidence`, `signal_hypotheses` |
-| `/signals/[id]` | Signal detail: evidence, hypotheses | mock | **`GET /signals/:id`**, **`POST /signals/:id/acknowledge`** | `signals`, `signal_evidence`, `signal_hypotheses` |
+| `/signals` | Signal console | **live** | **`GET /signals`** | `signals`, `signal_evidence`, `signal_hypotheses` |
+| `/signals/[id]` | Signal detail: evidence, hypotheses | **live** | **`GET /signals/:id`**, **`/events`**, **`POST /signals/:id/acknowledge`**, **`/mute`** | `signals`, `signal_evidence`, `signal_hypotheses`, `events` |
 | `/recommendations` | Recommendation queue | mock | *planned* `GET /recommendations` | `recommendations`, `recommendation_*` |
 | `/recommendations/[id]` | Proposal, evidence, decision trail | mock | *planned* `GET /recommendations/:id` | `recommendations`, `recommendation_steps`, `recommendation_risks`, `recommendation_projected_metrics`, `recommendation_decisions`, `recommendation_signals` |
 | `/simulations` | Scenario list | mock | *planned* `GET /simulations` | `simulations` |
@@ -56,7 +56,9 @@ table the API enforces, defined once in
 | `POST /webhooks/:source/:integrationId` | **HMAC signature** | valid signature | `@Public()` only in the sense that a provider cannot hold our key; `WebhookGuard` still has to be satisfied. |
 | `GET /signals` | API key or session | scope `signals:read` | |
 | `GET /signals/:id` | API key or session | scope `signals:read` | A signal in another tenant is reported absent, never forbidden. |
-| `POST /signals/:id/acknowledge` | API key or session | scope `signals:write` | |
+| `GET /signals/:id/events` | API key or session | scope `signals:read` | The events the signal cites, resolved tenant-scoped. Compact shape — no payloads. |
+| `POST /signals/:id/acknowledge` | API key or session | scope `signals:write` | Records the acting user, or the key when a machine calls it. |
+| `POST /signals/:id/mute` | API key or session | scope `signals:write` | Suppresses without resolving; the condition is still tracked. |
 
 Anything not listed as public is refused by the global `AuthenticationGuard`,
 which is registered as an `APP_GUARD`. A controller added tomorrow is protected
@@ -100,6 +102,24 @@ Both resolve onto one `TenantContext`, and that context is the *only* source of
 `organizationId` anywhere in the API. An organization id arriving in a body, a
 query string or a header is attacker-controlled input and is never honoured.
 
+## How the console reaches the API
+
+The browser never calls the API directly. It calls `/api/proxy/<path>`, a route
+handler that attaches the session server-side, because the access token lives in
+an httpOnly cookie that script cannot read — which is the point of putting it
+there.
+
+The proxy carries a short allowlist (`signals`, `events`, `health`, and
+`auth/me`) rather than tunnelling everything: its only authorization is "holds a
+session cookie", and that is too weak a gate for every endpoint the API has.
+
+When the API answers 401, the proxy rotates the refresh token and retries once.
+Rotations are remembered for a minute, keyed by the token that was spent, because
+parallel requests all carry the same cookie until a response updates it — and
+without that memory the second request to arrive re-presents a spent token, which
+the API correctly treats as theft and answers by revoking every session the
+account holds.
+
 ## Where the console keeps its session
 
 In two httpOnly cookies set by `/api/auth/login`: `insightos_session` (the
@@ -109,6 +129,14 @@ JavaScript, which is the difference between an XSS bug that defaces a page and
 one that walks off with a session.
 
 ## Data model
+
+### Getting data on screen
+
+`npm run db:seed` creates an organization, an owner account and an API key.
+`npm run db:seed:demo` then generates events **through the real pipeline** —
+ingestion, the queue, the detectors — so the signals the console displays were
+detected rather than inserted. Re-running it is absorbed by the idempotency
+index; `--fresh` draws a new dataset.
 
 `backend/docs/database.md` covers the tables — what each one holds, why it is
 shaped that way, and which are written by running code today.

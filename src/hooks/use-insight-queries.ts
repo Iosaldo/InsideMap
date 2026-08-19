@@ -176,8 +176,9 @@ export function useSignalEvents(id: string | null) {
 export function useAcknowledgeSignal() {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: ({ id, actor }: { id: string; actor: string }) =>
-      signalsApi.acknowledgeSignal(id, actor),
+    // `actor` is used for the optimistic display only and is never sent: the
+    // API records who acknowledged from the credential that proved the request.
+    mutationFn: ({ id }: { id: string; actor: string }) => signalsApi.acknowledgeSignal(id),
     onMutate: async ({ id, actor }) => {
       await client.cancelQueries({ queryKey: queryKeys.signals.detail(id) });
       const previous = client.getQueryData<Signal>(queryKeys.signals.detail(id));

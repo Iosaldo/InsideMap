@@ -178,7 +178,20 @@ function OrganizationSwitcher() {
       <DropdownMenuContent align="start" side="top" className="w-[13.5rem]">
         <DropdownMenuLabel>Organizations</DropdownMenuLabel>
         {organizations?.map((org) => (
-          <DropdownMenuItem key={org.id} onSelect={() => setOrganizationId(org.id)}>
+          <DropdownMenuItem
+            key={org.id}
+            /**
+             * Switching is disabled rather than hidden.
+             *
+             * A session is issued for one organization and carries its own
+             * membership and role, so changing tenant means signing in again —
+             * something this menu cannot do. Leaving the item clickable would
+             * change a label and nothing else, which is worse than showing that
+             * the option exists and is not available yet.
+             */
+            disabled={org.id !== organizationId}
+            onSelect={() => setOrganizationId(org.id)}
+          >
             <span className="flex size-5 items-center justify-center rounded bg-muted text-[0.5625rem] font-bold">
               {org.name.slice(0, 2).toUpperCase()}
             </span>
@@ -191,6 +204,10 @@ function OrganizationSwitcher() {
             {org.id === organizationId && <Check className="size-3.5 text-primary" />}
           </DropdownMenuItem>
         ))}
+        <DropdownMenuSeparator />
+        <p className="px-2 py-1.5 text-2xs text-faint-foreground">
+          Your session belongs to one organization. Switching requires signing in again.
+        </p>
       </DropdownMenuContent>
     </DropdownMenu>
   );
