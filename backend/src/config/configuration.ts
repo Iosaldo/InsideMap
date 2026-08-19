@@ -36,6 +36,16 @@ export const configurationSchema = z
     JWT_ACCESS_TTL_SECONDS: z.coerce.number().int().positive().default(900),
     JWT_REFRESH_TTL_SECONDS: z.coerce.number().int().positive().default(60 * 60 * 24 * 30),
 
+    /**
+     * Operator credential for `POST /accounts`.
+     *
+     * Optional, and the endpoint fails closed when it is absent: an unset token
+     * disables account provisioning entirely rather than leaving tenant
+     * creation open to anyone who can reach the API. Deployments that want
+     * self-serve signup set it and put their own front end in front of it.
+     */
+    PROVISIONING_TOKEN: secret(32).optional(),
+
     CORS_ORIGIN: z.string().default("http://localhost:3000"),
 
     /** Rejects webhook deliveries whose signed timestamp is outside this window. */

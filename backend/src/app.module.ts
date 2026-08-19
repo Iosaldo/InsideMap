@@ -12,8 +12,11 @@ import { SlackAdapter } from "./domain/events/adapters/slack.adapter";
 import { SourceAdapterRegistry } from "./domain/events/adapters/source-adapter";
 import { StripeAdapter } from "./domain/events/adapters/stripe.adapter";
 import { InfrastructureModule } from "./infrastructure/infrastructure.module";
+import { AccountsController } from "./modules/accounts/accounts.controller";
+import { AccountsService } from "./modules/accounts/accounts.service";
 import { ApiKeyGuard } from "./modules/auth/api-key.guard";
 import { ApiKeyService } from "./modules/auth/api-key.service";
+import { ProvisioningGuard } from "./modules/auth/provisioning.guard";
 import { WebhookGuard } from "./modules/auth/webhook.guard";
 import { WebhookSignatureService } from "./modules/auth/webhook-signature.service";
 import { RateLimitGuard } from "./common/guards/rate-limit.guard";
@@ -34,13 +37,15 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
  */
 @Module({
   imports: [AppConfigModule, InfrastructureModule.forRoot()],
-  controllers: [HealthController, IngestionController, SignalsController],
+  controllers: [HealthController, AccountsController, IngestionController, SignalsController],
   providers: [
     ApiKeyService,
     WebhookSignatureService,
     ApiKeyGuard,
     WebhookGuard,
+    ProvisioningGuard,
     RateLimitGuard,
+    AccountsService,
     IngestionService,
     ProcessingService,
     EventWorkerService,

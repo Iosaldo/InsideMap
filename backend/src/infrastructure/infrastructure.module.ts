@@ -2,6 +2,7 @@ import { Global, Module, type Provider } from "@nestjs/common";
 
 import { SystemClock, UlidGenerator } from "./identity";
 import {
+  MemoryAccountRepository,
   MemoryApiKeyRepository,
   MemoryBaselineStore,
   MemoryConditionStore,
@@ -10,6 +11,7 @@ import {
   MemorySignalRepository,
 } from "./memory/memory.adapters";
 import {
+  PrismaAccountRepository,
   PrismaApiKeyRepository,
   PrismaBaselineStore,
   PrismaConditionStore,
@@ -20,6 +22,7 @@ import { PrismaService } from "./prisma/prisma.service";
 import { RedisEventStream } from "./redis/redis-event-stream";
 import { AppConfigService } from "../config/config.service";
 import {
+  ACCOUNT_REPOSITORY,
   API_KEY_REPOSITORY,
   BASELINE_STORE,
   CLOCK,
@@ -50,11 +53,13 @@ function persistenceProviders(config: AppConfigService): Provider[] {
       MemoryBaselineStore,
       MemoryConditionStore,
       MemoryApiKeyRepository,
+      MemoryAccountRepository,
       { provide: EVENT_REPOSITORY, useExisting: MemoryEventRepository },
       { provide: SIGNAL_REPOSITORY, useExisting: MemorySignalRepository },
       { provide: BASELINE_STORE, useExisting: MemoryBaselineStore },
       { provide: CONDITION_STORE, useExisting: MemoryConditionStore },
       { provide: API_KEY_REPOSITORY, useExisting: MemoryApiKeyRepository },
+      { provide: ACCOUNT_REPOSITORY, useExisting: MemoryAccountRepository },
     ];
   }
 
@@ -65,11 +70,13 @@ function persistenceProviders(config: AppConfigService): Provider[] {
     PrismaBaselineStore,
     PrismaConditionStore,
     PrismaApiKeyRepository,
+    PrismaAccountRepository,
     { provide: EVENT_REPOSITORY, useExisting: PrismaEventRepository },
     { provide: SIGNAL_REPOSITORY, useExisting: PrismaSignalRepository },
     { provide: BASELINE_STORE, useExisting: PrismaBaselineStore },
     { provide: CONDITION_STORE, useExisting: PrismaConditionStore },
     { provide: API_KEY_REPOSITORY, useExisting: PrismaApiKeyRepository },
+    { provide: ACCOUNT_REPOSITORY, useExisting: PrismaAccountRepository },
   ];
 }
 
@@ -106,6 +113,7 @@ export class InfrastructureModule {
         BASELINE_STORE,
         CONDITION_STORE,
         API_KEY_REPOSITORY,
+        ACCOUNT_REPOSITORY,
         EVENT_STREAM,
         // Concrete classes are exported too so that seeding and tests can reach
         // adapter-specific helpers (`MemoryApiKeyRepository.seed`) without

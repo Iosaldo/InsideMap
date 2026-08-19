@@ -1,3 +1,4 @@
+import type { Organization } from "../domain/accounts/account";
 import type { Baseline, BaselineMetric } from "../domain/detection/baseline";
 import type { CanonicalEvent, ProcessingStatus } from "../domain/events/canonical-event";
 import type { Signal, SignalFilters } from "../domain/signals/signal";
@@ -21,6 +22,7 @@ export const BASELINE_STORE = Symbol("BaselineStore");
 export const CONDITION_STORE = Symbol("ConditionStore");
 export const EVENT_STREAM = Symbol("EventStream");
 export const API_KEY_REPOSITORY = Symbol("ApiKeyRepository");
+export const ACCOUNT_REPOSITORY = Symbol("AccountRepository");
 
 export interface Clock {
   now(): number;
@@ -164,4 +166,46 @@ export interface ApiKeyRecord {
 export interface ApiKeyRepository {
   findByPrefix(prefix: string): Promise<ApiKeyRecord | null>;
   touchLastUsed(id: string, at: number): Promise<void>;
+}
+
+/** An API credential at the moment it is created, before it has ever been used. */
+export interface NewApiKey {
+  id: string;
+  organizationId: string;
+  name: string;
+  prefix: string;
+  hash: string;
+  scopes: string[];
+  createdAt: number;
+  webhookSecret: string | null;
+}
+
+/** Everything a new tenant consists of, written together or not at all. */
+export interface AccountDraft {
+  organization: Organization;
+  apiKey: NewApiKey;
+}
+
+/**
+ * Outcome of provisioning.
+ *
+ * A taken slug is an expected result rather than an exception, so it is carried
+ * in the return type and the caller has to deal with it. The rejected draft is
+ * not echoed back: the caller already holds it, and the *existing* organization
+ * belongs to somebody else and must not cross this boundary.
+ */
+export type AccountCreation =
+  | { created: true; organization: Organization }
+  | { created: false; conflict: "slug" };
+
+export interface AccountRepository {
+  /**
+   * Creates an organization together with its first API key.
+   *
+   * Atomic by contract: an organization with no credential is unreachable, and
+   * a credential with no organization authenticates into nothing. Slug
+   * uniqueness is decided by the store for the same reason event idempotency is
+   * — a read-then-write would race two concurrent signups for the same name.
+   */
+  createAccount(draft: AccountDraft): Promise<AccountCreation>;
 }

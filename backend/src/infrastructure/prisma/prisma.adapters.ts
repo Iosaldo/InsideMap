@@ -3,6 +3,7 @@ import { Prisma } from "@prisma/client";
 
 import { PrismaService } from "./prisma.service";
 import { clampLimit, decodeCursor, encodeCursor } from "../pagination";
+import type { Plan } from "../../domain/accounts/account";
 import type { Baseline, BaselineMetric } from "../../domain/detection/baseline";
 import type {
   CanonicalEvent,
@@ -18,6 +19,9 @@ import type {
 } from "../../domain/signals/signal";
 import type { Severity } from "../../domain/shared/vocabulary";
 import type {
+  AccountCreation,
+  AccountDraft,
+  AccountRepository,
   ApiKeyRecord,
   ApiKeyRepository,
   BaselineStore,
@@ -44,6 +48,12 @@ import type {
  */
 
 // ── enum mapping ────────────────────────────────────────────────────────────
+
+const PLAN_TO_DB = {
+  trial: "TRIAL",
+  business: "BUSINESS",
+  enterprise: "ENTERPRISE",
+} as const satisfies Record<Plan, string>;
 
 const OUTCOME_TO_DB = {
   success: "SUCCESS",
@@ -659,4 +669,67 @@ export class PrismaApiKeyRepository implements ApiKeyRepository {
       data: { lastUsedAt: new Date(at) },
     });
   }
+}
+
+@Injectable()
+export class PrismaAccountRepository implements AccountRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async createAccount(draft: AccountDraft): Promise<AccountCreation> {
+    const { organization, apiKey } = draft;
+
+    try {
+      // One transaction, because an organization without its first key is a
+      // tenant nobody can reach and a key without its organization is a
+      // credential that authenticates into nothing. Neither half is a state
+      // worth being able to observe.
+      await this.prisma.$transaction([
+        this.prisma.organization.create({
+          data: {
+            id: organization.id,
+            name: organization.name,
+            slug: organization.slug,
+            plan: PLAN_TO_DB[organization.plan],
+            region: organization.region,
+            // Written explicitly rather than left to the column default so the
+            // organization and its key share one instant, and so the value
+            // returned to the caller is the value that was stored.
+            createdAt: new Date(organization.createdAt),
+          },
+        }),
+        this.prisma.apiKey.create({
+          data: {
+            id: apiKey.id,
+            organizationId: apiKey.organizationId,
+            name: apiKey.name,
+            prefix: apiKey.prefix,
+            hash: apiKey.hash,
+            scopes: apiKey.scopes,
+            webhookSecret: apiKey.webhookSecret,
+            createdAt: new Date(apiKey.createdAt),
+          },
+        }),
+      ]);
+    } catch (error) {
+      // Only a slug collision is an expected outcome. A prefix collision is 48
+      // bits of randomness landing twice and means something is wrong with the
+      // generator, so it propagates as a 500 rather than being reported to the
+      // caller as "that name is taken".
+      if (isUniqueViolationOn(error, "slug")) return { created: false, conflict: "slug" };
+      throw error;
+    }
+
+    return { created: true, organization };
+  }
+}
+
+function isUniqueViolationOn(error: unknown, column: string): boolean {
+  if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") {
+    return false;
+  }
+
+  const target = error.meta?.["target"];
+  if (Array.isArray(target)) return target.includes(column);
+  // Some drivers report the constraint name instead of the column list.
+  return typeof target === "string" && target.includes(column);
 }

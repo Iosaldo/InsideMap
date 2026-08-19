@@ -21,10 +21,14 @@ webhook / API event → validate → normalize → idempotency → store → que
   → worker → detect → score → evidence → signal → read back via API
 ```
 
-**121 tests pass** across 10 files, with no infrastructure required. That
+Tenants are provisioned through `POST /accounts`, which creates an organization
+and its first API key in one transaction, behind an operator token.
+
+**156 tests pass** across 13 files, with no infrastructure required. That
 includes the full pipeline driven through real HTTP, tenant isolation,
-idempotency under tenfold redelivery, webhook signature forgery and replay, and
-worker retry and dead-lettering.
+idempotency under tenfold redelivery, webhook signature forgery and replay,
+account provisioning (including that a freshly issued key ingests immediately),
+and worker retry and dead-lettering.
 
 Not yet built: user/JWT authentication, RBAC, the full correlation engine,
 recommendations, simulations, and the execution engine. Their tables are
@@ -52,6 +56,19 @@ docker compose up
 npm run db:seed        # prints an API key, once
 ```
 
+Further tenants come from the API rather than the seed. Set `PROVISIONING_TOKEN`
+first — the endpoint is disabled without it:
+
+```bash
+curl -X POST localhost:4000/api/v1/accounts \
+  -H "X-Provisioning-Token: $PROVISIONING_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Northwind Traders","plan":"business"}'
+```
+
+The API key and webhook secret in that response are shown once and are not
+recoverable afterwards.
+
 ## What is worth looking at
 
 | Path | Why |
@@ -60,7 +77,8 @@ npm run db:seed        # prints an API key, once
 | [`src/domain/detection/scoring.ts`](src/domain/detection/scoring.ts) | Weighted geometric mean, and why the arithmetic product is wrong |
 | [`src/domain/events/idempotency.ts`](src/domain/events/idempotency.ts) | Key derivation and the content-digest fallback |
 | [`src/ports/index.ts`](src/ports/index.ts) | Every external interaction, as an interface |
-| [`src/modules/auth/`](src/modules/auth) | API keys, HMAC verification, tenant derivation |
+| [`src/modules/auth/`](src/modules/auth) | API keys, HMAC verification, tenant derivation, provisioning |
+| [`src/modules/accounts/`](src/modules/accounts) | Tenant creation, and the slug rules it enforces |
 | [`test/vertical-slice.e2e-spec.ts`](test/vertical-slice.e2e-spec.ts) | The whole pipeline, asserted through HTTP |
 
 ## Documentation

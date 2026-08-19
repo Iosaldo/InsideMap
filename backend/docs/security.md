@@ -40,6 +40,19 @@ turns prefix enumeration into a timing oracle. Comparison is `timingSafeEqual`.
 Unknown, revoked and expired keys all produce the same message. The difference is
 useful only to an attacker.
 
+**The provisioning token** guards `POST /accounts`, the one endpoint that cannot
+authenticate as a tenant because it creates one. It is an operator credential
+read from `PROVISIONING_TOKEN` and compared in constant time over SHA-256
+digests, so neither the token nor its length is observable through timing.
+
+The guard fails closed: with `PROVISIONING_TOKEN` unset the endpoint rejects
+every request instead of defaulting to open. An unconfigured deployment that
+quietly accepted anonymous tenant creation would be a far worse outcome than one
+that returns 401 until an operator opts in. Note the consequence for rate
+limiting: the limiter is tenant-keyed and there is no tenant yet, so the token is
+the only thing bounding call volume on this endpoint — treat it accordingly, and
+put a gateway limit in front of it before exposing self-serve signup.
+
 ## Webhook verification
 
 Three properties, all load-bearing:
