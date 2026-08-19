@@ -25,6 +25,9 @@ export const PROCESS_CONFIG_REPOSITORY = Symbol("ProcessConfigRepository");
 export const EVENT_STREAM = Symbol("EventStream");
 export const API_KEY_REPOSITORY = Symbol("ApiKeyRepository");
 export const ACCOUNT_REPOSITORY = Symbol("AccountRepository");
+export const SESSION_REPOSITORY = Symbol("SessionRepository");
+export const USER_REPOSITORY = Symbol("UserRepository");
+export const AUDIT_LOG = Symbol("AuditLog");
 
 export interface Clock {
   now(): number;
@@ -222,6 +225,89 @@ export interface AccountDraft {
 export type AccountCreation =
   | { created: true; organization: Organization }
   | { created: false; conflict: "slug" };
+
+export type UserStatus = "active" | "suspended" | "invited";
+export type MembershipStatus = "active" | "revoked";
+export type MembershipRole = "admin" | "operator" | "viewer";
+
+export interface UserRecord {
+  id: string;
+  email: string;
+  name: string;
+  passwordHash: string;
+  status: UserStatus;
+  mfaEnabled: boolean;
+  avatarTone: number;
+  lastActiveAt: number | null;
+  createdAt: number;
+}
+
+export interface MembershipRecord {
+  id: string;
+  organizationId: string;
+  userId: string;
+  role: MembershipRole;
+  team: string | null;
+  status: MembershipStatus;
+  joinedAt: number;
+  revokedAt: number | null;
+}
+
+export interface UserRepository {
+  findByEmail(email: string): Promise<UserRecord | null>;
+  findById(id: string): Promise<UserRecord | null>;
+  updatePasswordHash(id: string, hash: string): Promise<void>;
+  findMembership(userId: string, organizationId: string): Promise<MembershipRecord | null>;
+  listMemberships(userId: string): Promise<MembershipRecord[]>;
+  upsertMembership(record: MembershipRecord): Promise<void>;
+  touchLastActive(id: string, at: number): Promise<void>;
+  create(record: UserRecord): Promise<void>;
+}
+
+export interface SessionRecord {
+  id: string;
+  userId: string;
+  organizationId: string;
+  refreshTokenHash: string;
+  ip: string | null;
+  userAgent: string | null;
+  createdAt: number;
+  lastUsedAt: number;
+  expiresAt: number;
+  revokedAt: number | null;
+  rotatedToId: string | null;
+}
+
+export interface SessionRepository {
+  create(record: SessionRecord): Promise<void>;
+  findById(id: string): Promise<SessionRecord | null>;
+  findByRefreshHash(hash: string): Promise<SessionRecord | null>;
+  revoke(id: string, at: number): Promise<void>;
+  revokeAllForUser(userId: string, at: number): Promise<void>;
+  markRotated(id: string, nextId: string, at: number): Promise<void>;
+}
+
+export interface AuditEntry {
+  id: string;
+  organizationId: string | null;
+  actorUserId: string | null;
+  actorApiKeyId: string | null;
+  actorEmail: string | null;
+  actorName: string;
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  status: "success" | "failure" | "denied";
+  ip: string | null;
+  userAgent: string | null;
+  requestId: string | null;
+  metadata: Record<string, string>;
+  occurredAt: number;
+}
+
+export interface AuditLog {
+  record(entry: AuditEntry): Promise<void>;
+}
 
 export interface AccountRepository {
   /**

@@ -15,9 +15,14 @@ import { StripeAdapter } from "./domain/events/adapters/stripe.adapter";
 import { InfrastructureModule } from "./infrastructure/infrastructure.module";
 import { AccountsController } from "./modules/accounts/accounts.controller";
 import { AccountsService } from "./modules/accounts/accounts.service";
-import { ApiKeyGuard } from "./modules/auth/api-key.guard";
+import { ApiKeyAuthenticator } from "./modules/auth/api-key.authenticator";
 import { ApiKeyService } from "./modules/auth/api-key.service";
+import { AuthController } from "./modules/auth/auth.controller";
+import { AuthService } from "./modules/auth/auth.service";
+import { AuthenticationGuard } from "./modules/auth/authentication.guard";
+import { PasswordService } from "./modules/auth/password.service";
 import { ProvisioningGuard } from "./modules/auth/provisioning.guard";
+import { TokenService } from "./modules/auth/token.service";
 import { WebhookGuard } from "./modules/auth/webhook.guard";
 import { WebhookSignatureService } from "./modules/auth/webhook-signature.service";
 import { RateLimitGuard } from "./common/guards/rate-limit.guard";
@@ -44,7 +49,7 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
  */
 @Module({
   imports: [AppConfigModule, InfrastructureModule.forRoot()],
-  controllers: [HealthController, AccountsController, IngestionController, SignalsController],
+  controllers: [HealthController, AuthController, AccountsController, IngestionController, SignalsController],
   providers: [
     { provide: APP_GUARD, useClass: AuthenticationGuard },
     ApiKeyService,

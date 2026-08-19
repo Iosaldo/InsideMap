@@ -454,3 +454,111 @@ export class MemoryAccountRepository implements AccountRepository {
     return { created: true, organization: draft.organization };
   }
 }
+
+@Injectable()
+export class MemoryProcessConfigRepository implements ProcessConfigRepository {
+  private readonly records = new Map<string, ProcessConfigRecord>();
+
+  seed(record: ProcessConfigRecord): void {
+    this.records.set(`${record.organizationId}|${record.scopeKey}`, record);
+  }
+
+  async findByScopeKey(organizationId: string, scopeKey: string): Promise<ProcessConfigRecord | null> {
+    return this.records.get(`${organizationId}|${scopeKey}`) ?? null;
+  }
+}
+
+@Injectable()
+export class MemoryUserRepository implements UserRepository {
+  private readonly users = new Map<string, UserRecord>();
+  private readonly memberships = new Map<string, MembershipRecord>();
+
+  async create(record: UserRecord): Promise<void> {
+    this.users.set(record.id, record);
+  }
+
+  async findByEmail(email: string): Promise<UserRecord | null> {
+    for (const user of this.users.values()) {
+      if (user.email.toLowerCase() === email.toLowerCase()) return user;
+    }
+    return null;
+  }
+
+  async findById(id: string): Promise<UserRecord | null> {
+    return this.users.get(id) ?? null;
+  }
+
+  async updatePasswordHash(id: string, hash: string): Promise<void> {
+    const user = this.users.get(id);
+    if (user) this.users.set(id, { ...user, passwordHash: hash });
+  }
+
+  async touchLastActive(id: string, at: number): Promise<void> {
+    const user = this.users.get(id);
+    if (user) this.users.set(id, { ...user, lastActiveAt: at });
+  }
+
+  async upsertMembership(record: MembershipRecord): Promise<void> {
+    this.memberships.set(`${record.userId}|${record.organizationId}`, record);
+  }
+
+  async findMembership(userId: string, organizationId: string): Promise<MembershipRecord | null> {
+    return this.memberships.get(`${userId}|${organizationId}`) ?? null;
+  }
+
+  async listMemberships(userId: string): Promise<MembershipRecord[]> {
+    return [...this.memberships.values()].filter((m) => m.userId === userId);
+  }
+}
+
+@Injectable()
+export class MemorySessionRepository implements SessionRepository {
+  private readonly sessions = new Map<string, SessionRecord>();
+
+  async create(record: SessionRecord): Promise<void> {
+    this.sessions.set(record.id, record);
+  }
+
+  async findById(id: string): Promise<SessionRecord | null> {
+    return this.sessions.get(id) ?? null;
+  }
+
+  async findByRefreshHash(hash: string): Promise<SessionRecord | null> {
+    for (const session of this.sessions.values()) {
+      if (session.refreshTokenHash === hash) return session;
+    }
+    return null;
+  }
+
+  async revoke(id: string, at: number): Promise<void> {
+    const session = this.sessions.get(id);
+    if (session) this.sessions.set(id, { ...session, revokedAt: at });
+  }
+
+  async revokeAllForUser(userId: string, at: number): Promise<void> {
+    for (const [id, session] of this.sessions) {
+      if (session.userId === userId && session.revokedAt === null) {
+        this.sessions.set(id, { ...session, revokedAt: at });
+      }
+    }
+  }
+
+  async markRotated(id: string, nextId: string, at: number): Promise<void> {
+    const session = this.sessions.get(id);
+    if (session) this.sessions.set(id, { ...session, rotatedToId: nextId, lastUsedAt: at });
+  }
+}
+
+@Injectable()
+export class MemoryAuditLog implements AuditLog {
+  private readonly entries: AuditEntry[] = [];
+
+  async record(entry: AuditEntry): Promise<void> {
+    this.entries.push(entry);
+  }
+
+  /** Test helper: returns every recorded entry. */
+  all(): readonly AuditEntry[] {
+    return this.entries;
+  }
+}

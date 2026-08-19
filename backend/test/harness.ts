@@ -1,6 +1,8 @@
 import { Test } from "@nestjs/testing";
 import type { INestApplication } from "@nestjs/common";
 
+import type { CurrencyCode } from "../src/domain/shared/vocabulary";
+
 /**
  * End-to-end harness.
  *
@@ -27,6 +29,26 @@ export interface Harness {
   addTenant: (organizationId: string) => Promise<{ apiKey: string }>;
   /** Operator token accepted by `POST /accounts`; null when provisioning is off. */
   provisioningToken: string | null;
+  /** Seeds a process configuration record. */
+  configureProcess: (config: {
+    scopeKey: string;
+    organizationId?: string;
+    displayName?: string;
+    businessImpact?: number;
+    slaTargetMs?: number | null;
+    costPerFailure?: number | null;
+    currency?: CurrencyCode;
+  }) => void;
+  /** Creates a user and a membership for testing auth flows. */
+  createUser: (options?: {
+    email?: string;
+    password?: string;
+    status?: string;
+    organizationId?: string;
+    role?: string;
+  }) => Promise<{ userId: string; email: string; password: string }>;
+  /** Signs in and returns session tokens. */
+  signIn: (email: string, password: string) => Promise<{ accessToken: string; refreshToken: string }>;
 }
 
 /** Long enough to satisfy the 32-character minimum the config schema enforces. */
@@ -142,7 +164,15 @@ export async function createHarness(
       });
       return { apiKey: other.plaintext };
     },
-    configureProcess(config) {
+    configureProcess(config: {
+      scopeKey: string;
+      organizationId?: string;
+      displayName?: string;
+      businessImpact?: number;
+      slaTargetMs?: number | null;
+      costPerFailure?: number | null;
+      currency?: CurrencyCode;
+    }) {
       processConfigs.seed({
         organizationId: config.organizationId ?? organizationId,
         scopeKey: config.scopeKey,
@@ -153,7 +183,13 @@ export async function createHarness(
         currency: config.currency ?? "EUR",
       });
     },
-    async createUser(options = {}) {
+    async createUser(options: {
+      email?: string;
+      password?: string;
+      status?: string;
+      organizationId?: string;
+      role?: string;
+    } = {}) {
       userCounter += 1;
       const email = options.email ?? `person${userCounter}@example.test`;
       const password = options.password ?? "correct-horse-battery-staple";
@@ -164,7 +200,7 @@ export async function createHarness(
         email,
         name: `Person ${userCounter}`,
         passwordHash: await passwords.hash(password),
-        status: options.status ?? "active",
+        status: (options.status ?? "active") as "active" | "suspended" | "invited",
         mfaEnabled: false,
         avatarTone: 1,
         lastActiveAt: null,
@@ -175,9 +211,9 @@ export async function createHarness(
         id: `mem_test_${userCounter}`,
         organizationId: options.organizationId ?? organizationId,
         userId,
-        role: options.role ?? "operator",
+        role: (options.role ?? "operator") as "admin" | "operator" | "viewer",
         team: "Platform",
-        status: options.status ?? "active",
+        status: (options.status ?? "active") as "active" | "revoked",
         joinedAt: Date.now(),
         revokedAt: null,
       });

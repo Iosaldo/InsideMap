@@ -742,3 +742,247 @@ function isUniqueViolationOn(error: unknown, column: string): boolean {
   // Some drivers report the constraint name instead of the column list.
   return typeof target === "string" && target.includes(column);
 }
+
+@Injectable()
+export class PrismaProcessConfigRepository implements ProcessConfigRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async findByScopeKey(organizationId: string, scopeKey: string): Promise<ProcessConfigRecord | null> {
+    const row = await this.prisma.processConfig.findUnique({
+      where: { organizationId_scopeKey: { organizationId, scopeKey } },
+    });
+    if (!row) return null;
+    return {
+      organizationId: row.organizationId,
+      scopeKey: row.scopeKey,
+      displayName: row.displayName,
+      businessImpact: row.businessImpact,
+      slaTargetMs: row.slaTargetMs !== null ? Number(row.slaTargetMs) : null,
+      costPerFailure: row.costPerFailure !== null ? Number(row.costPerFailure) : null,
+      currency: row.currency as CurrencyCode,
+    };
+  }
+}
+
+@Injectable()
+export class PrismaUserRepository implements UserRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async create(record: UserRecord): Promise<void> {
+    await this.prisma.user.create({
+      data: {
+        id: record.id,
+        email: record.email,
+        name: record.name,
+        passwordHash: record.passwordHash,
+        status: record.status.toUpperCase() as never,
+        mfaEnabled: record.mfaEnabled,
+        avatarTone: record.avatarTone,
+        lastActiveAt: record.lastActiveAt !== null ? new Date(record.lastActiveAt) : null,
+        createdAt: new Date(record.createdAt),
+      },
+    });
+  }
+
+  async findByEmail(email: string): Promise<UserRecord | null> {
+    const row = await this.prisma.user.findUnique({ where: { email } });
+    return row ? fromUserRow(row) : null;
+  }
+
+  async findById(id: string): Promise<UserRecord | null> {
+    const row = await this.prisma.user.findUnique({ where: { id } });
+    return row ? fromUserRow(row) : null;
+  }
+
+  async updatePasswordHash(id: string, hash: string): Promise<void> {
+    await this.prisma.user.update({ where: { id }, data: { passwordHash: hash } });
+  }
+
+  async touchLastActive(id: string, at: number): Promise<void> {
+    await this.prisma.user.update({ where: { id }, data: { lastActiveAt: new Date(at) } });
+  }
+
+  async upsertMembership(record: MembershipRecord): Promise<void> {
+    await this.prisma.membership.upsert({
+      where: { id: record.id },
+      create: {
+        id: record.id,
+        organizationId: record.organizationId,
+        userId: record.userId,
+        role: record.role.toUpperCase() as never,
+        team: record.team,
+        status: record.status.toUpperCase() as never,
+        joinedAt: new Date(record.joinedAt),
+        revokedAt: record.revokedAt !== null ? new Date(record.revokedAt) : null,
+      },
+      update: {
+        role: record.role.toUpperCase() as never,
+        team: record.team,
+        status: record.status.toUpperCase() as never,
+        revokedAt: record.revokedAt !== null ? new Date(record.revokedAt) : null,
+      },
+    });
+  }
+
+  async findMembership(userId: string, organizationId: string): Promise<MembershipRecord | null> {
+    const row = await this.prisma.membership.findFirst({ where: { userId, organizationId } });
+    return row ? fromMembershipRow(row) : null;
+  }
+
+  async listMemberships(userId: string): Promise<MembershipRecord[]> {
+    const rows = await this.prisma.membership.findMany({ where: { userId } });
+    return rows.map(fromMembershipRow);
+  }
+}
+
+@Injectable()
+export class PrismaSessionRepository implements SessionRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async create(record: SessionRecord): Promise<void> {
+    await this.prisma.session.create({
+      data: {
+        id: record.id,
+        userId: record.userId,
+        organizationId: record.organizationId,
+        refreshTokenHash: record.refreshTokenHash,
+        ip: record.ip,
+        userAgent: record.userAgent,
+        createdAt: new Date(record.createdAt),
+        lastUsedAt: new Date(record.lastUsedAt),
+        expiresAt: new Date(record.expiresAt),
+        revokedAt: record.revokedAt !== null ? new Date(record.revokedAt) : null,
+        rotatedToId: record.rotatedToId,
+      },
+    });
+  }
+
+  async findById(id: string): Promise<SessionRecord | null> {
+    const row = await this.prisma.session.findUnique({ where: { id } });
+    return row ? fromSessionRow(row) : null;
+  }
+
+  async findByRefreshHash(hash: string): Promise<SessionRecord | null> {
+    const row = await this.prisma.session.findFirst({ where: { refreshTokenHash: hash } });
+    return row ? fromSessionRow(row) : null;
+  }
+
+  async revoke(id: string, at: number): Promise<void> {
+    await this.prisma.session.update({ where: { id }, data: { revokedAt: new Date(at) } });
+  }
+
+  async revokeAllForUser(userId: string, at: number): Promise<void> {
+    await this.prisma.session.updateMany({
+      where: { userId, revokedAt: null },
+      data: { revokedAt: new Date(at) },
+    });
+  }
+
+  async markRotated(id: string, nextId: string, at: number): Promise<void> {
+    await this.prisma.session.update({
+      where: { id },
+      data: { rotatedToId: nextId, lastUsedAt: new Date(at) },
+    });
+  }
+}
+
+@Injectable()
+export class PrismaAuditLog implements AuditLog {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async record(entry: AuditEntry): Promise<void> {
+    await this.prisma.auditLog.create({
+      data: {
+        id: entry.id,
+        organizationId: entry.organizationId,
+        actorUserId: entry.actorUserId,
+        actorApiKeyId: entry.actorApiKeyId,
+        actorEmail: entry.actorEmail,
+        actorName: entry.actorName,
+        action: entry.action,
+        resourceType: entry.resourceType,
+        resourceId: entry.resourceId,
+        status: entry.status.toUpperCase() as never,
+        ip: entry.ip,
+        userAgent: entry.userAgent,
+        requestId: entry.requestId,
+        metadata: entry.metadata,
+        occurredAt: BigInt(Math.trunc(entry.occurredAt)),
+      },
+    });
+  }
+}
+
+function fromUserRow(row: {
+  id: string;
+  email: string;
+  name: string;
+  passwordHash: string;
+  status: string;
+  mfaEnabled: boolean;
+  avatarTone: number;
+  lastActiveAt: Date | null;
+  createdAt: Date;
+}): UserRecord {
+  return {
+    id: row.id,
+    email: row.email,
+    name: row.name,
+    passwordHash: row.passwordHash,
+    status: row.status.toLowerCase() as UserRecord["status"],
+    mfaEnabled: row.mfaEnabled,
+    avatarTone: row.avatarTone,
+    lastActiveAt: row.lastActiveAt?.getTime() ?? null,
+    createdAt: row.createdAt.getTime(),
+  };
+}
+
+function fromMembershipRow(row: {
+  id: string;
+  organizationId: string;
+  userId: string;
+  role: string;
+  team: string | null;
+  status: string;
+  joinedAt: Date | null;
+  revokedAt: Date | null;
+}): MembershipRecord {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    userId: row.userId,
+    role: row.role.toLowerCase() as MembershipRecord["role"],
+    team: row.team,
+    status: row.status.toLowerCase() as MembershipRecord["status"],
+    joinedAt: row.joinedAt?.getTime() ?? 0,
+    revokedAt: row.revokedAt?.getTime() ?? null,
+  };
+}
+
+function fromSessionRow(row: {
+  id: string;
+  userId: string;
+  organizationId: string;
+  refreshTokenHash: string;
+  ip: string | null;
+  userAgent: string | null;
+  createdAt: Date;
+  lastUsedAt: Date;
+  expiresAt: Date;
+  revokedAt: Date | null;
+  rotatedToId: string | null;
+}): SessionRecord {
+  return {
+    id: row.id,
+    userId: row.userId,
+    organizationId: row.organizationId,
+    refreshTokenHash: row.refreshTokenHash,
+    ip: row.ip,
+    userAgent: row.userAgent,
+    createdAt: row.createdAt.getTime(),
+    lastUsedAt: row.lastUsedAt.getTime(),
+    expiresAt: row.expiresAt.getTime(),
+    revokedAt: row.revokedAt?.getTime() ?? null,
+    rotatedToId: row.rotatedToId,
+  };
+}
