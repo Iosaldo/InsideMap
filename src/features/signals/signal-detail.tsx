@@ -9,12 +9,13 @@ import { DefinitionRow, PageHeader } from "@/components/common/page-header";
 import { CardSkeleton, ErrorState } from "@/components/common/states";
 import { StatusDot } from "@/components/common/status-indicator";
 import { EvidenceList, HypothesisPanel } from "@/features/signals/signal-evidence";
+import { formatSignalDuration } from "@/features/signals/signal-row";
 import { RecommendationCard } from "@/features/recommendations/recommendation-card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/primitives";
-import { useAppState } from "@/hooks/use-app-state";
+import { useLiveClock } from "@/hooks/use-live-clock";
 import {
   useAcknowledgeSignal,
   useCurrentUser,
@@ -28,13 +29,13 @@ import {
   formatCurrency,
   formatDateTime,
   formatDuration,
-  formatMinutes,
   formatPreciseTime,
   formatRelative,
 } from "@/lib/format";
 
 export function SignalDetail({ signalId }: { signalId: string }) {
-  const { now } = useAppState();
+  // Live data, so the wall clock rather than the mock dataset's fixed clock.
+  const now = useLiveClock();
   const { data: signal, isLoading, error, refetch } = useSignal(signalId);
   const { data: user } = useCurrentUser();
   const { data: events } = useSignalEvents(signalId);
@@ -175,7 +176,9 @@ export function SignalDetail({ signalId }: { signalId: string }) {
                         {event.status}
                       </Badge>
                       <span data-numeric className="w-14 shrink-0 text-right text-2xs text-muted-foreground">
-                        {formatDuration(event.durationMs)}
+                        {/* Not every source reports a duration. A dash says so;
+                            rendering "0ms" would state a measurement nobody made. */}
+                        {event.durationMs === null ? "—" : formatDuration(event.durationMs)}
                       </span>
                     </Link>
                   </li>
@@ -199,10 +202,14 @@ export function SignalDetail({ signalId }: { signalId: string }) {
                   <code className="font-mono text-2xs">{signal.detector}</code>
                 </DefinitionRow>
                 <DefinitionRow label="First detected">
-                  {formatRelative(signal.detectedAt, now)}
+                  <span suppressHydrationWarning>{formatRelative(signal.detectedAt, now)}</span>
                 </DefinitionRow>
-                <DefinitionRow label="Last seen">{formatRelative(signal.lastSeenAt, now)}</DefinitionRow>
-                <DefinitionRow label="Duration">{formatMinutes(signal.durationMinutes)}</DefinitionRow>
+                <DefinitionRow label="Last seen">
+                  <span suppressHydrationWarning>{formatRelative(signal.lastSeenAt, now)}</span>
+                </DefinitionRow>
+                <DefinitionRow label="Duration">
+                  {formatSignalDuration(signal.durationMinutes)}
+                </DefinitionRow>
                 <DefinitionRow label="Recurrence">
                   {signal.recurrence}× in 30 days
                 </DefinitionRow>

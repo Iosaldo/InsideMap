@@ -14,12 +14,17 @@ export type ErrorCode =
   | "unauthenticated"
   | "invalid_api_key"
   | "invalid_signature"
+  | "invalid_provisioning_token"
   | "permission_denied"
   | "not_found"
   | "signal_not_found"
   | "event_not_found"
+<<<<<<< HEAD
   | "process_not_found"
   | "integration_not_found"
+=======
+  | "slug_taken"
+>>>>>>> origin/main
   | "rate_limited"
   | "clock_skew"
   | "internal_error";
@@ -60,6 +65,28 @@ export class AppError extends Error {
 
   static invalidSignature(detail?: string): AppError {
     return new AppError("invalid_signature", "Webhook signature verification failed", 401, detail);
+  }
+
+  static invalidProvisioningToken(): AppError {
+    return new AppError(
+      "invalid_provisioning_token",
+      "The provisioning token is not valid",
+      401,
+      "Account provisioning requires the operator token in X-Provisioning-Token.",
+    );
+  }
+
+  static slugTaken(slug: string): AppError {
+    // This does disclose that some organization already holds the slug, which
+    // is unavoidable: the namespace is global and the caller has to be told why
+    // the name was refused. The endpoint is gated behind the provisioning token
+    // precisely so that this is an operator learning it, not the internet.
+    return new AppError(
+      "slug_taken",
+      "That organization slug is already in use",
+      409,
+      `Choose a slug other than "${slug}".`,
+    );
   }
 
   static permissionDenied(action: string): AppError {

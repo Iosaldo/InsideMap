@@ -41,7 +41,6 @@ export const queryKeys = {
     list: (query?: SignalQuery) => [...queryKeys.signals.all, "list", query ?? {}] as const,
     detail: (id: string) => [...queryKeys.signals.all, "detail", id] as const,
     events: (id: string) => [...queryKeys.signals.all, "events", id] as const,
-    categoryCounts: () => [...queryKeys.signals.all, "category-counts"] as const,
   },
   recommendations: {
     all: ["recommendations"] as const,

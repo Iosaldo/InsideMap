@@ -1,4 +1,5 @@
 import { Module, type MiddlewareConsumer, type NestModule } from "@nestjs/common";
+import { APP_GUARD } from "@nestjs/core";
 
 import { RequestContextMiddleware } from "./common/middleware/request-context.middleware";
 import { AppConfigModule } from "./config/config.module";
@@ -12,8 +13,11 @@ import { SlackAdapter } from "./domain/events/adapters/slack.adapter";
 import { SourceAdapterRegistry } from "./domain/events/adapters/source-adapter";
 import { StripeAdapter } from "./domain/events/adapters/stripe.adapter";
 import { InfrastructureModule } from "./infrastructure/infrastructure.module";
+import { AccountsController } from "./modules/accounts/accounts.controller";
+import { AccountsService } from "./modules/accounts/accounts.service";
 import { ApiKeyGuard } from "./modules/auth/api-key.guard";
 import { ApiKeyService } from "./modules/auth/api-key.service";
+import { ProvisioningGuard } from "./modules/auth/provisioning.guard";
 import { WebhookGuard } from "./modules/auth/webhook.guard";
 import { WebhookSignatureService } from "./modules/auth/webhook-signature.service";
 import { RateLimitGuard } from "./common/guards/rate-limit.guard";
@@ -42,9 +46,16 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
  * The detector set and the adapter registry are assembled here and nowhere else,
  * so adding a detector or an integration is a one-line change in a single file
  * rather than an edit threaded through the engine.
+ *
+ * Authentication is registered as an `APP_GUARD` rather than per controller, so
+ * the default for a new route is "protected" and exposure has to be written
+ * down with `@Public()`. Getting this the other way round is how an endpoint
+ * ships unguarded: nothing fails, nothing warns, and the omission is invisible
+ * in review.
  */
 @Module({
   imports: [AppConfigModule, InfrastructureModule.forRoot()],
+<<<<<<< HEAD
   controllers: [
     HealthController,
     IngestionController,
@@ -57,12 +68,22 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
     AuthController,
     WorkspaceController,
   ],
+=======
+  controllers: [HealthController, AccountsController, IngestionController, SignalsController],
+>>>>>>> origin/main
   providers: [
+    { provide: APP_GUARD, useClass: AuthenticationGuard },
     ApiKeyService,
+    ApiKeyAuthenticator,
+    PasswordService,
+    TokenService,
+    AuthService,
     WebhookSignatureService,
-    ApiKeyGuard,
+    AuthenticationGuard,
     WebhookGuard,
+    ProvisioningGuard,
     RateLimitGuard,
+    AccountsService,
     IngestionService,
     AnalyticsService,
     AuditService,

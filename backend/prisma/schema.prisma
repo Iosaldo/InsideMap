@@ -1,18 +1,27 @@
 // InsightOS — data model.
 //
-// Scope: the tables the first vertical slice actually reads and writes
-// (ingestion → detection → signals), plus the tenancy and credential tables they
-// depend on. Tables for later phases — recommendations, simulations, executions —
-// are intentionally absent rather than sketched, because an unused table with a
-// guessed shape is a migration to undo later, not a head start.
+// Scope: every surface the console exposes. The ingestion → detection → signals
+// pipeline came first and is the only part with a running implementation behind
+// it; the remaining tables (identity, processes, integrations, recommendations,
+// simulations, governance) are modelled from the contracts the frontend already
+// declares in `src/types`, so each column exists because a screen or an endpoint
+// needs it rather than because it seemed likely.
+//
+// Derived values are not stored. Health scores, latencies, throughput and SLA
+// compliance are computed from events on read: a stored metric is a cache with
+// no invalidation story, and in an operations product a stale number is worse
+// than an absent one.
 //
 // Conventions:
 //   - every tenant-owned row carries organizationId and is indexed on it first;
 //   - timestamps are stored as BigInt epoch milliseconds, matching the domain
 //     model and the frontend, which avoids a timezone-semantics mismatch at
 //     three separate boundaries;
-//   - deletion is soft where an audit trail matters (credentials), hard where
-//     it does not.
+//   - deletion is soft where an audit trail matters (credentials, memberships,
+//     processes), hard where it does not;
+//   - enums carry the vocabulary the frontend already uses, screaming-case, so a
+//     value can be mapped mechanically instead of by a lookup table nobody
+//     remembers to update.
 
 generator client {
   provider = "prisma-client-js"
@@ -91,6 +100,7 @@ model Organization {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+<<<<<<< HEAD
   apiKeys     ApiKey[]
   events      Event[]
   memberships Membership[]
@@ -99,45 +109,77 @@ model Organization {
   baselines  Baseline[]
   conditions DetectedCondition[]
   processes  ProcessConfig[]
+=======
+  apiKeys         ApiKey[]
+  events          Event[]
+  signals         Signal[]
+  baselines       Baseline[]
+  conditions      DetectedCondition[]
+  processes       ProcessConfig[]
+  memberships     Membership[]
+  sessions        Session[]
+  integrations    Integration[]
+  webhooks        WebhookEndpoint[]
+  recommendations Recommendation[]
+  simulations     Simulation[]
+  auditEntries    AuditLog[]
+  notifications   Notification[]
+  settings        OrganizationSettings?
+>>>>>>> origin/main
 
   @@map("organizations")
 }
 
 /// API credentials. The key itself is never stored — only its SHA-256 digest.
 model ApiKey {
-  id             String    @id
-  organizationId String
-  name           String
+  id              String    @id
+  organizationId  String
+  name            String
   /// Non-secret lookup handle. Also the integration handle in webhook URLs.
-  prefix         String    @unique
+  prefix          String    @unique
   /// SHA-256 of the full presented key.
-  hash           String
-  scopes         String[]
+  hash            String
+  scopes          String[]
   /// Per-integration HMAC secret for verifying inbound webhook signatures.
-  webhookSecret  String?
-  createdAt      DateTime  @default(now())
-  lastUsedAt     DateTime?
-  expiresAt      DateTime?
+  webhookSecret   String?
+  createdAt       DateTime  @default(now())
+  lastUsedAt      DateTime?
+  expiresAt       DateTime?
   /// Soft delete: a revoked key must stay resolvable so audit rows still name it.
-  revokedAt      DateTime?
+  revokedAt       DateTime?
+  /// Null for keys minted by the platform itself (seeds, migrations).
+  createdByUserId String?
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  /// Deliberately `SetNull`: removing a person must not delete the credential
+  /// their integration still authenticates with, nor the audit trail behind it.
+  createdBy    User?        @relation("ApiKeyCreatedBy", fields: [createdByUserId], references: [id], onDelete: SetNull)
+  integration  Integration?
 
   @@index([organizationId])
+  @@index([createdByUserId])
   @@map("api_keys")
 }
 
 /// Per-process configuration the platform cannot observe and must be told.
 ///
+<<<<<<< HEAD
 /// Strictly declarative. Nothing measured lives here — health, throughput, error
 /// rate and SLA compliance are derived from the event log at read time, so a
 /// stale row can never contradict what was actually observed.
+=======
+/// Everything here is declared. The health scores, latencies and throughput the
+/// console renders are derived from events at query time and are deliberately
+/// not columns: a stored metric is a cache that goes stale silently, and a stale
+/// health score is worse than no health score.
+>>>>>>> origin/main
 model ProcessConfig {
-  id             String   @id
+  id             String      @id
   organizationId String
   /// Series key, e.g. `process:checkout`.
   scopeKey       String
   displayName    String
+<<<<<<< HEAD
   /// URL-safe handle used by the console's routes.
   slug           String
   /// Business grouping the console filters and ranks by, e.g. `Revenue`.
@@ -146,18 +188,44 @@ model ProcessConfig {
   owner          String   @default("Unassigned")
   ownerTeam      String   @default("Unassigned")
   description    String   @default("") @db.Text
+=======
+  /// URL segment used by the console, e.g. `/processes/checkout`.
+  slug           String
+  description    String?     @db.Text
+  /// Business grouping — "Revenue", "Onboarding". Free text on purpose.
+  domain         String?
+  ownerUserId    String?
+  ownerTeam      String?
+  environment    Environment @default(PRODUCTION)
+>>>>>>> origin/main
   /// 0..1 weight of this process in risk scoring.
-  businessImpact Float    @default(0.5)
+  businessImpact Float       @default(0.5)
   slaTargetMs    Int?
   /// Cost of one failed operation. Null means impact is reported without currency.
-  costPerFailure Decimal? @db.Decimal(12, 4)
-  currency       String   @default("EUR")
+  costPerFailure Decimal?    @db.Decimal(12, 4)
+  currency       String      @default("EUR")
+  /// Soft retirement. Archived processes keep their events and signals.
+  archivedAt     DateTime?
+  createdAt      DateTime    @default(now())
+  updatedAt      DateTime    @updatedAt
 
-  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  organization    Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  owner           User?                @relation("ProcessOwner", fields: [ownerUserId], references: [id], onDelete: SetNull)
+  nodes           ProcessNode[]
+  edges           ProcessEdge[]
+  dependencies    ProcessDependency[]
+  integrations    IntegrationProcess[]
+  recommendations Recommendation[]
+  simulations     Simulation[]
 
   @@unique([organizationId, scopeKey])
+<<<<<<< HEAD
   /// The console resolves a process by slug, so two cannot collide in one tenant.
   @@unique([organizationId, slug], map: "process_configs_org_slug")
+=======
+  @@unique([organizationId, slug])
+  @@index([organizationId, ownerUserId])
+>>>>>>> origin/main
   @@map("process_configs")
 }
 
@@ -236,9 +304,10 @@ model Signal {
   createdAt               DateTime       @default(now())
   updatedAt               DateTime       @updatedAt
 
-  organization Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
-  evidence     SignalEvidence[]
-  hypotheses   SignalHypothesis[]
+  organization    Organization           @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  evidence        SignalEvidence[]
+  hypotheses      SignalHypothesis[]
+  recommendations RecommendationSignal[]
 
   /// One open signal per condition per tenant. A partial unique index would be
   /// better still (allowing resolved duplicates); Prisma cannot express one, so
@@ -252,10 +321,10 @@ model Signal {
 
 /// A measurement backing a signal. Never an inference — those are hypotheses.
 model SignalEvidence {
-  id          String  @id
+  id          String @id
   signalId    String
-  statement   String  @db.Text
-  measurement String  @db.Text
+  statement   String @db.Text
+  measurement String @db.Text
   metric      String
   value       Float
   baseline    Float?
@@ -316,11 +385,17 @@ model DetectedCondition {
   @@map("detected_conditions")
 }
 
+<<<<<<< HEAD
 // ── Identity, access and accountability ─────────────────────────────────────
 //
 // Added together on purpose. A user without a role cannot be authorized, and an
 // action taken without a named actor cannot be audited — shipping any one of the
 // three alone produces a system that looks finished and records nothing useful.
+=======
+// ─────────────────────────────────────────────────────────────────────────────
+// Identity and access
+// ─────────────────────────────────────────────────────────────────────────────
+>>>>>>> origin/main
 
 enum Role {
   OWNER
@@ -330,18 +405,605 @@ enum Role {
   VIEWER
 }
 
+<<<<<<< HEAD
 enum MemberStatus {
+=======
+enum UserStatus {
+>>>>>>> origin/main
   ACTIVE
   INVITED
   SUSPENDED
 }
 
+<<<<<<< HEAD
+=======
+/// A person. Deliberately global rather than tenant-scoped: the same human can
+/// be an operator in one organization and a viewer in another, and duplicating
+/// them per tenant would mean duplicating their password too.
+model User {
+  id           String     @id
+  email        String     @unique
+  name         String
+  /// scrypt, with the parameters and salt encoded alongside the digest so a
+  /// future cost increase can be rolled out without invalidating old hashes.
+  passwordHash String
+  /// Palette index for the generated avatar. Purely presentational.
+  avatarTone   Int        @default(0)
+  mfaEnabled   Boolean    @default(false)
+  status       UserStatus @default(ACTIVE)
+  lastActiveAt DateTime?
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  memberships    Membership[]
+  sessions       Session[]
+  notifications  Notification[]
+  auditEntries   AuditLog[]
+  createdApiKeys ApiKey[]                 @relation("ApiKeyCreatedBy")
+  ownedProcesses ProcessConfig[]          @relation("ProcessOwner")
+  decisions      RecommendationDecision[]
+  simulations    Simulation[]
+  preferences    UserPreference?
+
+  @@index([status])
+  @@map("users")
+}
+
+/// The join between a person and an organization, and the only place a role is
+/// recorded. Authorization therefore always has to name a tenant — there is no
+/// such thing as "admin" in the abstract, which is what stops a role in one
+/// organization from leaking into another.
+model Membership {
+  id             String     @id
+  organizationId String
+  userId         String
+  role           Role       @default(VIEWER)
+  /// Reporting group inside the tenant ("Payments", "Platform"). Not a role.
+  team           String?
+  status         UserStatus @default(ACTIVE)
+  invitedAt      DateTime   @default(now())
+  joinedAt       DateTime?
+  /// Soft: revoking access must not erase who used to hold it.
+  revokedAt      DateTime?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, userId])
+  @@index([organizationId, role])
+  @@index([userId])
+  @@map("memberships")
+}
+
+/// A refresh-token lineage.
+///
+/// The access token is a short-lived JWT and is never stored; this row is what
+/// makes logout and revocation real. Only the SHA-256 of the refresh token is
+/// kept, so a database leak does not hand over live sessions.
+model Session {
+  id               String    @id
+  userId           String
+  /// The tenant this session is acting in. Switching organization issues a new
+  /// session rather than mutating this one, so an audit row can never be
+  /// ambiguous about which tenant a request belonged to.
+  organizationId   String
+  refreshTokenHash String    @unique
+  userAgent        String?
+  ip               String?
+  createdAt        DateTime  @default(now())
+  lastUsedAt       DateTime  @default(now())
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  /// Set when this session was replaced by a rotation, so a replayed refresh
+  /// token can be recognised as theft rather than treated as a stale retry.
+  rotatedToId      String?
+
+  user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Process topology
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum Environment {
+  PRODUCTION
+  STAGING
+  DEVELOPMENT
+}
+
+enum ProcessStage {
+  INGEST
+  VALIDATE
+  AUTHORIZE
+  EXECUTE
+  SETTLE
+  NOTIFY
+  COMPLETE
+}
+
+enum DependencyKind {
+  DATABASE
+  EXTERNAL_API
+  INTERNAL_SERVICE
+  QUEUE
+  CACHE
+}
+
+/// A step in a process map. Position is stored because the layout is authored,
+/// not computed — an auto-layout that reshuffles on every render destroys the
+/// spatial memory operators build up looking at the same map every day.
+model ProcessNode {
+  id              String       @id
+  organizationId  String
+  processConfigId String
+  /// Stable key referenced by edges, so a rename never breaks the graph.
+  nodeKey         String
+  label           String
+  stage           ProcessStage
+  /// Series key this node's events are matched against. Null while unmapped.
+  scopeKey        String?
+  positionX       Float        @default(0)
+  positionY       Float        @default(0)
+  width           Int          @default(220)
+  height          Int          @default(96)
+  /// Marks a hand-off outside the organization boundary.
+  external        Boolean      @default(false)
+
+  process ProcessConfig @relation(fields: [processConfigId], references: [id], onDelete: Cascade)
+
+  @@unique([processConfigId, nodeKey])
+  @@index([organizationId, processConfigId])
+  @@map("process_nodes")
+}
+
+model ProcessEdge {
+  id              String  @id
+  organizationId  String
+  processConfigId String
+  edgeKey         String
+  sourceNodeKey   String
+  targetNodeKey   String
+  label           String?
+  /// Fraction of items taking this branch at a conditional split, 0..1.
+  branchShare     Float?
+
+  process ProcessConfig @relation(fields: [processConfigId], references: [id], onDelete: Cascade)
+
+  @@unique([processConfigId, edgeKey])
+  @@index([organizationId, processConfigId])
+  @@map("process_edges")
+}
+
+/// Something a process relies on that the platform does not run. Latency and
+/// health against it are measured from events, not stored here.
+model ProcessDependency {
+  id              String         @id
+  organizationId  String
+  processConfigId String
+  name            String
+  kind            DependencyKind
+  /// Host, ARN, service name — whatever identifies it in the provider.
+  reference       String?
+
+  process ProcessConfig @relation(fields: [processConfigId], references: [id], onDelete: Cascade)
+
+  @@unique([processConfigId, name])
+  @@index([organizationId, processConfigId])
+  @@map("process_dependencies")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Integrations
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum IntegrationCategory {
+  DEVELOPMENT
+  COMMUNICATION
+  PAYMENTS
+  DATABASES
+  CLOUD
+  PRODUCTIVITY
+}
+
+enum IntegrationState {
+  CONNECTED
+  DEGRADED
+  ERROR
+  DISCONNECTED
+}
+
+enum WebhookState {
+  ACTIVE
+  PAUSED
+  FAILING
+}
+
+/// A connected source of events.
+///
+/// The credential lives on `ApiKey` and is referenced, never copied: one place
+/// holds the secret material, so revoking a key revokes the integration with it.
+model Integration {
+  id             String              @id
+  organizationId String
+  name           String
+  vendor         String
+  category       IntegrationCategory
+  state          IntegrationState    @default(DISCONNECTED)
+  description    String?             @db.Text
+  /// Provider-side identifier (workspace id, account id).
+  externalId     String?
+  /// The credential inbound deliveries authenticate with.
+  apiKeyId       String?             @unique
+  /// Non-secret provider configuration. Secrets belong on the ApiKey row.
+  settings       Json                @default("{}")
+  connectedAt    DateTime?
+  lastEventAt    BigInt?
+  disconnectedAt DateTime?
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  organization Organization         @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  apiKey       ApiKey?              @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
+  processes    IntegrationProcess[]
+
+  @@unique([organizationId, vendor, externalId])
+  @@index([organizationId, state])
+  @@map("integrations")
+}
+
+/// Which processes an integration feeds. A plain join table rather than an array
+/// column, so the mapping is referentially sound in both directions.
+model IntegrationProcess {
+  integrationId   String
+  processConfigId String
+
+  integration Integration   @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+  process     ProcessConfig @relation(fields: [processConfigId], references: [id], onDelete: Cascade)
+
+  @@id([integrationId, processConfigId])
+  @@index([processConfigId])
+  @@map("integration_processes")
+}
+
+/// Outbound delivery target. Inbound webhooks are authenticated by `ApiKey`;
+/// this is the other direction — us notifying a customer system.
+model WebhookEndpoint {
+  id              String       @id
+  organizationId  String
+  url             String
+  /// Signing secret for the HMAC we attach to each delivery.
+  secret          String
+  /// Event types subscribed to, e.g. `signal.raised`.
+  events          String[]
+  state           WebhookState @default(ACTIVE)
+  lastDeliveryAt  BigInt?
+  /// Counters, not a rate: a percentage cannot be updated concurrently without
+  /// losing writes, whereas two counters can.
+  deliverySuccess Int          @default(0)
+  deliveryFailure Int          @default(0)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, state])
+  @@map("webhook_endpoints")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Recommendations
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum RecommendationStatus {
+  PROPOSED
+  UNDER_REVIEW
+  APPROVED
+  REJECTED
+  IMPLEMENTED
+}
+
+enum EffortLevel {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum ImpactLevel {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum RiskLevel {
+  LOW
+  MEDIUM
+  HIGH
+  CRITICAL
+}
+
+enum DecisionAction {
+  APPROVED
+  REJECTED
+  REVIEW_REQUESTED
+  COMMENTED
+}
+
+enum MetricPolarity {
+  HIGHER_IS_BETTER
+  LOWER_IS_BETTER
+  NEUTRAL
+}
+
+/// A proposed change, with the evidence it rests on and the decision trail it
+/// accumulated. `improvementLow`/`improvementHigh` are two columns rather than
+/// one number because the value is a forecast, and a forecast rendered as a
+/// point estimate reads as a promise.
+model Recommendation {
+  id                 String               @id
+  organizationId     String
+  processConfigId    String?
+  title              String
+  category           String
+  status             RecommendationStatus @default(PROPOSED)
+  impact             ImpactLevel
+  effort             EffortLevel
+  risk               RiskLevel
+  confidence         Float
+  improvementLow     Float
+  improvementHigh    Float
+  problem            String               @db.Text
+  reasoning          String               @db.Text
+  proposedSolution   String               @db.Text
+  /// Statements that are not tied to a stored signal (a runbook note, an
+  /// operator observation). Signal-backed evidence is the join below.
+  evidenceStatements String[]
+  estimatedSavings   Decimal              @default(0) @db.Decimal(14, 2)
+  savingsCurrency    String               @default("EUR")
+  linkedSimulationId String?              @unique
+  createdAt          DateTime             @default(now())
+  updatedAt          DateTime             @updatedAt
+
+  organization     Organization                    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  process          ProcessConfig?                  @relation(fields: [processConfigId], references: [id], onDelete: SetNull)
+  linkedSimulation Simulation?                     @relation("RecommendationSimulation", fields: [linkedSimulationId], references: [id], onDelete: SetNull)
+  steps            RecommendationStep[]
+  risks            RecommendationRisk[]
+  projectedMetrics RecommendationProjectedMetric[]
+  decisions        RecommendationDecision[]
+  evidenceSignals  RecommendationSignal[]
+
+  @@index([organizationId, status, createdAt])
+  @@index([organizationId, processConfigId])
+  @@map("recommendations")
+}
+
+model RecommendationStep {
+  id               String  @id
+  recommendationId String
+  /// 1-based display order. Stored because the sequence is meaningful.
+  order            Int
+  title            String
+  detail           String  @db.Text
+  owner            String?
+  estimate         String?
+
+  recommendation Recommendation @relation(fields: [recommendationId], references: [id], onDelete: Cascade)
+
+  @@unique([recommendationId, order])
+  @@map("recommendation_steps")
+}
+
+model RecommendationRisk {
+  id               String    @id
+  recommendationId String
+  statement        String    @db.Text
+  likelihood       RiskLevel
+  mitigation       String    @db.Text
+
+  recommendation Recommendation @relation(fields: [recommendationId], references: [id], onDelete: Cascade)
+
+  @@index([recommendationId])
+  @@map("recommendation_risks")
+}
+
+/// What the change is expected to do to a metric, with its uncertainty band.
+model RecommendationProjectedMetric {
+  id               String         @id
+  recommendationId String
+  key              String
+  label            String
+  unit             String
+  current          Float
+  projected        Float
+  /// Absolute +/- band on `projected`. Never null: a projection without a band
+  /// is presented as a measurement, which is exactly the confusion this product
+  /// exists to avoid.
+  uncertainty      Float
+  polarity         MetricPolarity
+
+  recommendation Recommendation @relation(fields: [recommendationId], references: [id], onDelete: Cascade)
+
+  @@unique([recommendationId, key])
+  @@map("recommendation_projected_metrics")
+}
+
+/// An append-only decision trail. Rows are never updated: a rejection followed
+/// by an approval is two rows, and the current status is the latest one.
+model RecommendationDecision {
+  id               String         @id
+  recommendationId String
+  actorUserId      String?
+  /// Denormalised so the trail still reads correctly after the user is deleted.
+  actorName        String
+  action           DecisionAction
+  note             String?        @db.Text
+  createdAt        DateTime       @default(now())
+
+  recommendation Recommendation @relation(fields: [recommendationId], references: [id], onDelete: Cascade)
+  actor          User?          @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([recommendationId, createdAt])
+  @@map("recommendation_decisions")
+}
+
+/// Signals cited as evidence for a recommendation.
+model RecommendationSignal {
+  recommendationId String
+  signalId         String
+
+  recommendation Recommendation @relation(fields: [recommendationId], references: [id], onDelete: Cascade)
+  signal         Signal         @relation(fields: [signalId], references: [id], onDelete: Cascade)
+
+  @@id([recommendationId, signalId])
+  @@index([signalId])
+  @@map("recommendation_signals")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Simulations
+// ─────────────────────────────────────────────────────────────────────────────
+
+enum SimulationStatus {
+  DRAFT
+  QUEUED
+  RUNNING
+  COMPLETE
+  FAILED
+}
+
+enum ScenarioLeverKind {
+  TRAFFIC_MULTIPLIER
+  DISABLE_DEPENDENCY
+  CAPACITY_CHANGE
+  SLA_TARGET
+  REMOVE_STEP
+  ASYNC_QUEUE
+  RETRY_POLICY
+}
+
+enum VerdictLevel {
+  FAVOURABLE
+  MIXED
+  UNFAVOURABLE
+}
+
+/// A what-if run. Every output row is a projection, and the schema keeps that
+/// visible: uncertainty is mandatory on metrics, and `assumptions` travels with
+/// the result so a verdict can never be read without the caveats it depends on.
+model Simulation {
+  id              String           @id
+  organizationId  String
+  processConfigId String?
+  name            String
+  description     String?          @db.Text
+  status          SimulationStatus @default(DRAFT)
+  createdByUserId String?
+  /// Denormalised for the same reason as on decisions.
+  createdByName   String
+  queuedAt        BigInt?
+  startedAt       BigInt?
+  completedAt     BigInt?
+  runtimeSeconds  Float            @default(0)
+  verdict         String?          @db.Text
+  verdictLevel    VerdictLevel?
+  confidence      Float?
+  assumptions     String[]
+  /// Time series are written once and read whole, never queried by point, so
+  /// JSON is the right shape — a row per sample would be a million-row table
+  /// with no query that needs it.
+  baselineSeries  Json             @default("[]")
+  simulatedSeries Json             @default("[]")
+  failureReason   String?          @db.Text
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  organization   Organization            @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  process        ProcessConfig?          @relation(fields: [processConfigId], references: [id], onDelete: SetNull)
+  createdBy      User?                   @relation(fields: [createdByUserId], references: [id], onDelete: SetNull)
+  levers         ScenarioLever[]
+  metrics        SimulationMetric[]
+  nodeOutcomes   SimulationNodeOutcome[]
+  recommendation Recommendation?         @relation("RecommendationSimulation")
+
+  @@index([organizationId, status, createdAt])
+  @@index([organizationId, processConfigId])
+  @@map("simulations")
+}
+
+model ScenarioLever {
+  id           String            @id
+  simulationId String
+  kind         ScenarioLeverKind
+  label        String
+  description  String?           @db.Text
+  /// Numeric levers carry a value; structural levers are on/off and leave it null.
+  value        Float?
+  minValue     Float?
+  maxValue     Float?
+  step         Float?
+  unit         String?
+  /// What the lever acts on — a node key, a dependency name.
+  target       String?
+  enabled      Boolean           @default(true)
+
+  simulation Simulation @relation(fields: [simulationId], references: [id], onDelete: Cascade)
+
+  @@index([simulationId])
+  @@map("scenario_levers")
+}
+
+model SimulationMetric {
+  id           String         @id
+  simulationId String
+  key          String
+  label        String
+  unit         String
+  baseline     Float
+  simulated    Float
+  uncertainty  Float
+  polarity     MetricPolarity
+
+  simulation Simulation @relation(fields: [simulationId], references: [id], onDelete: Cascade)
+
+  @@unique([simulationId, key])
+  @@map("simulation_metrics")
+}
+
+model SimulationNodeOutcome {
+  id                 String  @id
+  simulationId       String
+  nodeKey            String
+  label              String
+  baselineLatencyMs  Float
+  simulatedLatencyMs Float
+  /// Utilisation under the scenario, 0..1 and allowed to exceed 1 — a node at
+  /// 140% is the finding, and clamping it would hide the bottleneck.
+  saturation         Float
+  becomesBottleneck  Boolean @default(false)
+
+  simulation Simulation @relation(fields: [simulationId], references: [id], onDelete: Cascade)
+
+  @@unique([simulationId, nodeKey])
+  @@map("simulation_node_outcomes")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Governance
+// ─────────────────────────────────────────────────────────────────────────────
+
+>>>>>>> origin/main
 enum AuditStatus {
   SUCCESS
   FAILURE
   DENIED
 }
 
+<<<<<<< HEAD
 /// A person. Identity is global; what they may do is per-organization.
 model User {
   id String @id
@@ -407,10 +1069,20 @@ model RefreshToken {
   @@index([userId])
   @@index([familyId])
   @@map("refresh_tokens")
+=======
+enum NotificationKind {
+  CRITICAL_SIGNAL
+  RECOMMENDATION
+  SIMULATION_COMPLETE
+  INTEGRATION_FAILURE
+  SLA_RISK
+  SYSTEM_ALERT
+>>>>>>> origin/main
 }
 
 /// Append-only record of who did what.
 ///
+<<<<<<< HEAD
 /// No update or delete path exists in the application, and the columns carry the
 /// actor's email and name denormalised: an audit row must stay readable after the
 /// account it names is disabled or renamed.
@@ -436,4 +1108,109 @@ model AuditLog {
   /// The console's audit view: newest first within a tenant, cursor-paginated.
   @@index([organizationId, timestamp, id], map: "audit_org_time_id")
   @@map("audit_logs")
+=======
+/// Denied attempts are recorded alongside successes — an audit log that only
+/// contains what was permitted cannot answer the question anyone actually asks
+/// it, which is who tried. Actor identity is duplicated as text on purpose so
+/// the row survives the deletion of the user or key it names.
+model AuditLog {
+  id             String      @id
+  /// Null for an attempt that never resolved to a tenant — a failed sign-in is
+  /// the case that matters, and it is exactly the row an operator wants to
+  /// find. A required tenant here would mean the platform silently keeps no
+  /// record of credentials being guessed.
+  organizationId String?
+  actorUserId    String?
+  actorApiKeyId  String?
+  actorEmail     String?
+  actorName      String
+  action         String
+  resourceType   String
+  resourceId     String?
+  status         AuditStatus
+  ip             String?
+  /// Coarse geolocation of `ip`, resolved at write time.
+  location       String?
+  userAgent      String?
+  requestId      String?
+  metadata       Json        @default("{}")
+  /// Epoch ms, matching every other timestamp the console renders.
+  occurredAt     BigInt
+
+  organization Organization? @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actor        User?         @relation(fields: [actorUserId], references: [id], onDelete: SetNull)
+
+  @@index([organizationId, occurredAt])
+  /// Untenanted attempts, newest first — the "who is trying to get in" query.
+  @@index([occurredAt])
+  @@index([organizationId, actorUserId, occurredAt])
+  @@index([organizationId, resourceType, resourceId])
+  @@map("audit_log")
+}
+
+/// An in-app notification. Addressed to a person when it is personal and to the
+/// whole tenant when it is not, which is why `userId` is nullable.
+model Notification {
+  id             String           @id
+  organizationId String
+  userId         String?
+  kind           NotificationKind
+  title          String
+  body           String           @db.Text
+  /// Deep link into the console.
+  href           String
+  /// What it is about, so the row can be found again without parsing `href`.
+  resourceType   String?
+  resourceId     String?
+  readAt         DateTime?
+  createdAt      DateTime         @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  user         User?        @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, userId, readAt])
+  @@index([organizationId, createdAt])
+  @@map("notifications")
+}
+
+/// Tenant-wide preferences. One row per organization, hence the unique key —
+/// a settings "table" that can hold two rows for one tenant is a bug waiting to
+/// be discovered by whichever read happens to sort differently.
+model OrganizationSettings {
+  organizationId       String         @id
+  timezone             String         @default("UTC")
+  defaultCurrency      String         @default("EUR")
+  /// How long events are kept before the retention job removes them.
+  eventRetentionDays   Int            @default(90)
+  signalRetentionDays  Int            @default(365)
+  /// Minimum severity that raises a notification, as the enum's own vocabulary.
+  alertMinimumSeverity SignalSeverity @default(HIGH)
+  /// Require every member to have MFA enabled before they can authenticate.
+  requireMfa           Boolean        @default(false)
+  /// Idle timeout after which a session must re-authenticate.
+  sessionIdleMinutes   Int            @default(720)
+  /// Non-secret notification routing (channel names, addresses).
+  alertRouting         Json           @default("{}")
+  updatedAt            DateTime       @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@map("organization_settings")
+}
+
+/// Per-person console preferences. Presentation only — nothing here may affect
+/// authorization, so a compromised preference row cannot widen access.
+model UserPreference {
+  userId             String   @id
+  theme              String   @default("system")
+  density            String   @default("comfortable")
+  defaultTimeRange   String   @default("24h")
+  /// Per-kind notification opt-outs, keyed by `NotificationKind`.
+  notificationOptOut Json     @default("{}")
+  updatedAt          DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("user_preferences")
+>>>>>>> origin/main
 }

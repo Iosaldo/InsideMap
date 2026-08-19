@@ -7,7 +7,7 @@ import { ConfidenceIndicator, SeverityBadge } from "@/components/common/indicato
 import { StatusRail } from "@/components/common/status-indicator";
 import { Badge } from "@/components/ui/badge";
 import { InfoTooltip } from "@/components/ui/overlays";
-import { useAppState } from "@/hooks/use-app-state";
+import { useLiveClock } from "@/hooks/use-live-clock";
 import { SEVERITY_TO_STATUS, SIGNAL_CATEGORY_LABEL } from "@/lib/constants";
 import { formatCurrency, formatMinutes, formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -37,7 +37,9 @@ export function SignalRow({
   selected?: boolean;
   className?: string;
 }) {
-  const { now } = useAppState();
+  // Signals come from the API, so they are timed against the wall clock rather
+  // than the fixed clock the mock dataset is generated around.
+  const now = useLiveClock();
   const status = SEVERITY_TO_STATUS[signal.severity];
   const state = STATE_BADGE[signal.state];
   const topEvidence = signal.evidence[0];
@@ -67,8 +69,8 @@ export function SignalRow({
           </InfoTooltip>
         )}
 
-        <span className="ml-auto shrink-0 text-2xs text-faint-foreground">
-          {formatRelative(signal.detectedAt, now)} · {formatMinutes(signal.durationMinutes)}
+        <span suppressHydrationWarning className="ml-auto shrink-0 text-2xs text-faint-foreground">
+          {formatRelative(signal.detectedAt, now)} · {formatSignalDuration(signal.durationMinutes)}
         </span>
       </div>
 
@@ -135,4 +137,16 @@ export function SignalRow({
       {content}
     </Link>
   );
+}
+
+/**
+ * How long a condition has been present.
+ *
+ * A signal detected moments ago has a duration of zero minutes, and passing that
+ * through the duration formatter renders "0µs" — a precision nobody measured and
+ * a unit that makes no sense for something measured in minutes.
+ */
+export function formatSignalDuration(minutes: number): string {
+  if (minutes < 1) return "just detected";
+  return `ongoing ${formatMinutes(minutes)}`;
 }

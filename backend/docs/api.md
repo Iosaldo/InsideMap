@@ -42,8 +42,14 @@ bodies never contain stack traces.
 | `unauthenticated` | 401 | No credential presented |
 | `invalid_api_key` | 401 | Key unknown, revoked or expired — deliberately indistinguishable |
 | `invalid_signature` | 401 | Webhook signature missing, stale or wrong |
+| `invalid_provisioning_token` | 401 | Provisioning token presented but wrong |
 | `permission_denied` | 403 | Credential lacks a required scope |
+<<<<<<< HEAD
 | `not_found` / `signal_not_found` / `event_not_found` / `process_not_found` / `integration_not_found` | 404 | Absent, or belongs to another tenant |
+=======
+| `not_found` / `signal_not_found` / `event_not_found` | 404 | Absent, or belongs to another tenant |
+| `slug_taken` | 409 | Another organization already holds that slug |
+>>>>>>> origin/main
 | `payload_too_large` | 413 | Body exceeds `MAX_EVENT_PAYLOAD_BYTES` |
 | `invalid_payload` | 422 | Body does not satisfy the event schema |
 | `rate_limited` | 429 | Organization quota exceeded |
@@ -51,7 +57,12 @@ bodies never contain stack traces.
 
 ## Authentication
 
+Every endpoint requires a credential except `POST /auth/login`,
+`POST /auth/refresh` and the health probes. Provider webhooks take no
+first-party credential but must carry a valid signature.
+
 **API key** — `X-API-Key: iok_<prefix>_<secret>` (or `Authorization: Bearer`).
+<<<<<<< HEAD
 
 Scopes: `events:write`, `events:read`, `signals:read`, `signals:write`,
 `processes:read`.
@@ -80,9 +91,87 @@ worse than one that admits it was a machine.
 | `GET /permissions` | The permission matrix — any session may read it |
 | `GET /audit` | Who did what, cursor-paginated — requires `audit.view` |
 | `GET /organizations` | Workspaces this person belongs to |
+=======
+Authorization comes from the scopes stored on the key: `events:write`,
+`signals:read`, `signals:write`, and the rest listed in
+`src/modules/auth/authorization.ts`.
+
+**Session** — `Authorization: Bearer <access token>`, from `POST /auth/login`.
+Authorization comes from the caller's role in the organization, re-read on every
+request, so a demotion or a revocation takes effect immediately.
+>>>>>>> origin/main
 
 **Webhook signature** — for provider deliveries, which cannot hold an API key.
 The integration handle appears in the URL and the HMAC proves the body.
+
+**Provisioning token** — `X-Provisioning-Token: <token>`, for `POST /accounts`
+alone. An operator credential, not a tenant one: account creation is the one
+operation that cannot present a tenant credential, because it is what produces
+one. Unset `PROVISIONING_TOKEN` disables the endpoint outright rather than
+leaving it open. The header is deliberately absent from the CORS allowlist: this
+is a server-to-server call, and an operator token belongs nowhere near a browser.
+
+---
+
+## `POST /accounts`
+
+Create an organization and its first API key. Requires the provisioning token.
+
+```json
+{
+  "name": "Northwind Traders",
+  "slug": "northwind",
+  "plan": "business",
+  "region": "eu-west-1"
+}
+```
+
+Only `name` is required. `slug` is derived from the name when omitted —
+lower-cased, diacritics folded (`Böhm Logística` → `bohm-logistica`), punctuation
+collapsed to single hyphens. A name with no Latin form yields no slug and is
+rejected rather than assigned a generated one, so supply `slug` explicitly for
+those. Slugs are 3–40 characters, `^[a-z0-9]+(?:-[a-z0-9]+)*$`, and a set of
+platform names (`api`, `admin`, `www`, …) is reserved. `plan` is `trial`,
+`business` or `enterprise`, defaulting to `trial`; `region` defaults to
+`eu-west-1`. The schema is **strict** — unknown fields are rejected.
+
+**201 Created**
+
+```json
+{
+  "data": {
+    "organization": {
+      "id": "org_01J…",
+      "name": "Northwind Traders",
+      "slug": "northwind",
+      "plan": "business",
+      "region": "eu-west-1",
+      "createdAt": 1772000000000
+    },
+    "apiKey": {
+      "id": "key_01J…",
+      "name": "bootstrap",
+      "prefix": "9f2c1d4b7a3e",
+      "scopes": ["events:write", "signals:read", "signals:write"],
+      "createdAt": 1772000000000,
+      "plaintext": "iok_9f2c1d4b7a3e_…"
+    },
+    "webhookSecret": "whsec_…"
+  }
+}
+```
+
+`plaintext` and `webhookSecret` are served here and never again. The key is
+stored only as a SHA-256 digest, so it cannot be recovered even from the
+database; the webhook secret is stored in full because HMAC verification needs
+it, but no endpoint returns it. Losing either means issuing a new key, not
+looking the old one up.
+
+The organization and its key are written in one transaction: there is no state
+in which a tenant exists without a way to reach it.
+
+`409 slug_taken` when the slug is held by another organization. The organization
+that holds it is not described — only that the name is unavailable.
 
 ---
 

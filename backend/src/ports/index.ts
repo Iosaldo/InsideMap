@@ -1,4 +1,6 @@
+import type { Organization } from "../domain/accounts/account";
 import type { Baseline, BaselineMetric } from "../domain/detection/baseline";
+<<<<<<< HEAD
 import type {
   CanonicalEvent,
   EventOutcome,
@@ -12,6 +14,11 @@ import type {
   SignalState,
 } from "../domain/signals/signal";
 import type { Role } from "../domain/identity/permissions";
+=======
+import type { CanonicalEvent, ProcessingStatus } from "../domain/events/canonical-event";
+import type { CurrencyCode } from "../domain/shared/vocabulary";
+import type { Signal, SignalFilters } from "../domain/signals/signal";
+>>>>>>> origin/main
 
 /**
  * Ports.
@@ -30,9 +37,14 @@ export const EVENT_REPOSITORY = Symbol("EventRepository");
 export const SIGNAL_REPOSITORY = Symbol("SignalRepository");
 export const BASELINE_STORE = Symbol("BaselineStore");
 export const CONDITION_STORE = Symbol("ConditionStore");
+export const PROCESS_CONFIG_REPOSITORY = Symbol("ProcessConfigRepository");
 export const EVENT_STREAM = Symbol("EventStream");
 export const API_KEY_REPOSITORY = Symbol("ApiKeyRepository");
+<<<<<<< HEAD
 export const PROCESS_CONFIG_REPOSITORY = Symbol("ProcessConfigRepository");
+=======
+export const ACCOUNT_REPOSITORY = Symbol("AccountRepository");
+>>>>>>> origin/main
 
 export interface Clock {
   now(): number;
@@ -199,6 +211,29 @@ export interface ConditionStore {
   clear(organizationId: string, fingerprints: readonly string[]): Promise<void>;
 }
 
+/**
+ * What an organization has told the platform about one of its processes.
+ *
+ * None of this is observable from events — how much a failure costs and how much
+ * a process matters are business facts — so a scope with no row here is
+ * evaluated with conservative defaults and reports no currency figure at all.
+ */
+export interface ProcessConfigRecord {
+  organizationId: string;
+  /** Series key, e.g. `process:checkout`. */
+  scopeKey: string;
+  displayName: string;
+  /** 0..1 weight of this process in risk scoring. */
+  businessImpact: number;
+  slaTargetMs: number | null;
+  costPerFailure: number | null;
+  currency: CurrencyCode;
+}
+
+export interface ProcessConfigRepository {
+  findByScopeKey(organizationId: string, scopeKey: string): Promise<ProcessConfigRecord | null>;
+}
+
 /** A message as delivered by the stream, carrying its redelivery count. */
 export interface StreamMessage<T> {
   id: string;
@@ -249,6 +284,7 @@ export interface ApiKeyRepository {
   touchLastUsed(id: string, at: number): Promise<void>;
 }
 
+<<<<<<< HEAD
 // ── Identity, access and accountability ─────────────────────────────────────
 
 export const USER_REPOSITORY = Symbol("UserRepository");
@@ -361,4 +397,46 @@ export interface AuditQuery {
 export interface AuditLogRepository {
   append(entry: AuditEntryRecord): Promise<void>;
   list(query: AuditQuery): Promise<AuditPage>;
+=======
+/** An API credential at the moment it is created, before it has ever been used. */
+export interface NewApiKey {
+  id: string;
+  organizationId: string;
+  name: string;
+  prefix: string;
+  hash: string;
+  scopes: string[];
+  createdAt: number;
+  webhookSecret: string | null;
+}
+
+/** Everything a new tenant consists of, written together or not at all. */
+export interface AccountDraft {
+  organization: Organization;
+  apiKey: NewApiKey;
+}
+
+/**
+ * Outcome of provisioning.
+ *
+ * A taken slug is an expected result rather than an exception, so it is carried
+ * in the return type and the caller has to deal with it. The rejected draft is
+ * not echoed back: the caller already holds it, and the *existing* organization
+ * belongs to somebody else and must not cross this boundary.
+ */
+export type AccountCreation =
+  | { created: true; organization: Organization }
+  | { created: false; conflict: "slug" };
+
+export interface AccountRepository {
+  /**
+   * Creates an organization together with its first API key.
+   *
+   * Atomic by contract: an organization with no credential is unreachable, and
+   * a credential with no organization authenticates into nothing. Slug
+   * uniqueness is decided by the store for the same reason event idempotency is
+   * — a read-then-write would race two concurrent signups for the same name.
+   */
+  createAccount(draft: AccountDraft): Promise<AccountCreation>;
+>>>>>>> origin/main
 }

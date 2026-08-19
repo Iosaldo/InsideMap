@@ -2,6 +2,7 @@ import { Injectable } from "@nestjs/common";
 
 import { clampLimit, decodeCursor, encodeCursor } from "../pagination";
 import { SEVERITY_RANK } from "../../domain/shared/vocabulary";
+import type { Organization } from "../../domain/accounts/account";
 import type { Baseline, BaselineMetric } from "../../domain/detection/baseline";
 import type { CanonicalEvent, ProcessingStatus } from "../../domain/events/canonical-event";
 import type {
@@ -11,8 +12,20 @@ import type {
   SignalState,
 } from "../../domain/signals/signal";
 import type {
+  AccountCreation,
+  AccountDraft,
+  AccountRepository,
   ApiKeyRecord,
   ApiKeyRepository,
+  AuditEntry,
+  AuditLog,
+  MembershipRecord,
+  ProcessConfigRecord,
+  ProcessConfigRepository,
+  SessionRecord,
+  SessionRepository,
+  UserRecord,
+  UserRepository,
   BaselineStore,
   ConditionRecord,
   ConditionStore,
@@ -513,6 +526,7 @@ export class MemoryApiKeyRepository implements ApiKeyRepository {
 }
 
 /**
+<<<<<<< HEAD
  * Identity, in memory.
  *
  * `seed` exists because there is no self-service signup: accounts are created by
@@ -651,5 +665,33 @@ export class MemoryAuditLogRepository implements AuditLogRepository {
       hasMore,
       nextCursor: hasMore && last ? encodeCursor({ timestamp: last.timestamp, id: last.id }) : null,
     };
+=======
+ * In-memory provisioning.
+ *
+ * Writes through to `MemoryApiKeyRepository` rather than keeping a private copy
+ * of the credential, so a key minted here authenticates immediately — the same
+ * property the Postgres adapter gets from writing both rows in one transaction.
+ * A separate store would make provisioning pass its own tests while producing
+ * keys that never worked.
+ */
+@Injectable()
+export class MemoryAccountRepository implements AccountRepository {
+  private readonly bySlug = new Map<string, Organization>();
+
+  constructor(private readonly apiKeys: MemoryApiKeyRepository) {}
+
+  async createAccount(draft: AccountDraft): Promise<AccountCreation> {
+    if (this.bySlug.has(draft.organization.slug)) return { created: false, conflict: "slug" };
+
+    this.bySlug.set(draft.organization.slug, draft.organization);
+    this.apiKeys.seed({
+      ...draft.apiKey,
+      lastUsedAt: null,
+      expiresAt: null,
+      revokedAt: null,
+    });
+
+    return { created: true, organization: draft.organization };
+>>>>>>> origin/main
   }
 }

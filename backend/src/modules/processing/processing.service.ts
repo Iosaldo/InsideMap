@@ -8,12 +8,14 @@ import {
   CLOCK,
   CONDITION_STORE,
   EVENT_REPOSITORY,
+  PROCESS_CONFIG_REPOSITORY,
   SIGNAL_REPOSITORY,
   type BaselineStore,
   type Clock,
   type ConditionRecord,
   type ConditionStore,
   type EventRepository,
+  type ProcessConfigRepository,
   type SignalRepository,
 } from "../../ports";
 import type { EventQueuedMessage } from "../ingestion/ingestion.service";
@@ -62,12 +64,27 @@ export interface ProcessingOutcome {
   signalsResolved: number;
 }
 
+/**
+ * How long a loaded process configuration is trusted before it is read again.
+ *
+ * Configuration changes rarely and is read on the hot path of every evaluation,
+ * so it is cached. A minute is short enough that an operator who corrects a cost
+ * basis sees it take effect while they are still looking at the screen, and long
+ * enough that a burst of events does not become a burst of identical queries.
+ */
+const SCOPE_CONFIG_TTL_MS = 60_000;
+
+interface CachedScopeConfiguration {
+  config: ScopeConfiguration;
+  loadedAt: number;
+}
+
 @Injectable()
 export class ProcessingService {
   private readonly logger = new Logger(ProcessingService.name);
 
-  /** Overridable per-scope settings; populated from the organization's config. */
-  private readonly scopeConfig = new Map<string, ScopeConfiguration>();
+  /** Per-scope settings, loaded from the organization's configuration. */
+  private readonly scopeConfig = new Map<string, CachedScopeConfiguration>();
 
   constructor(
     private readonly engine: DetectionEngine,
@@ -75,11 +92,58 @@ export class ProcessingService {
     @Inject(SIGNAL_REPOSITORY) private readonly signals: SignalRepository,
     @Inject(BASELINE_STORE) private readonly baselines: BaselineStore,
     @Inject(CONDITION_STORE) private readonly conditions: ConditionStore,
+    @Inject(PROCESS_CONFIG_REPOSITORY) private readonly processConfigs: ProcessConfigRepository,
     @Inject(CLOCK) private readonly clock: Clock,
   ) {}
 
+  /** Overrides what the repository would return. Used by tests and seeds. */
   configureScope(organizationId: string, scopeKey: string, config: ScopeConfiguration): void {
-    this.scopeConfig.set(`${organizationId}|${scopeKey}`, config);
+    this.scopeConfig.set(`${organizationId}|${scopeKey}`, {
+      config,
+      loadedAt: Number.POSITIVE_INFINITY,
+    });
+  }
+
+  /**
+   * Resolves what the organization declared about a scope.
+   *
+   * Until this existed, `process_configs` was written by the seed and read by
+   * nobody: every signal was scored with the default weight and reported no
+   * currency figure, even for a process whose cost per failure was configured.
+   * An unconfigured scope still gets the conservative defaults — that part was
+   * always correct and is what keeps invented money out of the product.
+   */
+  private async resolveScopeConfiguration(
+    organizationId: string,
+    scopeKey: string,
+  ): Promise<ScopeConfiguration> {
+    const key = `${organizationId}|${scopeKey}`;
+    const now = this.clock.now();
+    const cached = this.scopeConfig.get(key);
+    if (cached && now - cached.loadedAt < SCOPE_CONFIG_TTL_MS) return cached.config;
+
+    let config = DEFAULT_SCOPE_CONFIGURATION;
+    try {
+      const record = await this.processConfigs.findByScopeKey(organizationId, scopeKey);
+      if (record) {
+        config = {
+          businessImpact: record.businessImpact,
+          slaTargetMs: record.slaTargetMs,
+          impactBasis: {
+            costPerFailedOperation: record.costPerFailure,
+            currency: record.currency,
+          },
+          processName: record.displayName,
+        };
+      }
+    } catch (error) {
+      // Detection must not stop because a configuration lookup failed. Falling
+      // back to the defaults under-reports impact, which is the safe direction.
+      this.logger.warn({ error, organizationId, scopeKey }, "Process configuration unreadable");
+    }
+
+    this.scopeConfig.set(key, { config, loadedAt: now });
+    return config;
   }
 
   async handle(message: EventQueuedMessage): Promise<ProcessingOutcome> {
@@ -123,8 +187,7 @@ export class ProcessingService {
       return { evaluated: false, signalsWritten: 0, signalsResolved: 0 };
     }
 
-    const config =
-      this.scopeConfig.get(`${organizationId}|${scopeKey}`) ?? DEFAULT_SCOPE_CONFIGURATION;
+    const config = await this.resolveScopeConfiguration(organizationId, scopeKey);
 
     const first = events[0];
     const window = buildDetectionWindow({

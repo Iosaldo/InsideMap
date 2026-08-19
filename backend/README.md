@@ -21,11 +21,22 @@ webhook / API event → validate → normalize → idempotency → store → que
   → worker → detect → score → evidence → signal → read back via API
 ```
 
+<<<<<<< HEAD
 The **read API the console needs** is built on top of it: events, processes,
 overview, integrations and search, alongside signals. Every figure is derived
 from the event log at read time by the same `computeObservations` the detectors
 use, so a process page and the detector that fired on it cannot disagree about
 what happened — there is no summary table to fall out of date.
+=======
+Tenants are provisioned through `POST /accounts`, which creates an organization
+and its first API key in one transaction, behind an operator token.
+
+**156 tests pass** across 13 files, with no infrastructure required. That
+includes the full pipeline driven through real HTTP, tenant isolation,
+idempotency under tenfold redelivery, webhook signature forgery and replay,
+account provisioning (including that a freshly issued key ingests immediately),
+and worker retry and dead-lettering.
+>>>>>>> origin/main
 
 **176 tests pass** across 12 files, with no infrastructure required. That
 includes the full pipeline driven through real HTTP, tenant isolation,
@@ -69,6 +80,19 @@ docker compose up
 npm run db:seed        # prints an API key, once
 ```
 
+Further tenants come from the API rather than the seed. Set `PROVISIONING_TOKEN`
+first — the endpoint is disabled without it:
+
+```bash
+curl -X POST localhost:4000/api/v1/accounts \
+  -H "X-Provisioning-Token: $PROVISIONING_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"Northwind Traders","plan":"business"}'
+```
+
+The API key and webhook secret in that response are shown once and are not
+recoverable afterwards.
+
 ## What is worth looking at
 
 | Path | Why |
@@ -78,9 +102,14 @@ npm run db:seed        # prints an API key, once
 | [`src/domain/detection/scoring.ts`](src/domain/detection/scoring.ts) | Weighted geometric mean, and why the arithmetic product is wrong |
 | [`src/domain/events/idempotency.ts`](src/domain/events/idempotency.ts) | Key derivation and the content-digest fallback |
 | [`src/ports/index.ts`](src/ports/index.ts) | Every external interaction, as an interface |
+<<<<<<< HEAD
 | [`src/modules/auth/`](src/modules/auth) | API keys, HMAC verification, sessions, tenant derivation |
 | [`src/domain/identity/permissions.ts`](src/domain/identity/permissions.ts) | The RBAC matrix as data, mirroring the console's exactly |
 | [`src/modules/auth/auth.service.ts`](src/modules/auth/auth.service.ts) | Refresh rotation, and why a reused token burns its whole family |
+=======
+| [`src/modules/auth/`](src/modules/auth) | API keys, HMAC verification, tenant derivation, provisioning |
+| [`src/modules/accounts/`](src/modules/accounts) | Tenant creation, and the slug rules it enforces |
+>>>>>>> origin/main
 | [`test/vertical-slice.e2e-spec.ts`](test/vertical-slice.e2e-spec.ts) | The whole pipeline, asserted through HTTP |
 
 ## Documentation

@@ -24,6 +24,7 @@ npm install
 npm run dev
 ```
 
+<<<<<<< HEAD
 Then open <http://localhost:3000>.
 
 That runs against the bundled dataset — no backend, no database, no signup. To
@@ -36,6 +37,11 @@ npm run build && npm run start
 
 `NEXT_PUBLIC_API_MODE` is inlined at build time, so it has to be set for the
 build and not only for the run.
+=======
+Then open <http://localhost:3000>. Every route requires a session, so the app
+redirects to `/login`; start the API (`cd backend && npm run dev`) and seed an
+owner account (`npm run db:seed`) to sign in. The credentials are printed once.
+>>>>>>> origin/main
 
 | Script | Purpose |
 | --- | --- |
@@ -122,6 +128,21 @@ src/
 ├── mocks/                    # Deterministic seeded dataset
 └── types/                    # Domain models
 ```
+
+### Access
+
+Every console route is protected. `src/middleware.ts` redirects an
+unauthenticated visitor to `/login`, and `src/app/(app)/layout.tsx` re-checks on
+the server; the matcher is written as an exclusion of static assets rather than
+a list of protected pages, so a route added later is covered without anyone
+remembering to cover it.
+
+Neither check is the security boundary — both decide what to render, and the API
+refuses the request either way. Session tokens live in httpOnly cookies set by
+the `/api/auth/*` route handlers, so no token is ever readable from JavaScript.
+
+`docs/app-map.md` maps every screen to the endpoint that serves it, the tables
+behind it and the permission it needs.
 
 ### The API boundary
 

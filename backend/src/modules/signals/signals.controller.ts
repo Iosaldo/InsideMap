@@ -6,12 +6,11 @@ import {
   Post,
   Query,
   Req,
-  UseGuards,
 } from "@nestjs/common";
 import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { z } from "zod";
 
-import { ApiKeyGuard, RequireScopes } from "../auth/api-key.guard";
+import { RequireScopes } from "../auth/decorators";
 import { Tenant, type AuthenticatedRequest, type TenantContext } from "../auth/tenant-context";
 import { AppError } from "../../common/errors/app-error";
 import { success, type SuccessEnvelope } from "../../common/http/envelope";
@@ -21,11 +20,14 @@ import {
   type EventRepository,
   type SignalRepository,
 } from "../../ports";
+<<<<<<< HEAD
 import { actorFrom } from "../auth/actor";
 import { AppConfigService } from "../../config/config.service";
 import { AuditService } from "../audit/audit.service";
 import { toEventListItem } from "../../domain/analytics/timeline";
 import type { EventListItemModel } from "../../domain/analytics/read-models";
+=======
+>>>>>>> origin/main
 import type { Signal, SignalFilters } from "../../domain/signals/signal";
 
 /**
@@ -65,15 +67,42 @@ const listQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).default(50),
 });
 
+/**
+ * The events a signal was raised from, in the shape the console's detail view
+ * renders.
+ *
+ * Deliberately narrower than `CanonicalEvent`: the card shows a timestamp, a
+ * type, an outcome and a duration, and returning the full payload of a dozen
+ * events would ship a tenant's request bodies to a screen that has nowhere to
+ * put them.
+ */
+interface CorrelatedEvent {
+  id: string;
+  timestamp: number;
+  type: string;
+  source: string;
+  status: string;
+  severity: string;
+  durationMs: number | null;
+  message: string;
+  correlationId: string | null;
+  processId: string | null;
+}
+
+/** How many correlated events a detail view will render. */
+const MAX_CORRELATED_EVENTS = 12;
+
 @ApiTags("signals")
 @Controller("signals")
-@UseGuards(ApiKeyGuard)
 export class SignalsController {
   constructor(
     @Inject(SIGNAL_REPOSITORY) private readonly signals: SignalRepository,
     @Inject(EVENT_REPOSITORY) private readonly events: EventRepository,
+<<<<<<< HEAD
     private readonly config: AppConfigService,
     private readonly audit: AuditService,
+=======
+>>>>>>> origin/main
   ) {}
 
   @Get()
@@ -169,6 +198,7 @@ export class SignalsController {
     const updated = await this.signals.upsertByFingerprint({
       ...signal,
       state: "acknowledged",
+<<<<<<< HEAD
       acknowledgedBy: actor.email,
     });
 
@@ -182,6 +212,9 @@ export class SignalsController {
       resource: signal.id,
       status: "success",
       metadata: { title: signal.title, severity: signal.severity },
+=======
+      acknowledgedBy: actorOf(tenant),
+>>>>>>> origin/main
     });
 
     return success(updated, this.meta(request));
@@ -192,10 +225,16 @@ export class SignalsController {
   @ApiOperation({
     summary: "Mute a signal",
     description:
+<<<<<<< HEAD
       "Suppresses a condition the operator has judged expected. Unlike " +
       "acknowledgement, muting persists through re-detection until it is " +
       "explicitly lifted — which is why it is a separate, deliberate action " +
       "rather than a stronger acknowledgement.",
+=======
+      "Suppresses a condition the operator has decided is not worth surfacing. " +
+      "Muting is not resolving: the condition is still tracked, and the signal " +
+      "reappears in the console's muted filter rather than vanishing.",
+>>>>>>> origin/main
   })
   async mute(
     @Tenant() tenant: TenantContext,
@@ -205,6 +244,7 @@ export class SignalsController {
     const signal = await this.signals.findById(tenant.organizationId, id);
     if (!signal) throw AppError.notFound("signal");
 
+<<<<<<< HEAD
     const actor = actorFrom(request, this.config, tenant.apiKeyId);
 
     const updated = await this.signals.upsertByFingerprint({
@@ -223,12 +263,19 @@ export class SignalsController {
       resource: signal.id,
       status: "success",
       metadata: { title: signal.title, severity: signal.severity },
+=======
+    const updated = await this.signals.upsertByFingerprint({
+      ...signal,
+      state: "muted",
+      acknowledgedBy: actorOf(tenant),
+>>>>>>> origin/main
     });
 
     return success(updated, this.meta(request));
   }
 
   @Get(":id/events")
+<<<<<<< HEAD
   @RequireScopes("signals:read", "events:read")
   @ApiOperation({
     summary: "The events a signal cites as evidence",
@@ -247,6 +294,51 @@ export class SignalsController {
 
     const events = await this.events.findByIds(tenant.organizationId, signal.relatedEventIds);
     return success(events.map(toEventListItem), this.meta(request));
+=======
+  @RequireScopes("signals:read")
+  @ApiOperation({
+    summary: "The events a signal rests on",
+    description:
+      "Resolves the signal's related event ids. Each lookup is tenant-scoped, so " +
+      "an id that somehow named another organization's event resolves to nothing " +
+      "rather than leaking it.",
+  })
+  @ApiResponse({ status: 404, description: "No signal with that id in this organization." })
+  async correlatedEvents(
+    @Tenant() tenant: TenantContext,
+    @Param("id") id: string,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<SuccessEnvelope<CorrelatedEvent[]>> {
+    const signal = await this.signals.findById(tenant.organizationId, id);
+    if (!signal) throw AppError.notFound("signal");
+
+    const ids = signal.relatedEventIds.slice(0, MAX_CORRELATED_EVENTS);
+    const found = await Promise.all(
+      ids.map((eventId) => this.events.findById(tenant.organizationId, eventId)),
+    );
+
+    // An id that no longer resolves is dropped rather than reported: events age
+    // out under retention while the signal that cited them does not, and a
+    // detail view that errors because one of twelve rows was pruned is worse
+    // than one that shows eleven.
+    const events = found
+      .filter((event) => event !== null)
+      .map((event) => ({
+        id: event.id,
+        timestamp: event.timestamp,
+        type: event.eventType,
+        source: event.source,
+        status: event.outcome,
+        severity: event.severity,
+        durationMs: event.durationMs,
+        message: event.message,
+        correlationId: event.correlationId,
+        processId: event.processId,
+      }))
+      .sort((a, b) => b.timestamp - a.timestamp);
+
+    return success(events, this.meta(request));
+>>>>>>> origin/main
   }
 
   private meta(request: AuthenticatedRequest) {
@@ -255,4 +347,15 @@ export class SignalsController {
       generatedAt: Date.now(),
     };
   }
+}
+
+/**
+ * Who to record as having taken ownership.
+ *
+ * A user principal carries no `apiKeyId`, so reading that field alone recorded
+ * `undefined` for every acknowledgement made by a person — which is every
+ * acknowledgement the console produces.
+ */
+function actorOf(tenant: TenantContext): string {
+  return tenant.userId ?? tenant.apiKeyId ?? "unknown";
 }

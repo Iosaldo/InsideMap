@@ -4,6 +4,7 @@ import type { DataEnvelope } from "@/types/common";
 /**
  * The single transport boundary.
  *
+<<<<<<< HEAD
  * Two drivers live behind it. `mock` resolves against the in-memory dataset and
  * is the default, so the console runs with no backend, no database and no
  * signup. `http` talks to the real API. Nothing above this file knows which one
@@ -28,6 +29,28 @@ export const API_MODE: ApiMode =
  * `app/api/v1/[...path]/route.ts`.
  */
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL ?? "/api/v1";
+=======
+ * Two paths live here, and which one an `*.api.ts` module uses is how you tell,
+ * without running anything, whether a screen is real yet:
+ *
+ *  - `http()` calls the API through the console's own proxy. Signals use it.
+ *  - `request()` resolves the in-memory mock dataset. Everything else uses it.
+ *
+ * The split is deliberate and temporary. Hiding it behind one function that
+ * silently falls back to mocks would make an empty screen and a broken API
+ * indistinguishable, which is the failure this product is supposed to be good at
+ * pointing out.
+ */
+
+/**
+ * Requests go to `/api/proxy`, never straight to the API.
+ *
+ * The session lives in an httpOnly cookie that only the server can read, so the
+ * proxy is what attaches it. A direct browser-to-API call would require handing
+ * the token to JavaScript, and then any script on the page could take it.
+ */
+export const API_BASE_URL = "/api/proxy";
+>>>>>>> origin/main
 
 export class ApiError extends Error {
   constructor(
@@ -113,7 +136,23 @@ export function envelope<T>(
   return { data, partial, generatedAt: REFERENCE_NOW };
 }
 
+/** The API's success shape. Every endpoint returns it; see backend envelope.ts. */
+interface SuccessEnvelope<T> {
+  data: T;
+  meta?: {
+    requestId?: string;
+    generatedAt?: number;
+    pagination?: { nextCursor: string | null; hasMore: boolean; limit: number };
+    partial?: DataEnvelope<T>["partial"];
+  };
+}
+
+interface ErrorEnvelope {
+  error?: { code?: string; message?: string; detail?: string };
+}
+
 /**
+<<<<<<< HEAD
  * A domain the API does not serve yet.
  *
  * Against a real backend these fail rather than falling back to the bundled
@@ -193,10 +232,41 @@ export async function httpWithMeta<T>(
     ...init,
     headers: { "Content-Type": "application/json", ...init?.headers },
   });
+=======
+ * A call to the API, through the proxy.
+ *
+ * Unwraps the envelope so callers deal in domain objects, and turns every
+ * failure into an `ApiError` carrying the API's own stable `code`. Components
+ * branch on that code; the message is for people and may be reworded.
+ */
+export async function http<T>(path: string, init?: RequestInit): Promise<T> {
+  let response: Response;
+
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...init,
+      headers: {
+        "Content-Type": "application/json",
+        ...init?.headers,
+      },
+    });
+  } catch (cause) {
+    // A dead network and a rejected request are different problems with
+    // different fixes, so they are not collapsed into one message.
+    throw new ApiError(
+      "The console could not reach the API",
+      0,
+      "network_error",
+      cause instanceof Error ? cause.message : undefined,
+    );
+  }
+>>>>>>> origin/main
 
   if (!response.ok) {
     let code = "request_failed";
+    let message = response.statusText || "Request failed";
     let detail: string | undefined;
+<<<<<<< HEAD
     let message = response.statusText || "Request failed";
 
     try {
@@ -208,6 +278,14 @@ export async function httpWithMeta<T>(
       code = body.error?.code ?? code;
       detail = body.error?.detail;
       message = body.error?.message ?? message;
+=======
+
+    try {
+      const body = (await response.json()) as ErrorEnvelope;
+      code = body.error?.code ?? code;
+      message = body.error?.message ?? message;
+      detail = body.error?.detail;
+>>>>>>> origin/main
     } catch {
       // Non-JSON error body; the status alone has to carry the meaning.
     }
@@ -215,6 +293,7 @@ export async function httpWithMeta<T>(
     throw new ApiError(message, response.status, code, detail);
   }
 
+<<<<<<< HEAD
   const body = (await response.json()) as SuccessEnvelope<T>;
   return { data: body.data, meta: body.meta };
 }
@@ -223,4 +302,33 @@ export async function httpWithMeta<T>(
 export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   const { data } = await httpWithMeta<T>(path, init);
   return data;
+=======
+  if (response.status === 204) return undefined as T;
+
+  const body = (await response.json()) as SuccessEnvelope<T>;
+  return body.data;
+}
+
+/**
+ * Builds a query string from filter objects, dropping anything empty.
+ *
+ * Arrays are joined with commas because that is what the API's query schema
+ * parses; sending `?states=active&states=muted` would be rejected.
+ */
+export function queryString(params: Record<string, unknown>): string {
+  const search = new URLSearchParams();
+
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    if (Array.isArray(value)) {
+      if (value.length === 0) continue;
+      search.set(key, value.join(","));
+      continue;
+    }
+    search.set(key, String(value));
+  }
+
+  const encoded = search.toString();
+  return encoded.length > 0 ? `?${encoded}` : "";
+>>>>>>> origin/main
 }

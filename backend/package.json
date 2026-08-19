@@ -2,14 +2,21 @@
   "name": "insightos-backend",
   "version": "0.1.0",
   "private": true,
-  "description": "InsightOS — Preventive Process Intelligence Platform (API + workers)",
+  "description": "InsightOS \u2014 Preventive Process Intelligence Platform (API + workers)",
   "license": "MIT",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+<<<<<<< HEAD
     "start": "node dist/src/main.js",
     "start:worker": "node dist/src/worker.js",
     "dev": "node --watch -r @swc-node/register src/main.ts",
     "dev:worker": "node --watch -r @swc-node/register src/worker.ts",
+=======
+    "start": "node dist/main.js",
+    "start:worker": "node dist/worker.js",
+    "dev": "npm run build && (tsc -p tsconfig.build.json --watch --preserveWatchOutput & node --watch dist/main.js)",
+    "dev:worker": "npm run build && (tsc -p tsconfig.build.json --watch --preserveWatchOutput & node --watch dist/worker.js)",
+>>>>>>> origin/main
     "typecheck": "tsc --noEmit",
     "lint": "eslint src test",
     "test": "vitest run",
@@ -18,7 +25,8 @@
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate deploy",
     "prisma:validate": "prisma validate",
-    "db:seed": "tsx prisma/seed.ts"
+    "db:seed": "tsx prisma/seed.ts",
+    "db:seed:demo": "npm run build && node dist/tools/seed-demo.js"
   },
   "dependencies": {
     "@nestjs/common": "^11.0.0",
@@ -41,7 +49,8 @@
     "zod": "^3.24.2"
   },
   "overrides": {
-    "js-yaml": "^5.2.2"
+    "js-yaml": "^5.2.2",
+    "deepmerge-ts": "^8.0.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",

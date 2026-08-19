@@ -28,6 +28,7 @@ export interface Harness {
   close: () => Promise<void>;
   /** Registers a second tenant, for isolation tests. */
   addTenant: (organizationId: string) => Promise<{ apiKey: string }>;
+<<<<<<< HEAD
   /** Writes a process configuration, which has no API of its own yet. */
   seedProcess: (record: Partial<ProcessConfigRecord> & { scopeKey: string }) => void;
   /** Creates a person with a role, since there is no self-service signup. */
@@ -39,9 +40,22 @@ export interface Harness {
     organizationId?: string;
     status?: MemberStatus;
   }) => Promise<void>;
+=======
+  /** Operator token accepted by `POST /accounts`; null when provisioning is off. */
+  provisioningToken: string | null;
+>>>>>>> origin/main
 }
 
-export async function createHarness(options: { scopes?: string[] } = {}): Promise<Harness> {
+/** Long enough to satisfy the 32-character minimum the config schema enforces. */
+const DEFAULT_PROVISIONING_TOKEN = "test-provisioning-token-0123456789abcdef";
+
+export async function createHarness(
+  options: {
+    scopes?: string[];
+    /** Pass null to boot with provisioning disabled, as an unconfigured deployment is. */
+    provisioningToken?: string | null;
+  } = {},
+): Promise<Harness> {
   process.env.NODE_ENV = "test";
   process.env.PERSISTENCE_DRIVER = "memory";
   process.env.STREAM_DRIVER = "memory";
@@ -50,14 +64,31 @@ export async function createHarness(options: { scopes?: string[] } = {}): Promis
   // behaviour under test.
   process.env.INGEST_RATE_LIMIT_PER_MINUTE = "5000";
 
+  // Assigned rather than left alone because the variable survives between tests
+  // in a file, and a previous harness that enabled provisioning must not leak
+  // into one that is asserting it is disabled.
+  const provisioningToken =
+    options.provisioningToken === undefined ? DEFAULT_PROVISIONING_TOKEN : options.provisioningToken;
+  if (provisioningToken === null) delete process.env.PROVISIONING_TOKEN;
+  else process.env.PROVISIONING_TOKEN = provisioningToken;
+
   const { AppModule } = await import("../src/app.module");
   const { configureApp } = await import("../src/bootstrap");
   const { AppConfigService } = await import("../src/config/config.service");
   const { ApiKeyService } = await import("../src/modules/auth/api-key.service");
+<<<<<<< HEAD
   const { MemoryApiKeyRepository, MemoryProcessConfigRepository, MemoryUserRepository } =
     await import("../src/infrastructure/memory/memory.adapters");
   const { hashPassword } = await import("../src/domain/identity/password");
+=======
+  const { MemoryApiKeyRepository, MemoryProcessConfigRepository } = await import(
+    "../src/infrastructure/memory/memory.adapters"
+  );
+>>>>>>> origin/main
   const { EventWorkerService } = await import("../src/modules/processing/event-worker.service");
+  const { PasswordService } = await import("../src/modules/auth/password.service");
+  const { AuthService } = await import("../src/modules/auth/auth.service");
+  const { MemoryUserRepository } = await import("../src/infrastructure/memory/memory.adapters");
 
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
   const app = moduleRef.createNestApplication({ logger: false });
@@ -71,6 +102,10 @@ export async function createHarness(options: { scopes?: string[] } = {}): Promis
   const userRepository = app.get(MemoryUserRepository);
   let userCounter = 0;
   const worker = app.get(EventWorkerService);
+  const passwords = app.get(PasswordService);
+  const auth = app.get(AuthService);
+  const users = app.get(MemoryUserRepository);
+  const processConfigs = app.get(MemoryProcessConfigRepository);
 
   const scopes = options.scopes ?? [
     "events:write",
@@ -98,10 +133,12 @@ export async function createHarness(options: { scopes?: string[] } = {}): Promis
   });
 
   let tenantCounter = 0;
+  let userCounter = 0;
 
   return {
     app,
     organizationId,
+    provisioningToken,
     apiKey: issued.plaintext,
     integrationHandle: issued.prefix,
     webhookSecret,
@@ -179,6 +216,56 @@ export async function createHarness(options: { scopes?: string[] } = {}): Promis
         webhookSecret: null,
       });
       return { apiKey: other.plaintext };
+    },
+    configureProcess(config) {
+      processConfigs.seed({
+        organizationId: config.organizationId ?? organizationId,
+        scopeKey: config.scopeKey,
+        displayName: config.displayName ?? config.scopeKey,
+        businessImpact: config.businessImpact ?? 0.5,
+        slaTargetMs: config.slaTargetMs ?? null,
+        costPerFailure: config.costPerFailure ?? null,
+        currency: config.currency ?? "EUR",
+      });
+    },
+    async createUser(options = {}) {
+      userCounter += 1;
+      const email = options.email ?? `person${userCounter}@example.test`;
+      const password = options.password ?? "correct-horse-battery-staple";
+      const userId = `usr_test_${userCounter}`;
+
+      await users.create({
+        id: userId,
+        email,
+        name: `Person ${userCounter}`,
+        passwordHash: await passwords.hash(password),
+        status: options.status ?? "active",
+        mfaEnabled: false,
+        avatarTone: 1,
+        lastActiveAt: null,
+        createdAt: Date.now(),
+      });
+
+      await users.upsertMembership({
+        id: `mem_test_${userCounter}`,
+        organizationId: options.organizationId ?? organizationId,
+        userId,
+        role: options.role ?? "operator",
+        team: "Platform",
+        status: options.status ?? "active",
+        joinedAt: Date.now(),
+        revokedAt: null,
+      });
+
+      return { userId, email, password };
+    },
+    async signIn(email: string, password: string) {
+      const result = await auth.login({
+        email,
+        password,
+        origin: { ip: "127.0.0.1", userAgent: "harness", requestId: null },
+      });
+      return { accessToken: result.accessToken, refreshToken: result.refreshToken };
     },
   };
 }

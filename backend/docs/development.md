@@ -25,14 +25,24 @@ Brings up Postgres, Redis, a one-shot migration job, the API and the worker. The
 API and worker both wait for migrations to complete, so neither ever starts
 against an unapplied schema.
 
-Then seed a tenant and an API key:
+Then seed a tenant, an owner account and an API key:
 
 ```bash
 npm run db:seed
 ```
 
-The key is printed once and never stored in plaintext. Running the seed again
-issues a new one rather than recovering the old.
+The key and the owner password are printed once and neither is stored in
+plaintext. Running the seed again issues a new key rather than recovering the
+old. Sign in with the printed credentials:
+
+```bash
+curl -X POST http://localhost:4000/api/v1/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email":"owner@acme.test","password":"<printed>"}'
+```
+
+The console (`npm run dev` in the repository root) reaches the API through
+`INSIGHTOS_API_URL`; see `.env.example` there.
 
 ## Commands
 
@@ -40,6 +50,7 @@ issues a new one rather than recovering the old.
 | ------------------------- | ------------------------------------------- |
 | `npm run dev`             | API with reload                             |
 | `npm run dev:worker`      | Worker with reload                          |
+| `npm run prisma:migrate`  | Apply migrations                            |
 | `npm test`                | Full suite — needs no services              |
 | `npm run test:watch`      | Watch mode                                  |
 | `npm run test:coverage`   | Coverage report                             |
@@ -47,7 +58,13 @@ issues a new one rather than recovering the old.
 | `npm run lint`            | ESLint                                      |
 | `npm run build`           | Compile to `dist/`                          |
 | `npm run prisma:generate` | Regenerate the client after a schema change |
-| `npm run db:seed`         | Seed an organization and print an API key   |
+| `npm run db:seed`         | Seed an organization, an owner account and an API key |
+
+Both dev scripts compile with `tsc` and run the output under `node --watch`
+rather than running the TypeScript directly. That is not a stylistic
+preference: Nest resolves constructor injection from `design:paramtypes`
+metadata, which esbuild-based runners do not emit, so a provider injected by
+type resolves to `undefined` and the application refuses to boot.
 
 ## Working on the domain
 
