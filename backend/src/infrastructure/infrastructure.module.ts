@@ -2,6 +2,7 @@ import { Global, Module, type Provider } from "@nestjs/common";
 
 import { SystemClock, UlidGenerator } from "./identity";
 import {
+  MemoryAccountRepository,
   MemoryApiKeyRepository,
   MemoryAuditLog,
   MemoryBaselineStore,
@@ -14,6 +15,7 @@ import {
   MemoryUserRepository,
 } from "./memory/memory.adapters";
 import {
+  PrismaAccountRepository,
   PrismaApiKeyRepository,
   PrismaAuditLog,
   PrismaBaselineStore,
@@ -28,6 +30,7 @@ import { PrismaService } from "./prisma/prisma.service";
 import { RedisEventStream } from "./redis/redis-event-stream";
 import { AppConfigService } from "../config/config.service";
 import {
+  ACCOUNT_REPOSITORY,
   API_KEY_REPOSITORY,
   AUDIT_LOG,
   BASELINE_STORE,
@@ -62,19 +65,13 @@ function persistenceProviders(config: AppConfigService): Provider[] {
       MemoryBaselineStore,
       MemoryConditionStore,
       MemoryApiKeyRepository,
-      MemoryUserRepository,
-      MemorySessionRepository,
-      MemoryAuditLog,
-      MemoryProcessConfigRepository,
+      MemoryAccountRepository,
       { provide: EVENT_REPOSITORY, useExisting: MemoryEventRepository },
       { provide: SIGNAL_REPOSITORY, useExisting: MemorySignalRepository },
       { provide: BASELINE_STORE, useExisting: MemoryBaselineStore },
       { provide: CONDITION_STORE, useExisting: MemoryConditionStore },
       { provide: API_KEY_REPOSITORY, useExisting: MemoryApiKeyRepository },
-      { provide: USER_REPOSITORY, useExisting: MemoryUserRepository },
-      { provide: SESSION_REPOSITORY, useExisting: MemorySessionRepository },
-      { provide: AUDIT_LOG, useExisting: MemoryAuditLog },
-      { provide: PROCESS_CONFIG_REPOSITORY, useExisting: MemoryProcessConfigRepository },
+      { provide: ACCOUNT_REPOSITORY, useExisting: MemoryAccountRepository },
     ];
   }
 
@@ -85,19 +82,13 @@ function persistenceProviders(config: AppConfigService): Provider[] {
     PrismaBaselineStore,
     PrismaConditionStore,
     PrismaApiKeyRepository,
-    PrismaUserRepository,
-    PrismaSessionRepository,
-    PrismaAuditLog,
-    PrismaProcessConfigRepository,
+    PrismaAccountRepository,
     { provide: EVENT_REPOSITORY, useExisting: PrismaEventRepository },
     { provide: SIGNAL_REPOSITORY, useExisting: PrismaSignalRepository },
     { provide: BASELINE_STORE, useExisting: PrismaBaselineStore },
     { provide: CONDITION_STORE, useExisting: PrismaConditionStore },
     { provide: API_KEY_REPOSITORY, useExisting: PrismaApiKeyRepository },
-    { provide: USER_REPOSITORY, useExisting: PrismaUserRepository },
-    { provide: SESSION_REPOSITORY, useExisting: PrismaSessionRepository },
-    { provide: AUDIT_LOG, useExisting: PrismaAuditLog },
-    { provide: PROCESS_CONFIG_REPOSITORY, useExisting: PrismaProcessConfigRepository },
+    { provide: ACCOUNT_REPOSITORY, useExisting: PrismaAccountRepository },
   ];
 }
 
@@ -134,10 +125,7 @@ export class InfrastructureModule {
         BASELINE_STORE,
         CONDITION_STORE,
         API_KEY_REPOSITORY,
-        USER_REPOSITORY,
-        SESSION_REPOSITORY,
-        AUDIT_LOG,
-        PROCESS_CONFIG_REPOSITORY,
+        ACCOUNT_REPOSITORY,
         EVENT_STREAM,
         // Concrete classes are exported too so that seeding and tests can reach
         // adapter-specific helpers (`MemoryApiKeyRepository.seed`) without

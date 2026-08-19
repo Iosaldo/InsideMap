@@ -44,54 +44,18 @@ turns prefix enumeration into a timing oracle. Comparison is `timingSafeEqual`.
 Unknown, revoked and expired keys all produce the same message. The difference is
 useful only to an attacker.
 
-**Sessions** are two tokens with different jobs. The access token is a
-short-lived HS256 JWT (15 minutes by default), verified with a keyed hash and no
-database read. The refresh token is opaque, long-lived and therefore revocable —
-a self-contained token cannot be revoked without the read the JWT exists to
-avoid. Only an HMAC of the refresh token is stored, keyed by a secret that lives
-in configuration rather than in the database, so leaked rows cannot be matched
-against guessed tokens offline.
+**The provisioning token** guards `POST /accounts`, the one endpoint that cannot
+authenticate as a tenant because it creates one. It is an operator credential
+read from `PROVISIONING_TOKEN` and compared in constant time over SHA-256
+digests, so neither the token nor its length is observable through timing.
 
-Refresh tokens rotate. Presenting one that was already rotated away means two
-copies are in circulation, so every session the account holds is revoked rather
-than guessing which holder is genuine.
-
-The JWT implementation is 20 lines over `node:crypto` rather than a dependency,
-so the two mistakes that make JWT verification worthless are visibly not made:
-the algorithm comes from our own code and never from the token's header (`alg:
-none` is rejected), and signatures are compared with `timingSafeEqual`.
-
-Sign-in answers identically for an unknown address, a wrong password and a
-suspended account, and verifies against a decoy hash when no account exists — so
-the endpoint cannot be used to enumerate who has an account here.
-
-## Route protection
-
-Authentication is a single global guard (`APP_GUARD`), so **every route is
-protected unless it says otherwise**. Exposure is written down with `@Public()`
-and the complete set of public endpoints is one grep away: health probes, the
-login/refresh pair that exists to mint a credential, and provider webhooks —
-which are not unauthenticated at all, but authenticated by HMAC in
-`WebhookGuard`.
-
-The default matters more than the mechanism. An allowlist of protected routes
-leaves every future route unprotected until someone remembers it, and nothing
-fails or warns when they do not.
-
-Authorization has two vocabularies resolving onto one check: **scopes** for
-machine credentials (stored on the key) and **roles** for people (read from
-`memberships`). The membership is re-read on every request rather than trusted
-from the token — one indexed lookup, in exchange for a revocation or demotion
-taking effect immediately instead of when the token happens to expire. A machine
-credential can never satisfy a role-based permission unless it was deliberately
-granted the `*` scope.
-
-The console adds two more checks in front of the API's: `src/middleware.ts`
-redirects an unauthenticated visitor, and the `(app)` layout re-checks on the
-server. Neither is the security boundary — both only decide what to *render*,
-and both are backed by the API refusing the request regardless. Session tokens
-live in httpOnly cookies set by `/api/auth/*` route handlers and are never
-readable from JavaScript.
+The guard fails closed: with `PROVISIONING_TOKEN` unset the endpoint rejects
+every request instead of defaulting to open. An unconfigured deployment that
+quietly accepted anonymous tenant creation would be a far worse outcome than one
+that returns 401 until an operator opts in. Note the consequence for rate
+limiting: the limiter is tenant-keyed and there is no tenant yet, so the token is
+the only thing bounding call volume on this endpoint — treat it accordingly, and
+put a gateway limit in front of it before exposing self-serve signup.
 
 ## Webhook verification
 

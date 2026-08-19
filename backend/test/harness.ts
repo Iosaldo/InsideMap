@@ -25,31 +25,20 @@ export interface Harness {
   close: () => Promise<void>;
   /** Registers a second tenant, for isolation tests. */
   addTenant: (organizationId: string) => Promise<{ apiKey: string }>;
-  /** Declares what the organization configured about a process. */
-  configureProcess: (config: {
-    scopeKey: string;
-    displayName?: string;
-    businessImpact?: number;
-    slaTargetMs?: number | null;
-    costPerFailure?: number | null;
-    currency?: "EUR" | "USD" | "GBP";
-    organizationId?: string;
-  }) => void;
-  /** Creates a person with a membership, and signs them in. */
-  createUser: (options?: {
-    email?: string;
-    password?: string;
-    role?: string;
-    organizationId?: string;
-    status?: "active" | "invited" | "suspended";
-  }) => Promise<{ userId: string; email: string; password: string }>;
-  signIn: (email: string, password: string) => Promise<{
-    accessToken: string;
-    refreshToken: string;
-  }>;
+  /** Operator token accepted by `POST /accounts`; null when provisioning is off. */
+  provisioningToken: string | null;
 }
 
-export async function createHarness(options: { scopes?: string[] } = {}): Promise<Harness> {
+/** Long enough to satisfy the 32-character minimum the config schema enforces. */
+const DEFAULT_PROVISIONING_TOKEN = "test-provisioning-token-0123456789abcdef";
+
+export async function createHarness(
+  options: {
+    scopes?: string[];
+    /** Pass null to boot with provisioning disabled, as an unconfigured deployment is. */
+    provisioningToken?: string | null;
+  } = {},
+): Promise<Harness> {
   process.env.NODE_ENV = "test";
   process.env.PERSISTENCE_DRIVER = "memory";
   process.env.STREAM_DRIVER = "memory";
@@ -57,6 +46,14 @@ export async function createHarness(options: { scopes?: string[] } = {}): Promis
   // Well above what any single test sends, so rate limiting never masks the
   // behaviour under test.
   process.env.INGEST_RATE_LIMIT_PER_MINUTE = "5000";
+
+  // Assigned rather than left alone because the variable survives between tests
+  // in a file, and a previous harness that enabled provisioning must not leak
+  // into one that is asserting it is disabled.
+  const provisioningToken =
+    options.provisioningToken === undefined ? DEFAULT_PROVISIONING_TOKEN : options.provisioningToken;
+  if (provisioningToken === null) delete process.env.PROVISIONING_TOKEN;
+  else process.env.PROVISIONING_TOKEN = provisioningToken;
 
   const { AppModule } = await import("../src/app.module");
   const { configureApp } = await import("../src/bootstrap");
@@ -109,6 +106,7 @@ export async function createHarness(options: { scopes?: string[] } = {}): Promis
   return {
     app,
     organizationId,
+    provisioningToken,
     apiKey: issued.plaintext,
     integrationHandle: issued.prefix,
     webhookSecret,

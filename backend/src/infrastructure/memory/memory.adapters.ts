@@ -2,10 +2,14 @@ import { Injectable } from "@nestjs/common";
 
 import { clampLimit, decodeCursor, encodeCursor } from "../pagination";
 import { SEVERITY_RANK } from "../../domain/shared/vocabulary";
+import type { Organization } from "../../domain/accounts/account";
 import type { Baseline, BaselineMetric } from "../../domain/detection/baseline";
 import type { CanonicalEvent, ProcessingStatus } from "../../domain/events/canonical-event";
 import type { Signal, SignalFilters } from "../../domain/signals/signal";
 import type {
+  AccountCreation,
+  AccountDraft,
+  AccountRepository,
   ApiKeyRecord,
   ApiKeyRepository,
   AuditEntry,
@@ -422,142 +426,31 @@ export class MemoryApiKeyRepository implements ApiKeyRepository {
 }
 
 /**
- * Users and memberships, in memory.
+ * In-memory provisioning.
  *
- * Mirrors the Postgres adapter's semantics exactly where they matter for
- * security: email lookup is case-insensitive, and a revoked membership resolves
- * to null rather than to a record the caller might forget to check.
+ * Writes through to `MemoryApiKeyRepository` rather than keeping a private copy
+ * of the credential, so a key minted here authenticates immediately — the same
+ * property the Postgres adapter gets from writing both rows in one transaction.
+ * A separate store would make provisioning pass its own tests while producing
+ * keys that never worked.
  */
 @Injectable()
-export class MemoryUserRepository implements UserRepository {
-  private readonly users = new Map<string, UserRecord>();
-  private readonly memberships = new Map<string, MembershipRecord>();
+export class MemoryAccountRepository implements AccountRepository {
+  private readonly bySlug = new Map<string, Organization>();
 
-  async findById(id: string): Promise<UserRecord | null> {
-    return this.users.get(id) ?? null;
-  }
+  constructor(private readonly apiKeys: MemoryApiKeyRepository) {}
 
-  async findByEmail(email: string): Promise<UserRecord | null> {
-    const normalised = email.trim().toLowerCase();
-    for (const user of this.users.values()) {
-      if (user.email === normalised) return user;
-    }
-    return null;
-  }
+  async createAccount(draft: AccountDraft): Promise<AccountCreation> {
+    if (this.bySlug.has(draft.organization.slug)) return { created: false, conflict: "slug" };
 
-  async create(user: UserRecord): Promise<UserRecord> {
-    const stored: UserRecord = { ...user, email: user.email.trim().toLowerCase() };
-    this.users.set(stored.id, stored);
-    return stored;
-  }
+    this.bySlug.set(draft.organization.slug, draft.organization);
+    this.apiKeys.seed({
+      ...draft.apiKey,
+      lastUsedAt: null,
+      expiresAt: null,
+      revokedAt: null,
+    });
 
-  async updatePasswordHash(id: string, passwordHash: string): Promise<void> {
-    const user = this.users.get(id);
-    if (user) this.users.set(id, { ...user, passwordHash });
-  }
-
-  async touchLastActive(id: string, at: number): Promise<void> {
-    const user = this.users.get(id);
-    if (user) this.users.set(id, { ...user, lastActiveAt: at });
-  }
-
-  async findMembership(userId: string, organizationId: string): Promise<MembershipRecord | null> {
-    const membership = this.memberships.get(`${organizationId}|${userId}`);
-    if (!membership || membership.revokedAt !== null) return null;
-    return membership;
-  }
-
-  async listMemberships(userId: string): Promise<MembershipRecord[]> {
-    return [...this.memberships.values()].filter(
-      (membership) => membership.userId === userId && membership.revokedAt === null,
-    );
-  }
-
-  async upsertMembership(membership: MembershipRecord): Promise<MembershipRecord> {
-    this.memberships.set(`${membership.organizationId}|${membership.userId}`, membership);
-    return membership;
-  }
-}
-
-@Injectable()
-export class MemorySessionRepository implements SessionRepository {
-  private readonly byId = new Map<string, SessionRecord>();
-  private readonly byRefreshHash = new Map<string, string>();
-
-  async create(session: SessionRecord): Promise<SessionRecord> {
-    this.byId.set(session.id, session);
-    this.byRefreshHash.set(session.refreshTokenHash, session.id);
-    return session;
-  }
-
-  async findByRefreshHash(hash: string): Promise<SessionRecord | null> {
-    const id = this.byRefreshHash.get(hash);
-    return id ? (this.byId.get(id) ?? null) : null;
-  }
-
-  async findById(id: string): Promise<SessionRecord | null> {
-    return this.byId.get(id) ?? null;
-  }
-
-  async revoke(id: string, at: number): Promise<void> {
-    const session = this.byId.get(id);
-    if (session) this.byId.set(id, { ...session, revokedAt: at });
-  }
-
-  async revokeAllForUser(userId: string, at: number): Promise<void> {
-    for (const [id, session] of this.byId) {
-      if (session.userId === userId && session.revokedAt === null) {
-        this.byId.set(id, { ...session, revokedAt: at });
-      }
-    }
-  }
-
-  async markRotated(id: string, rotatedToId: string, at: number): Promise<void> {
-    const session = this.byId.get(id);
-    if (session) this.byId.set(id, { ...session, rotatedToId, revokedAt: at });
-  }
-}
-
-@Injectable()
-export class MemoryAuditLog implements AuditLog {
-  /** Bounded: an in-process log that grows without limit is a leak. */
-  private static readonly MAX_ENTRIES = 5_000;
-  private readonly entries: AuditEntry[] = [];
-
-  async record(entry: AuditEntry): Promise<void> {
-    this.entries.push(entry);
-    if (this.entries.length > MemoryAuditLog.MAX_ENTRIES) {
-      this.entries.splice(0, this.entries.length - MemoryAuditLog.MAX_ENTRIES);
-    }
-  }
-
-  async list(organizationId: string, limit: number): Promise<AuditEntry[]> {
-    return this.entries
-      .filter((entry) => entry.organizationId === organizationId)
-      .sort((a, b) => b.occurredAt - a.occurredAt)
-      .slice(0, limit);
-  }
-}
-
-/**
- * Process configuration, in memory.
- *
- * `seed` is how a test or the in-memory deployment declares what an organization
- * has configured; there is no write path in the application yet, because the
- * console cannot edit these values yet either.
- */
-@Injectable()
-export class MemoryProcessConfigRepository implements ProcessConfigRepository {
-  private readonly configs = new Map<string, ProcessConfigRecord>();
-
-  seed(record: ProcessConfigRecord): void {
-    this.configs.set(`${record.organizationId}|${record.scopeKey}`, record);
-  }
-
-  async findByScopeKey(
-    organizationId: string,
-    scopeKey: string,
-  ): Promise<ProcessConfigRecord | null> {
-    return this.configs.get(`${organizationId}|${scopeKey}`) ?? null;
+    return { created: true, organization: draft.organization };
   }
 }

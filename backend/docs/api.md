@@ -42,8 +42,10 @@ bodies never contain stack traces.
 | `unauthenticated` | 401 | No credential presented |
 | `invalid_api_key` | 401 | Key unknown, revoked or expired — deliberately indistinguishable |
 | `invalid_signature` | 401 | Webhook signature missing, stale or wrong |
+| `invalid_provisioning_token` | 401 | Provisioning token presented but wrong |
 | `permission_denied` | 403 | Credential lacks a required scope |
 | `not_found` / `signal_not_found` / `event_not_found` | 404 | Absent, or belongs to another tenant |
+| `slug_taken` | 409 | Another organization already holds that slug |
 | `payload_too_large` | 413 | Body exceeds `MAX_EVENT_PAYLOAD_BYTES` |
 | `invalid_payload` | 422 | Body does not satisfy the event schema |
 | `rate_limited` | 429 | Organization quota exceeded |
@@ -67,40 +69,74 @@ request, so a demotion or a revocation takes effect immediately.
 **Webhook signature** — for provider deliveries, which cannot hold an API key.
 The integration handle appears in the URL and the HMAC proves the body.
 
-### `POST /auth/login`
+**Provisioning token** — `X-Provisioning-Token: <token>`, for `POST /accounts`
+alone. An operator credential, not a tenant one: account creation is the one
+operation that cannot present a tenant credential, because it is what produces
+one. Unset `PROVISIONING_TOKEN` disables the endpoint outright rather than
+leaving it open. The header is deliberately absent from the CORS allowlist: this
+is a server-to-server call, and an operator token belongs nowhere near a browser.
+
+---
+
+## `POST /accounts`
+
+Create an organization and its first API key. Requires the provisioning token.
 
 ```json
-{ "email": "operator@acme.com", "password": "…", "organizationId": "org_…" }
+{
+  "name": "Northwind Traders",
+  "slug": "northwind",
+  "plan": "business",
+  "region": "eu-west-1"
+}
 ```
 
-`organizationId` is required only when the account belongs to more than one
-organization; omitting it then returns 400 rather than picking one. Responds
-with `accessToken`, `refreshToken`, `expiresIn` and a `profile` carrying the
-role and the permissions the API will enforce.
+Only `name` is required. `slug` is derived from the name when omitted —
+lower-cased, diacritics folded (`Böhm Logística` → `bohm-logistica`), punctuation
+collapsed to single hyphens. A name with no Latin form yields no slug and is
+rejected rather than assigned a generated one, so supply `slug` explicitly for
+those. Slugs are 3–40 characters, `^[a-z0-9]+(?:-[a-z0-9]+)*$`, and a set of
+platform names (`api`, `admin`, `www`, …) is reserved. `plan` is `trial`,
+`business` or `enterprise`, defaulting to `trial`; `region` defaults to
+`eu-west-1`. The schema is **strict** — unknown fields are rejected.
 
-Unknown address, wrong password and suspended account all answer 401 with the
-same message.
-
-### `POST /auth/refresh`
+**201 Created**
 
 ```json
-{ "refreshToken": "…" }
+{
+  "data": {
+    "organization": {
+      "id": "org_01J…",
+      "name": "Northwind Traders",
+      "slug": "northwind",
+      "plan": "business",
+      "region": "eu-west-1",
+      "createdAt": 1772000000000
+    },
+    "apiKey": {
+      "id": "key_01J…",
+      "name": "bootstrap",
+      "prefix": "9f2c1d4b7a3e",
+      "scopes": ["events:write", "signals:read", "signals:write"],
+      "createdAt": 1772000000000,
+      "plaintext": "iok_9f2c1d4b7a3e_…"
+    },
+    "webhookSecret": "whsec_…"
+  }
+}
 ```
 
-Returns a new pair and invalidates the presented token. Re-presenting a spent
-token revokes every session the account holds — two live copies of one token
-means one of them was stolen.
+`plaintext` and `webhookSecret` are served here and never again. The key is
+stored only as a SHA-256 digest, so it cannot be recovered even from the
+database; the webhook secret is stored in full because HMAC verification needs
+it, but no endpoint returns it. Losing either means issuing a new key, not
+looking the old one up.
 
-### `POST /auth/logout`
+The organization and its key are written in one transaction: there is no state
+in which a tenant exists without a way to reach it.
 
-Session only. Revokes the session server-side; 204 on success, and repeating it
-is not an error.
-
-### `GET /auth/me`
-
-Session only. The signed-in user, their role, scopes and permissions. The
-console renders its navigation from this, so a hidden button and a refused
-action cannot disagree.
+`409 slug_taken` when the slug is held by another organization. The organization
+that holds it is not described — only that the name is unavailable.
 
 ---
 
