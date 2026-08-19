@@ -176,15 +176,30 @@ Stated plainly rather than left to be discovered:
 - **No MFA.** `users.mfaEnabled` and `organization_settings.requireMfa` are
   modelled and neither is enforced yet; a second factor is not part of the
   sign-in flow.
-- **No password reset or invitation flow.** Accounts are created by the seed or
-  directly; there is no self-service path to set or recover a password.
+- **No password reset.** `POST /auth/signup` creates an account and the
+  verification token machinery is in place, but there is no path to recover a
+  forgotten password — which needs the same delivery channel that does not exist
+  yet.
+- **No invitations.** A tenant's owner cannot yet add a second person; every
+  account today creates its own organization.
+- **Email verification is not enforced.** An unverified address is recorded, not
+  blocked: with no way to deliver a link, gating the console behind one would
+  make a new tenant unusable. Enforcement belongs with the mail service.
 - **The audit log is written for authentication only.** The table covers
   operator decisions and denied attempts, and the sign-in path writes to it, but
   the rest of the API does not yet.
-- **Rate limiting does not cover sign-in.** The per-tenant quota runs after
-  authentication and so cannot throttle repeated failed logins, which is exactly
-  where a limit is wanted. It needs a limiter keyed by address and source
-  before this is exposed publicly.
+- **Public rate limiting is per-process and keyed by client address.**
+  `AUTH_RATE_LIMIT_PER_MINUTE` bounds sign-in, signup and verification, which the
+  tenant-keyed limiter could not: it runs after authentication and has nothing to
+  count before one exists. The key is weak by nature — a NAT shares one and an
+  attacker with addresses to spare evades it — and with N replicas the effective
+  limit is N times the configured one. It makes abuse cost something; it does not
+  make it impossible. Anything stronger belongs at the edge, where the real
+  client address is known.
+- **Signup discloses whether an address is registered.** Unavoidably: an endpoint
+  that creates accounts must either create one or refuse, and a uniform answer
+  would mean silently doing neither. Sign-in stays uniform, which is where the
+  disclosure would actually be worth something to someone probing.
 - **Webhook secret rotation** has no dual-secret grace period, so rotating one
   requires brief coordination with the provider.
 - **The Postgres and Redis adapters are not covered by automated tests.** The

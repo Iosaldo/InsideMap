@@ -1,9 +1,10 @@
-import { Body, Controller, Get, HttpCode, Post, Req } from "@nestjs/common";
+import { Body, Controller, Get, HttpCode, Post, Req, UseGuards } from "@nestjs/common";
 import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { z } from "zod";
 
 import { AuthService, type RequestOrigin } from "./auth.service";
 import { AllowPrincipals, Public } from "./decorators";
+import { PublicRateLimitGuard } from "../../common/guards/public-rate-limit.guard";
 import { MIN_PASSWORD_LENGTH } from "./password.service";
 import { Tenant, type AuthenticatedRequest, type TenantContext } from "./tenant-context";
 import { AppError } from "../../common/errors/app-error";
@@ -31,13 +32,102 @@ const refreshSchema = z.object({
   refreshToken: z.string().min(1).max(512),
 });
 
+/**
+ * Signup.
+ *
+ * Flat rather than nested, because this is a form: one screen, four fields. The
+ * shape is reassembled into the account request the provisioning path already
+ * takes, so both doors — a person signing up and an operator provisioning —
+ * converge on one implementation rather than drifting apart.
+ */
+const signupSchema = z.object({
+  organizationName: z.string().trim().min(2).max(120),
+  name: z.string().trim().min(1).max(120),
+  email: z.string().trim().toLowerCase().email().max(320),
+  password: z.string().min(MIN_PASSWORD_LENGTH).max(512),
+});
+
+const verifyEmailSchema = z.object({
+  token: z.string().min(1).max(512),
+});
+
 @ApiTags("auth")
 @Controller("auth")
 export class AuthController {
   constructor(private readonly auth: AuthService) {}
 
+  @Post("signup")
+  @Public()
+  @UseGuards(PublicRateLimitGuard)
+  @HttpCode(201)
+  @ApiOperation({
+    summary: "Create an organization and sign in as its owner",
+    description:
+      "Self-service registration. Creates the organization, its owner and its " +
+      "first API key in one write, then issues a session — so the person who " +
+      "signed up lands in their console rather than at a second form. The key, " +
+      "the webhook secret and the verification token are returned exactly once.",
+  })
+  @ApiResponse({ status: 201, description: "Account created and session issued." })
+  @ApiResponse({ status: 409, description: "The address or the derived slug is already taken." })
+  @ApiResponse({ status: 422, description: "Body does not satisfy the signup schema." })
+  async signup(@Body() body: unknown, @Req() request: AuthenticatedRequest) {
+    const parsed = signupSchema.safeParse(body);
+    if (!parsed.success) throw AppError.invalidPayload("Invalid signup payload", issues(parsed.error));
+
+    const result = await this.auth.signup({
+      organizationName: parsed.data.organizationName,
+      owner: {
+        name: parsed.data.name,
+        email: parsed.data.email,
+        password: parsed.data.password,
+      },
+      origin: origin(request),
+    });
+
+    return success(result, meta(request));
+  }
+
+  @Post("verify-email")
+  @Public()
+  @UseGuards(PublicRateLimitGuard)
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Redeem an email verification link",
+    description:
+      "Public because the link is followed by whoever received it, who may not " +
+      "be signed in on that device. The token is the proof.",
+  })
+  @ApiResponse({ status: 200, description: "Address verified." })
+  @ApiResponse({ status: 400, description: "Token unknown, expired, or already used." })
+  async verifyEmail(@Body() body: unknown, @Req() request: AuthenticatedRequest) {
+    const parsed = verifyEmailSchema.safeParse(body);
+    if (!parsed.success) throw AppError.validation("Invalid verification payload", issues(parsed.error));
+
+    await this.auth.verifyEmail(parsed.data.token);
+    return success({ verified: true }, meta(request));
+  }
+
+  @Post("verification-link")
+  @AllowPrincipals("user")
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Issue a fresh verification link for the signed-in user",
+    description:
+      "There is no email infrastructure yet, so a link that is lost cannot be " +
+      "resent — it has to be reissued. Issuing one invalidates the previous.",
+  })
+  async reissueVerification(
+    @Tenant() tenant: TenantContext,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    const result = await this.auth.reissueVerification(tenant.userId!);
+    return success(result, meta(request));
+  }
+
   @Post("login")
   @Public()
+  @UseGuards(PublicRateLimitGuard)
   @HttpCode(200)
   @ApiOperation({
     summary: "Exchange email and password for a session",

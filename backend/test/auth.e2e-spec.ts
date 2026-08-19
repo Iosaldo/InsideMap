@@ -243,3 +243,198 @@ describe("sessions", () => {
     expect(response.status).toBe(403);
   });
 });
+
+describe("signup", () => {
+  it("creates a tenant and lands the person inside it", async () => {
+    const response = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/signup`)
+      .send({
+        organizationName: "Contoso Logistics",
+        name: "Dana Whitfield",
+        email: "dana@contoso.test",
+        password: "correct-horse-battery-staple",
+      })
+      .expect(201);
+
+    const { profile, organization, apiKey, webhookSecret, accessToken } = response.body.data;
+
+    expect(organization.slug).toBe("contoso-logistics");
+    expect(profile.role).toBe("owner");
+    expect(profile.organizationId).toBe(organization.id);
+
+    // The tenant's first credential, returned once.
+    expect(apiKey.plaintext).toMatch(/^iok_/);
+    expect(webhookSecret).toMatch(/^whsec_/);
+
+    // The session works immediately — no second sign-in to prove the password
+    // that was just chosen.
+    const me = await request(harness.app.getHttpServer())
+      .get(`${BASE}/auth/me`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .expect(200);
+    expect(me.body.data.user.email).toBe("dana@contoso.test");
+    expect(me.body.data.permissions).toContain("billing.manage");
+  });
+
+  it("keeps a new tenant's data out of every other tenant", async () => {
+    const signup = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/signup`)
+      .send({
+        organizationName: "Isolated Industries",
+        name: "Dana Whitfield",
+        email: "dana@isolated.test",
+        password: "correct-horse-battery-staple",
+      })
+      .expect(201);
+
+    // The harness tenant has signals; this brand-new one must see none of them.
+    const signals = await request(harness.app.getHttpServer())
+      .get(`${BASE}/signals`)
+      .set("Authorization", `Bearer ${signup.body.data.accessToken}`)
+      .expect(200);
+
+    expect(signals.body.data).toEqual([]);
+  });
+
+  it("lets two companies share a name, giving the second a free slug", async () => {
+    // A company name is not scarce; a slug is. Refusing the second signup would
+    // tell a legitimate customer their own name is unavailable.
+    const first = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/signup`)
+      .send({
+        organizationName: "Acme Logistics",
+        name: "Dana Whitfield",
+        email: "dana@acme-one.test",
+        password: "correct-horse-battery-staple",
+      })
+      .expect(201);
+
+    const second = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/signup`)
+      .send({
+        organizationName: "Acme Logistics",
+        name: "Sam Reyes",
+        email: "sam@acme-two.test",
+        password: "correct-horse-battery-staple",
+      })
+      .expect(201);
+
+    expect(first.body.data.organization.slug).toBe("acme-logistics");
+    expect(second.body.data.organization.slug).toBe("acme-logistics-2");
+
+    // The name they typed is what they see; only the URL segment differs.
+    expect(second.body.data.organization.name).toBe("Acme Logistics");
+    expect(second.body.data.organization.id).not.toBe(first.body.data.organization.id);
+  });
+
+  it("refuses a password below the floor, and says which field", async () => {
+    const response = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/signup`)
+      .send({
+        organizationName: "Contoso",
+        name: "Dana Whitfield",
+        email: "dana@short.test",
+        password: "short",
+      })
+      .expect(422);
+
+    expect(response.body.error.detail).toContain("password");
+  });
+
+  it("refuses an address that already has an account", async () => {
+    const body = {
+      organizationName: "First Tenant",
+      name: "Dana Whitfield",
+      email: "dana@taken.test",
+      password: "correct-horse-battery-staple",
+    };
+
+    await request(harness.app.getHttpServer()).post(`${BASE}/auth/signup`).send(body).expect(201);
+
+    const second = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/signup`)
+      .send({ ...body, organizationName: "Second Tenant" })
+      .expect(409);
+
+    // Signup cannot hide that an address is registered — it has to either create
+    // the account or refuse — so it says so plainly and points at signing in.
+    expect(second.body.error.code).toBe("email_taken");
+    expect(second.body.error.detail).toContain("Sign in");
+  });
+
+  it("needs no credential, and never returns the password", async () => {
+    const response = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/signup`)
+      .send({
+        organizationName: "Anonymous Signup",
+        name: "Dana Whitfield",
+        email: "dana@anonymous.test",
+        password: "correct-horse-battery-staple",
+      })
+      .expect(201);
+
+    expect(JSON.stringify(response.body)).not.toContain("correct-horse-battery-staple");
+  });
+
+  it("issues a verification link, and the account works before it is used", async () => {
+    const response = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/signup`)
+      .send({
+        organizationName: "Unverified Ltd",
+        name: "Dana Whitfield",
+        email: "dana@unverified.test",
+        password: "correct-horse-battery-staple",
+      })
+      .expect(201);
+
+    const { accessToken, emailVerification } = response.body.data;
+    expect(emailVerification.token).toBeTypeOf("string");
+
+    // Unverified is a recorded state, not a locked door: a new tenant that
+    // cannot open its own console until a link is clicked — with no email to
+    // deliver that link — would simply be unusable.
+    await request(harness.app.getHttpServer())
+      .get(`${BASE}/signals`)
+      .set("Authorization", `Bearer ${accessToken}`)
+      .expect(200);
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/verify-email`)
+      .send({ token: emailVerification.token })
+      .expect(200);
+  });
+
+  it("reissues a link, and the replaced one stops working", async () => {
+    const signup = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/signup`)
+      .send({
+        organizationName: "Reissue Co",
+        name: "Dana Whitfield",
+        email: "dana@reissue.test",
+        password: "correct-horse-battery-staple",
+      })
+      .expect(201);
+
+    const first = signup.body.data.emailVerification.token as string;
+
+    const reissued = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/verification-link`)
+      .set("Authorization", `Bearer ${signup.body.data.accessToken}`)
+      .expect(200);
+
+    const second = reissued.body.data.token as string;
+    expect(second).not.toBe(first);
+
+    // The old link must die with the new one's issue, or a link pasted into a
+    // chat months ago would still verify an address today.
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/verify-email`)
+      .send({ token: first })
+      .expect(400);
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/verify-email`)
+      .send({ token: second })
+      .expect(200);
+  });
+});

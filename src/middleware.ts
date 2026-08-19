@@ -5,6 +5,7 @@ import {
   REFRESH_COOKIE,
   SESSION_COOKIE,
   SIGN_IN_PATH,
+  SIGN_UP_PATH,
   readSession,
   signInUrl,
 } from "@/lib/auth/session";
@@ -25,7 +26,13 @@ import {
  */
 
 /** Routes reachable without a session, exactly. */
-const PUBLIC_PATHS = new Set<string>([SIGN_IN_PATH]);
+const PUBLIC_PATHS = new Set<string>([
+  SIGN_IN_PATH,
+  SIGN_UP_PATH,
+  // Followed from a link, possibly on a device that has never signed in — the
+  // token in the URL is the credential, so a session must not be required.
+  "/verify-email",
+]);
 
 /**
  * Prefixes this middleware does not gate.
@@ -40,6 +47,8 @@ const PUBLIC_PATHS = new Set<string>([SIGN_IN_PATH]);
  */
 const PUBLIC_PREFIXES = [
   "/api/auth/login",
+  "/api/auth/signup",
+  "/api/auth/verify-email",
   "/api/auth/refresh",
   "/api/auth/logout",
   "/api/proxy",
@@ -50,10 +59,12 @@ export function middleware(request: NextRequest): NextResponse {
   const session = readSession(request.cookies.get(SESSION_COOKIE)?.value);
 
   if (isPublic(pathname)) {
-    // Someone already signed in has no business on the login page; send them
-    // where they were going instead of showing a form that would log them in
-    // again.
-    if (session && pathname === SIGN_IN_PATH) {
+    // Someone already signed in has no business on the sign-in or sign-up
+    // forms; send them to the console instead. Note that this fires on a
+    // *navigation*: the sign-up page hands over its one-time credentials
+    // client-side precisely so that it never re-renders through here and loses
+    // them.
+    if (session && (pathname === SIGN_IN_PATH || pathname === SIGN_UP_PATH)) {
       return NextResponse.redirect(new URL(DEFAULT_SIGNED_IN_PATH, request.url));
     }
     return NextResponse.next();

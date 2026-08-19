@@ -374,29 +374,33 @@ enum UserStatus {
 /// be an operator in one organization and a viewer in another, and duplicating
 /// them per tenant would mean duplicating their password too.
 model User {
-  id           String     @id
-  email        String     @unique
-  name         String
+  id              String     @id
+  email           String     @unique
+  name            String
   /// scrypt, with the parameters and salt encoded alongside the digest so a
   /// future cost increase can be rolled out without invalidating old hashes.
-  passwordHash String
+  passwordHash    String
   /// Palette index for the generated avatar. Purely presentational.
-  avatarTone   Int        @default(0)
-  mfaEnabled   Boolean    @default(false)
-  status       UserStatus @default(ACTIVE)
-  lastActiveAt DateTime?
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @updatedAt
+  avatarTone      Int        @default(0)
+  mfaEnabled      Boolean    @default(false)
+  status          UserStatus @default(ACTIVE)
+  /// When the address was proven to belong to this person. Null means unproven,
+  /// which is the state every self-service signup starts in.
+  emailVerifiedAt DateTime?
+  lastActiveAt    DateTime?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
 
-  memberships    Membership[]
-  sessions       Session[]
-  notifications  Notification[]
-  auditEntries   AuditLog[]
-  createdApiKeys ApiKey[]                 @relation("ApiKeyCreatedBy")
-  ownedProcesses ProcessConfig[]          @relation("ProcessOwner")
-  decisions      RecommendationDecision[]
-  simulations    Simulation[]
-  preferences    UserPreference?
+  memberships        Membership[]
+  sessions           Session[]
+  notifications      Notification[]
+  auditEntries       AuditLog[]
+  createdApiKeys     ApiKey[]                 @relation("ApiKeyCreatedBy")
+  ownedProcesses     ProcessConfig[]          @relation("ProcessOwner")
+  decisions          RecommendationDecision[]
+  emailVerifications EmailVerificationToken[]
+  simulations        Simulation[]
+  preferences        UserPreference?
 
   @@index([status])
   @@map("users")
@@ -1053,6 +1057,33 @@ model OrganizationSettings {
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
   @@map("organization_settings")
+}
+
+/// A one-time link proving someone controls the address they signed up with.
+///
+/// Only a digest is stored, like every other credential here: a leaked table
+/// must not hand over working links. There is no email infrastructure yet, so
+/// the link is surfaced to the person who signed up and copied by hand — which
+/// is why it is a row rather than a claim inside a token nobody can reissue.
+model EmailVerificationToken {
+  id         String    @id
+  userId     String
+  /// SHA-256 of the token in the link.
+  tokenHash  String    @unique
+  /// The address being proven, captured at issue time: verifying an old link
+  /// after a change of address must not confirm the new one.
+  email      String
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime
+  /// Set when redeemed. Kept rather than deleted so a second use is recognisable
+  /// as a replay instead of an unknown token.
+  consumedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, consumedAt])
+  @@index([expiresAt])
+  @@map("email_verification_tokens")
 }
 
 /// Per-person console preferences. Presentation only — nothing here may affect

@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
+import Link from "next/link";
 import { Radar } from "lucide-react";
 
 import { SignInForm } from "@/features/auth/sign-in-form";
@@ -43,8 +44,14 @@ export default function LoginPage() {
         </div>
 
         <p className="mt-4 text-center text-2xs text-faint-foreground">
-          Access is granted per organization. If you have lost access, ask an owner or admin of
-          your organization to restore it.
+          New here?{" "}
+          <Link href="/signup" className="font-medium text-primary hover:underline">
+            Create a workspace
+          </Link>
+        </p>
+
+        <p className="mt-2 text-center text-2xs text-faint-foreground">
+          Joining an existing organization? Ask one of its owners or admins to add you.
         </p>
       </div>
     </main>

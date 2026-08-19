@@ -20,6 +20,8 @@ export type ErrorCode =
   | "signal_not_found"
   | "event_not_found"
   | "slug_taken"
+  | "email_taken"
+  | "invalid_verification_token"
   | "rate_limited"
   | "clock_skew"
   | "internal_error";
@@ -68,6 +70,34 @@ export class AppError extends Error {
       "The provisioning token is not valid",
       401,
       "Account provisioning requires the operator token in X-Provisioning-Token.",
+    );
+  }
+
+  /**
+   * Signup with an address that already has an account.
+   *
+   * This does disclose that the address is registered, and unavoidably so: an
+   * endpoint that creates an account cannot both do its job and hide whether one
+   * exists. Sign-in stays uniform, which is where the disclosure would actually
+   * be worth something to someone probing.
+   */
+  static emailTaken(): AppError {
+    return new AppError(
+      "email_taken",
+      "That email address already has an account",
+      409,
+      "Sign in instead, or use a different address.",
+    );
+  }
+
+  static invalidVerificationToken(): AppError {
+    // Unknown, expired, already redeemed and issued-for-another-address all
+    // answer identically: the difference only helps someone guessing.
+    return new AppError(
+      "invalid_verification_token",
+      "This verification link is not valid",
+      400,
+      "Links expire and can be used once. Ask for a new one from your account settings.",
     );
   }
 

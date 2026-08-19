@@ -57,6 +57,14 @@ export const configurationSchema = z
 
     INGEST_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(600),
 
+    /**
+     * Per-address quota for the endpoints that run before a credential exists:
+     * sign-in, signup and email verification. Low, because a person signing in
+     * does it once and a script doing it a thousand times is the case this
+     * exists for.
+     */
+    AUTH_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(20),
+
     EVENT_STREAM_KEY: z.string().default("insightos:events"),
     EVENT_STREAM_GROUP: z.string().default("event-processors"),
     EVENT_STREAM_MAX_DELIVERIES: z.coerce.number().int().positive().default(5),

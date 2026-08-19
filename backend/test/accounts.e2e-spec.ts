@@ -25,10 +25,34 @@ afterEach(async () => {
   await harness.close();
 });
 
+let ownerCounter = 0;
+
+/**
+ * An owner for cases that are not about the owner.
+ *
+ * A distinct address each time, because creating two accounts with the same one
+ * is now a conflict — which is its own test, below.
+ */
+function anOwner() {
+  ownerCounter += 1;
+  return {
+    name: "Dana Whitfield",
+    email: `owner${ownerCounter}@northwind.test`,
+    password: "correct-horse-battery-staple",
+  };
+}
+
 function createAccount(body: unknown, token: string | null = harness.provisioningToken) {
   const call = request(harness.app.getHttpServer()).post(`${BASE}/accounts`);
   if (token !== null) call.set("x-provisioning-token", token);
-  return call.send(body as object);
+
+  const payload = body as Record<string, unknown> | undefined;
+  const withOwner =
+    payload && typeof payload === "object" && !("owner" in payload)
+      ? { ...payload, owner: anOwner() }
+      : payload;
+
+  return call.send(withOwner as object);
 }
 
 describe("account provisioning", () => {
@@ -122,6 +146,99 @@ describe("provisioning authentication", () => {
   it("does not accept an API key in place of the provisioning token", async () => {
     // A tenant credential must not be able to mint another tenant.
     await createAccount({ name: "Contoso" }, harness.apiKey).expect(401);
+  });
+});
+
+describe("the owner of a new account", () => {
+  it("can sign in and reach the console the account was created for", async () => {
+    // The defect this covers: provisioning used to create an organization and a
+    // key and stop there, so the tenant it reported as created had no member —
+    // and the console, which resolves every session through a membership, could
+    // not be signed into at all.
+    const password = "correct-horse-battery-staple";
+    const response = await createAccount({
+      name: "Northwind Traders",
+      owner: { name: "Dana Whitfield", email: "dana@northwind.test", password },
+    }).expect(201);
+
+    const { organization, owner } = response.body.data;
+    expect(owner.role).toBe("owner");
+    expect(owner.email).toBe("dana@northwind.test");
+
+    const session = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/login`)
+      .send({ email: "dana@northwind.test", password })
+      .expect(200);
+
+    expect(session.body.data.profile.organizationId).toBe(organization.id);
+    expect(session.body.data.profile.role).toBe("owner");
+
+    // And the session actually works against a tenant-scoped endpoint.
+    const signals = await request(harness.app.getHttpServer())
+      .get(`${BASE}/signals`)
+      .set("Authorization", `Bearer ${session.body.data.accessToken}`)
+      .expect(200);
+    expect(signals.body.data).toEqual([]);
+  });
+
+  it("never returns the password, in any form", async () => {
+    const password = "correct-horse-battery-staple";
+    const response = await createAccount({
+      name: "Contoso",
+      owner: { name: "Dana Whitfield", email: "dana@contoso.test", password },
+    }).expect(201);
+
+    const body = JSON.stringify(response.body);
+    expect(body).not.toContain(password);
+    expect(body).not.toContain("passwordHash");
+    expect(body).not.toContain("scrypt");
+  });
+
+  it("starts unverified, with a link that verifies exactly once", async () => {
+    const response = await createAccount({
+      name: "Fabrikam",
+      owner: {
+        name: "Dana Whitfield",
+        email: "dana@fabrikam.test",
+        password: "correct-horse-battery-staple",
+      },
+    }).expect(201);
+
+    const { token, expiresAt } = response.body.data.emailVerification;
+    expect(typeof token).toBe("string");
+    expect(expiresAt).toBeGreaterThan(Date.now());
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/verify-email`)
+      .send({ token })
+      .expect(200);
+
+    // Redeeming it again is refused: a link that keeps working is not one-time.
+    const replay = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/verify-email`)
+      .send({ token })
+      .expect(400);
+    expect(replay.body.error.code).toBe("invalid_verification_token");
+  });
+
+  it("refuses a second account for an address that already has one", async () => {
+    const owner = {
+      name: "Dana Whitfield",
+      email: "dana@duplicate.test",
+      password: "correct-horse-battery-staple",
+    };
+
+    await createAccount({ name: "First Tenant", owner }).expect(201);
+
+    const second = await createAccount({ name: "Second Tenant", owner }).expect(409);
+    expect(second.body.error.code).toBe("email_taken");
+
+    // The rejected attempt must not have left a half-built tenant behind.
+    const organizations = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/login`)
+      .send({ email: owner.email, password: owner.password })
+      .expect(200);
+    expect(organizations.body.data.profile.organizationId).toBeDefined();
   });
 });
 

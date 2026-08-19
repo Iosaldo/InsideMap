@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { AppError } from "../../common/errors/app-error";
+import { MIN_PASSWORD_LENGTH } from "../auth/password.service";
 import {
   PLANS,
   SLUG_MAX_LENGTH,
@@ -37,6 +38,26 @@ export const createAccountSchema = z
      */
     slug: z.string().trim().toLowerCase().max(SLUG_MAX_LENGTH * 2).optional(),
     plan: z.enum(PLANS).default("trial"),
+    /**
+     * The person the tenant belongs to.
+     *
+     * Required, and that is the fix this schema exists to carry: an account
+     * created without an owner is an organization nobody can sign into, because
+     * every session is resolved through a membership. The API used to accept
+     * exactly that and report success.
+     */
+    owner: z
+      .object({
+        name: z.string().trim().min(1).max(120),
+        email: z.string().trim().toLowerCase().email().max(320),
+        /**
+         * The length floor is enforced here, where an account is created —
+         * never at sign-in, where rejecting a short password would disclose
+         * something about the stored one.
+         */
+        password: z.string().min(MIN_PASSWORD_LENGTH).max(512),
+      })
+      .strict(),
     region: z
       .string()
       .trim()
@@ -51,6 +72,11 @@ export interface CreateAccountRequest {
   slug: string;
   plan: Plan;
   region: string;
+  owner: {
+    name: string;
+    email: string;
+    password: string;
+  };
 }
 
 export function parseCreateAccountRequest(body: unknown): CreateAccountRequest {
@@ -63,7 +89,7 @@ export function parseCreateAccountRequest(body: unknown): CreateAccountRequest {
     );
   }
 
-  const { name, plan, region } = parsed.data;
+  const { name, plan, region, owner } = parsed.data;
   const slug = parsed.data.slug ?? slugify(name);
 
   if (slug.length === 0) {
@@ -76,7 +102,7 @@ export function parseCreateAccountRequest(body: unknown): CreateAccountRequest {
   const rejection = rejectSlug(slug);
   if (rejection) throw AppError.invalidPayload("The account request is not valid", explain(slug, rejection));
 
-  return { name, slug, plan, region };
+  return { name, slug, plan, region, owner };
 }
 
 /**

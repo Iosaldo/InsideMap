@@ -27,6 +27,28 @@ export interface Harness {
   addTenant: (organizationId: string) => Promise<{ apiKey: string }>;
   /** Operator token accepted by `POST /accounts`; null when provisioning is off. */
   provisioningToken: string | null;
+  /** Declares what the organization configured about a process. */
+  configureProcess: (config: {
+    scopeKey: string;
+    displayName?: string;
+    businessImpact?: number;
+    slaTargetMs?: number | null;
+    costPerFailure?: number | null;
+    currency?: "EUR" | "USD" | "GBP";
+    organizationId?: string;
+  }) => void;
+  /** Creates a person with a membership, and signs them in. */
+  createUser: (options?: {
+    email?: string;
+    password?: string;
+    role?: string;
+    organizationId?: string;
+    status?: "active" | "invited" | "suspended";
+  }) => Promise<{ userId: string; email: string; password: string }>;
+  signIn: (
+    email: string,
+    password: string,
+  ) => Promise<{ accessToken: string; refreshToken: string }>;
 }
 
 /** Long enough to satisfy the 32-character minimum the config schema enforces. */
@@ -59,9 +81,8 @@ export async function createHarness(
   const { configureApp } = await import("../src/bootstrap");
   const { AppConfigService } = await import("../src/config/config.service");
   const { ApiKeyService } = await import("../src/modules/auth/api-key.service");
-  const { MemoryApiKeyRepository, MemoryProcessConfigRepository } = await import(
-    "../src/infrastructure/memory/memory.adapters"
-  );
+  const { MemoryAccountRepository, MemoryApiKeyRepository, MemoryProcessConfigRepository } =
+    await import("../src/infrastructure/memory/memory.adapters");
   const { EventWorkerService } = await import("../src/modules/processing/event-worker.service");
   const { PasswordService } = await import("../src/modules/auth/password.service");
   const { AuthService } = await import("../src/modules/auth/auth.service");
@@ -80,10 +101,22 @@ export async function createHarness(
   const auth = app.get(AuthService);
   const users = app.get(MemoryUserRepository);
   const processConfigs = app.get(MemoryProcessConfigRepository);
+  const accounts = app.get(MemoryAccountRepository);
 
   const scopes = options.scopes ?? ["events:write", "signals:read", "signals:write"];
   const organizationId = "org_primary";
   const webhookSecret = "whsec_test_secret_value";
+
+  // The harness tenant predates account creation, so it is registered here —
+  // otherwise `/auth/me` could not name the organization a session belongs to.
+  accounts.seedOrganization({
+    id: organizationId,
+    name: "Primary Tenant",
+    slug: "primary-tenant",
+    plan: "trial",
+    region: "eu-west-1",
+    createdAt: Date.now(),
+  });
 
   const issued = apiKeys.issue();
   repository.seed({
@@ -167,6 +200,8 @@ export async function createHarness(
         status: options.status ?? "active",
         mfaEnabled: false,
         avatarTone: 1,
+        // Signed up but unproven, which is the state the signup flow produces.
+        emailVerifiedAt: null,
         lastActiveAt: null,
         createdAt: Date.now(),
       });

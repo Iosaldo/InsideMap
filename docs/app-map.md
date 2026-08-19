@@ -23,6 +23,8 @@ visitor to `/login`, and `src/app/(app)/layout.tsx` re-checks on the server. The
 | Route | Screen | Data today | API | Tables |
 |---|---|---|---|---|
 | `/login` | Sign-in | live | `POST /auth/login`, `POST /auth/refresh` | `users`, `memberships`, `sessions`, `audit_log` |
+| `/signup` | Registration | **live** | **`POST /auth/signup`** | `organizations`, `users`, `memberships`, `api_keys`, `organization_settings`, `email_verification_tokens` |
+| `/verify-email` | Confirming an address | **live** | **`POST /auth/verify-email`** | `email_verification_tokens`, `users` |
 | `/dashboard` | Operational health, KPIs, emerging risks | mock | *planned* `GET /overview` | derived from `events`, `signals`, `baselines` |
 | `/processes` | Process inventory | mock | *planned* `GET /processes` | `process_configs` (+ derived metrics from `events`) |
 | `/processes/[id]` | One process: stages, dependencies, series | mock | *planned* `GET /processes/:id` | `process_configs`, `process_nodes`, `process_edges`, `process_dependencies` |
@@ -48,7 +50,11 @@ table the API enforces, defined once in
 | Endpoint | Auth | Requires | Notes |
 |---|---|---|---|
 | `GET /health`, `/health/live`, `/health/ready` | **public** | — | A probe that needs a credential cannot report that the credential store is down. |
-| `POST /auth/login` | **public** | — | Mints a session. Uniform answer for unknown address, wrong password and suspended account. |
+| `POST /auth/signup` | **public** | — | Creates an organization, its owner and its first key in one transaction, then issues a session. Rate limited per address. |
+| `POST /auth/verify-email` | **public** | — | Redeems a one-time link. Public because the link may be opened where nobody is signed in. |
+| `POST /auth/verification-link` | session | user principal | Reissues, invalidating the previous link. |
+| `POST /accounts` | operator token | `PROVISIONING_TOKEN` | The same creation path for operators provisioning on someone's behalf. |
+| `POST /auth/login` | **public** | — | Mints a session. Uniform answer for unknown address, wrong password and suspended account. Rate limited per address. |
 | `POST /auth/refresh` | **public** | — | Rotates. Re-presenting a spent token revokes every session the account holds. |
 | `POST /auth/logout` | session | user principal | Revokes server-side; the access token stops being honoured at once. |
 | `GET /auth/me` | session | user principal | Profile, role, and the permissions the API will enforce. |
@@ -129,6 +135,21 @@ JavaScript, which is the difference between an XSS bug that defaces a page and
 one that walks off with a session.
 
 ## Data model
+
+### Creating an account
+
+`POST /auth/signup` writes the organization, the owner, their OWNER membership,
+the tenant's settings and its first API key **in one transaction**. That is not
+tidiness: an organization with a key but no member authenticates machines and
+locks out every person, because the console resolves each session through a
+membership. The endpoint used to produce exactly that and report success.
+
+A company name is not unique but a slug is, so a taken slug is resolved by
+appending a counter rather than by refusing the signup — telling a customer that
+their own company name is unavailable would be absurd.
+
+There is no email service, so the verification link is returned once and shown
+on screen for the person to open or copy. Nothing claims a message was sent.
 
 ### Getting data on screen
 
