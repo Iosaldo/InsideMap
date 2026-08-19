@@ -72,6 +72,7 @@ export class WebhookGuard implements CanActivate {
 
     request[TENANT_CONTEXT_KEY] = {
       organizationId: record.organizationId,
+      kind: "api-key",
       apiKeyId: record.id,
       scopes: record.scopes,
     };

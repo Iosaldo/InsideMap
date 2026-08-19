@@ -3,31 +3,43 @@ import { Global, Module, type Provider } from "@nestjs/common";
 import { SystemClock, UlidGenerator } from "./identity";
 import {
   MemoryApiKeyRepository,
+  MemoryAuditLog,
   MemoryBaselineStore,
   MemoryConditionStore,
   MemoryEventRepository,
   MemoryEventStream,
+  MemoryProcessConfigRepository,
+  MemorySessionRepository,
   MemorySignalRepository,
+  MemoryUserRepository,
 } from "./memory/memory.adapters";
 import {
   PrismaApiKeyRepository,
+  PrismaAuditLog,
   PrismaBaselineStore,
   PrismaConditionStore,
   PrismaEventRepository,
+  PrismaProcessConfigRepository,
+  PrismaSessionRepository,
   PrismaSignalRepository,
+  PrismaUserRepository,
 } from "./prisma/prisma.adapters";
 import { PrismaService } from "./prisma/prisma.service";
 import { RedisEventStream } from "./redis/redis-event-stream";
 import { AppConfigService } from "../config/config.service";
 import {
   API_KEY_REPOSITORY,
+  AUDIT_LOG,
   BASELINE_STORE,
   CLOCK,
   CONDITION_STORE,
   EVENT_REPOSITORY,
   EVENT_STREAM,
   ID_GENERATOR,
+  PROCESS_CONFIG_REPOSITORY,
+  SESSION_REPOSITORY,
   SIGNAL_REPOSITORY,
+  USER_REPOSITORY,
 } from "../ports";
 
 /**
@@ -50,11 +62,19 @@ function persistenceProviders(config: AppConfigService): Provider[] {
       MemoryBaselineStore,
       MemoryConditionStore,
       MemoryApiKeyRepository,
+      MemoryUserRepository,
+      MemorySessionRepository,
+      MemoryAuditLog,
+      MemoryProcessConfigRepository,
       { provide: EVENT_REPOSITORY, useExisting: MemoryEventRepository },
       { provide: SIGNAL_REPOSITORY, useExisting: MemorySignalRepository },
       { provide: BASELINE_STORE, useExisting: MemoryBaselineStore },
       { provide: CONDITION_STORE, useExisting: MemoryConditionStore },
       { provide: API_KEY_REPOSITORY, useExisting: MemoryApiKeyRepository },
+      { provide: USER_REPOSITORY, useExisting: MemoryUserRepository },
+      { provide: SESSION_REPOSITORY, useExisting: MemorySessionRepository },
+      { provide: AUDIT_LOG, useExisting: MemoryAuditLog },
+      { provide: PROCESS_CONFIG_REPOSITORY, useExisting: MemoryProcessConfigRepository },
     ];
   }
 
@@ -65,11 +85,19 @@ function persistenceProviders(config: AppConfigService): Provider[] {
     PrismaBaselineStore,
     PrismaConditionStore,
     PrismaApiKeyRepository,
+    PrismaUserRepository,
+    PrismaSessionRepository,
+    PrismaAuditLog,
+    PrismaProcessConfigRepository,
     { provide: EVENT_REPOSITORY, useExisting: PrismaEventRepository },
     { provide: SIGNAL_REPOSITORY, useExisting: PrismaSignalRepository },
     { provide: BASELINE_STORE, useExisting: PrismaBaselineStore },
     { provide: CONDITION_STORE, useExisting: PrismaConditionStore },
     { provide: API_KEY_REPOSITORY, useExisting: PrismaApiKeyRepository },
+    { provide: USER_REPOSITORY, useExisting: PrismaUserRepository },
+    { provide: SESSION_REPOSITORY, useExisting: PrismaSessionRepository },
+    { provide: AUDIT_LOG, useExisting: PrismaAuditLog },
+    { provide: PROCESS_CONFIG_REPOSITORY, useExisting: PrismaProcessConfigRepository },
   ];
 }
 
@@ -106,12 +134,24 @@ export class InfrastructureModule {
         BASELINE_STORE,
         CONDITION_STORE,
         API_KEY_REPOSITORY,
+        USER_REPOSITORY,
+        SESSION_REPOSITORY,
+        AUDIT_LOG,
+        PROCESS_CONFIG_REPOSITORY,
         EVENT_STREAM,
         // Concrete classes are exported too so that seeding and tests can reach
         // adapter-specific helpers (`MemoryApiKeyRepository.seed`) without
         // weakening the port abstraction for application code.
         ...(config.get("PERSISTENCE_DRIVER") === "memory"
-          ? [MemoryApiKeyRepository, MemoryEventRepository, MemorySignalRepository]
+          ? [
+              MemoryApiKeyRepository,
+              MemoryEventRepository,
+              MemorySignalRepository,
+              MemoryUserRepository,
+              MemorySessionRepository,
+              MemoryAuditLog,
+              MemoryProcessConfigRepository,
+            ]
           : [PrismaService]),
         ...(config.get("STREAM_DRIVER") === "memory" ? [MemoryEventStream] : [RedisEventStream]),
       ],

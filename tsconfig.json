@@ -19,5 +19,9 @@
     }
   },
   "include": ["next-env.d.ts", "**/*.ts", "**/*.tsx", ".next/types/**/*.ts"],
-  "exclude": ["node_modules"]
+  // `backend` is a separate TypeScript project with its own compiler
+  // options (decorators, CommonJS, Node types). Compiling it under the web
+  // app's config reports errors that do not exist in the project that actually
+  // builds it, which trains everyone to ignore this command's output.
+  "exclude": ["node_modules", "backend"]
 }

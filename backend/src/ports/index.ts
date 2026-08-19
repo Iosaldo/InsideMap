@@ -1,5 +1,6 @@
 import type { Baseline, BaselineMetric } from "../domain/detection/baseline";
 import type { CanonicalEvent, ProcessingStatus } from "../domain/events/canonical-event";
+import type { CurrencyCode } from "../domain/shared/vocabulary";
 import type { Signal, SignalFilters } from "../domain/signals/signal";
 
 /**
@@ -19,6 +20,7 @@ export const EVENT_REPOSITORY = Symbol("EventRepository");
 export const SIGNAL_REPOSITORY = Symbol("SignalRepository");
 export const BASELINE_STORE = Symbol("BaselineStore");
 export const CONDITION_STORE = Symbol("ConditionStore");
+export const PROCESS_CONFIG_REPOSITORY = Symbol("ProcessConfigRepository");
 export const EVENT_STREAM = Symbol("EventStream");
 export const API_KEY_REPOSITORY = Symbol("ApiKeyRepository");
 
@@ -116,6 +118,29 @@ export interface ConditionStore {
   clear(organizationId: string, fingerprints: readonly string[]): Promise<void>;
 }
 
+/**
+ * What an organization has told the platform about one of its processes.
+ *
+ * None of this is observable from events — how much a failure costs and how much
+ * a process matters are business facts — so a scope with no row here is
+ * evaluated with conservative defaults and reports no currency figure at all.
+ */
+export interface ProcessConfigRecord {
+  organizationId: string;
+  /** Series key, e.g. `process:checkout`. */
+  scopeKey: string;
+  displayName: string;
+  /** 0..1 weight of this process in risk scoring. */
+  businessImpact: number;
+  slaTargetMs: number | null;
+  costPerFailure: number | null;
+  currency: CurrencyCode;
+}
+
+export interface ProcessConfigRepository {
+  findByScopeKey(organizationId: string, scopeKey: string): Promise<ProcessConfigRecord | null>;
+}
+
 /** A message as delivered by the stream, carrying its redelivery count. */
 export interface StreamMessage<T> {
   id: string;
@@ -164,4 +189,107 @@ export interface ApiKeyRecord {
 export interface ApiKeyRepository {
   findByPrefix(prefix: string): Promise<ApiKeyRecord | null>;
   touchLastUsed(id: string, at: number): Promise<void>;
+}
+
+export const USER_REPOSITORY = Symbol("UserRepository");
+export const SESSION_REPOSITORY = Symbol("SessionRepository");
+export const AUDIT_LOG = Symbol("AuditLog");
+
+export type AccountStatus = "active" | "invited" | "suspended";
+
+/** A person. Global, because one human can belong to several organizations. */
+export interface UserRecord {
+  id: string;
+  email: string;
+  name: string;
+  /** Encoded scrypt hash; see `PasswordService`. */
+  passwordHash: string;
+  status: AccountStatus;
+  mfaEnabled: boolean;
+  avatarTone: number;
+  lastActiveAt: number | null;
+  createdAt: number;
+}
+
+/** A person's role inside one organization. The only place a role is recorded. */
+export interface MembershipRecord {
+  id: string;
+  organizationId: string;
+  userId: string;
+  role: string;
+  team: string | null;
+  status: AccountStatus;
+  joinedAt: number | null;
+  revokedAt: number | null;
+}
+
+export interface UserRepository {
+  findById(id: string): Promise<UserRecord | null>;
+  /** Lookup is case-insensitive; addresses are stored lowercased. */
+  findByEmail(email: string): Promise<UserRecord | null>;
+  create(user: UserRecord): Promise<UserRecord>;
+  updatePasswordHash(id: string, passwordHash: string): Promise<void>;
+  touchLastActive(id: string, at: number): Promise<void>;
+  /** Returns null for a membership that is revoked or absent — both are "no access". */
+  findMembership(userId: string, organizationId: string): Promise<MembershipRecord | null>;
+  listMemberships(userId: string): Promise<MembershipRecord[]>;
+  upsertMembership(membership: MembershipRecord): Promise<MembershipRecord>;
+}
+
+export interface SessionRecord {
+  id: string;
+  userId: string;
+  organizationId: string;
+  /** Keyed digest of the refresh token. The token itself is never stored. */
+  refreshTokenHash: string;
+  ip: string | null;
+  userAgent: string | null;
+  createdAt: number;
+  lastUsedAt: number;
+  expiresAt: number;
+  revokedAt: number | null;
+  /** Set when this session was rotated away, so a replay is recognisable. */
+  rotatedToId: string | null;
+}
+
+export interface SessionRepository {
+  create(session: SessionRecord): Promise<SessionRecord>;
+  findByRefreshHash(hash: string): Promise<SessionRecord | null>;
+  findById(id: string): Promise<SessionRecord | null>;
+  revoke(id: string, at: number): Promise<void>;
+  /** Used on refresh-token reuse, where the safe assumption is theft. */
+  revokeAllForUser(userId: string, at: number): Promise<void>;
+  markRotated(id: string, rotatedToId: string, at: number): Promise<void>;
+}
+
+export interface AuditEntry {
+  id: string;
+  /** Null when the attempt never resolved to a tenant, e.g. a failed sign-in. */
+  organizationId: string | null;
+  actorUserId: string | null;
+  actorApiKeyId: string | null;
+  actorEmail: string | null;
+  actorName: string;
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  status: "success" | "failure" | "denied";
+  ip: string | null;
+  userAgent: string | null;
+  requestId: string | null;
+  metadata: Record<string, string>;
+  occurredAt: number;
+}
+
+/**
+ * Append-only audit trail.
+ *
+ * Writes must never fail a request: an audit sink that can take the API down
+ * with it is a liability, so implementations swallow their own errors and log
+ * them. Denied attempts are recorded as well as successful ones — the log is
+ * most useful for the requests that did not go through.
+ */
+export interface AuditLog {
+  record(entry: AuditEntry): Promise<void>;
+  list(organizationId: string, limit: number): Promise<AuditEntry[]>;
 }

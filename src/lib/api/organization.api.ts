@@ -1,7 +1,6 @@
 import {
   API_KEYS,
   AUDIT_ENTRIES,
-  CURRENT_USER,
   NOTIFICATIONS,
   ORGANIZATIONS,
   PERMISSION_MATRIX,
@@ -17,14 +16,56 @@ import type {
   AuditEntry,
   AuditStatus,
   Organization,
+  PermissionKey,
   PermissionRow,
+  SessionProfile,
   TeamMember,
   Webhook,
 } from "@/types/organization";
-import { request } from "./client";
+import { http, request } from "./client";
 
-export function getCurrentUser(): Promise<TeamMember> {
-  return request(() => CURRENT_USER);
+/**
+ * The signed-in person.
+ *
+ * Live, unlike the rest of this module: it comes from `GET /auth/me`, which is
+ * also where the console gets the permission list the API will enforce.
+ */
+export async function getCurrentUser(): Promise<SessionProfile> {
+  const profile = await http<{
+    user: { id: string; email: string; name: string; avatarTone: number; mfaEnabled: boolean };
+    organizationId: string;
+    role: Role;
+    team: string | null;
+    permissions: PermissionKey[];
+  }>("/auth/me");
+
+  return {
+    id: profile.user.id,
+    name: profile.user.name,
+    email: profile.user.email,
+    initials: initialsOf(profile.user.name, profile.user.email),
+    role: profile.role,
+    avatarTone: profile.user.avatarTone,
+    organizationId: profile.organizationId,
+    team: profile.team,
+    mfaEnabled: profile.user.mfaEnabled,
+    permissions: profile.permissions,
+  };
+}
+
+/**
+ * Two letters for the avatar.
+ *
+ * Falls back to the email when a name is a single word or empty, so the avatar
+ * never renders blank for an account created by an invitation that has not been
+ * completed yet.
+ */
+function initialsOf(name: string, email: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+
+  if (parts.length >= 2) return `${parts[0]![0]}${parts[parts.length - 1]![0]}`.toUpperCase();
+  if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
+  return email.slice(0, 2).toUpperCase();
 }
 
 export function listOrganizations(): Promise<Organization[]> {

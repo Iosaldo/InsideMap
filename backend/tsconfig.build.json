@@ -1,4 +1,15 @@
 {
   "extends": "./tsconfig.json",
+  "compilerOptions": {
+    /**
+     * Pinned so the emitted layout does not depend on which files happen to be
+     * in the compilation. `prisma/seed.ts` imports from `src/`, which made
+     * TypeScript infer the repository root as the common root and emit
+     * `dist/src/main.js` — while the Dockerfile and the `start` script both run
+     * `dist/main.js`.
+     */
+    "rootDir": "./src"
+  },
+  "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "test", "**/*.spec.ts", "vitest.config.ts"]
 }

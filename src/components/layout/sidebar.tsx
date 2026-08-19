@@ -1,8 +1,9 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { Check, ChevronsUpDown, LogOut, Moon, Sun, UserCog } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
+import { Check, ChevronsUpDown, Loader2, LogOut, Moon, Sun, UserCog } from "lucide-react";
 import { useTheme } from "next-themes";
 
 import { NAV_SECTIONS, type NavItem } from "@/components/layout/navigation";
@@ -177,7 +178,20 @@ function OrganizationSwitcher() {
       <DropdownMenuContent align="start" side="top" className="w-[13.5rem]">
         <DropdownMenuLabel>Organizations</DropdownMenuLabel>
         {organizations?.map((org) => (
-          <DropdownMenuItem key={org.id} onSelect={() => setOrganizationId(org.id)}>
+          <DropdownMenuItem
+            key={org.id}
+            /**
+             * Switching is disabled rather than hidden.
+             *
+             * A session is issued for one organization and carries its own
+             * membership and role, so changing tenant means signing in again —
+             * something this menu cannot do. Leaving the item clickable would
+             * change a label and nothing else, which is worse than showing that
+             * the option exists and is not available yet.
+             */
+            disabled={org.id !== organizationId}
+            onSelect={() => setOrganizationId(org.id)}
+          >
             <span className="flex size-5 items-center justify-center rounded bg-muted text-[0.5625rem] font-bold">
               {org.name.slice(0, 2).toUpperCase()}
             </span>
@@ -190,6 +204,10 @@ function OrganizationSwitcher() {
             {org.id === organizationId && <Check className="size-3.5 text-primary" />}
           </DropdownMenuItem>
         ))}
+        <DropdownMenuSeparator />
+        <p className="px-2 py-1.5 text-2xs text-faint-foreground">
+          Your session belongs to one organization. Switching requires signing in again.
+        </p>
       </DropdownMenuContent>
     </DropdownMenu>
   );
@@ -199,7 +217,26 @@ function UserCard() {
   const { data: user } = useCurrentUser();
   const { resolvedTheme, setTheme } = useTheme();
   const mounted = useMounted();
+  const router = useRouter();
+  const [signingOut, setSigningOut] = useState(false);
   const isDark = mounted ? resolvedTheme === "dark" : true;
+
+  /**
+   * Signing out is a server round-trip, not a client-side forget: the route
+   * handler revokes the session at the API and clears the httpOnly cookies,
+   * neither of which this component can do on its own. `replace` rather than
+   * `push` so the back button cannot return to a console view that is no longer
+   * authorized.
+   */
+  async function signOut() {
+    setSigningOut(true);
+    try {
+      await fetch("/api/auth/logout", { method: "POST" });
+    } finally {
+      router.replace("/login");
+      router.refresh();
+    }
+  }
 
   return (
     <DropdownMenu>
@@ -234,9 +271,16 @@ function UserCard() {
           {isDark ? "Light appearance" : "Dark appearance"}
         </DropdownMenuItem>
         <DropdownMenuSeparator />
-        <DropdownMenuItem destructive>
-          <LogOut />
-          Sign out
+        <DropdownMenuItem
+          destructive
+          disabled={signingOut}
+          onSelect={(event) => {
+            event.preventDefault();
+            void signOut();
+          }}
+        >
+          {signingOut ? <Loader2 className="animate-spin" /> : <LogOut />}
+          {signingOut ? "Signing out…" : "Sign out"}
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
