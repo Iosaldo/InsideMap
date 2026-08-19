@@ -27,8 +27,23 @@ import {
 /** Routes reachable without a session, exactly. */
 const PUBLIC_PATHS = new Set<string>([SIGN_IN_PATH]);
 
-/** Prefixes reachable without a session. Kept to the endpoints that mint one. */
-const PUBLIC_PREFIXES = ["/api/auth/login", "/api/auth/refresh", "/api/auth/logout"];
+/**
+ * Prefixes this middleware does not gate.
+ *
+ * The three `/api/auth` routes exist to mint or clear a credential, so they
+ * cannot require one. `/api/proxy` is different and is listed here for a
+ * specific reason: it authenticates its own requests *and* recovers a session
+ * whose access token has expired but whose refresh token is still good. Gating
+ * it here on the access token alone would reject exactly the requests it exists
+ * to rescue — and the API behind it still refuses anything unauthenticated, so
+ * nothing is exposed by letting it decide for itself.
+ */
+const PUBLIC_PREFIXES = [
+  "/api/auth/login",
+  "/api/auth/refresh",
+  "/api/auth/logout",
+  "/api/proxy",
+];
 
 export function middleware(request: NextRequest): NextResponse {
   const { pathname, search } = request.nextUrl;

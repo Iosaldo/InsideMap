@@ -46,14 +46,21 @@ export function setSessionCookies(response: NextResponse, tokens: TokenPair): vo
     httpOnly: true,
     sameSite: "lax",
     secure: isProduction,
-    // Scoped to the endpoints that use it, so it is not attached to every
-    // request the console makes.
-    path: "/api/auth",
+    /**
+     * Scoped to the API routes that need it — `/api/auth` mints and rotates it,
+     * `/api/proxy` spends it when an access token expires mid-session — so it is
+     * not attached to page navigations or to anything else the console requests.
+     *
+     * Narrower than this does not work: a cookie scoped to `/api/auth` alone is
+     * simply not sent to the proxy, which would then have no way to recover a
+     * session and would sign people out every fifteen minutes.
+     */
+    path: "/api",
     maxAge: REFRESH_MAX_AGE_SECONDS,
   });
 }
 
 export function clearSessionCookies(response: NextResponse): void {
   response.cookies.set({ name: SESSION_COOKIE, value: "", httpOnly: true, path: "/", maxAge: 0 });
-  response.cookies.set({ name: REFRESH_COOKIE, value: "", httpOnly: true, path: "/api/auth", maxAge: 0 });
+  response.cookies.set({ name: REFRESH_COOKIE, value: "", httpOnly: true, path: "/api", maxAge: 0 });
 }
