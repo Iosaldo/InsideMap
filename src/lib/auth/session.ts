@@ -13,12 +13,22 @@
  * person may do — see `src/lib/auth/permissions.ts` for how the UI asks.
  */
 
+/**
+ * Mirrors the API's floor, for telling someone the rule before they submit.
+ *
+ * The API owns it and enforces it; this copy exists so the form can say what is
+ * required rather than only reporting a rejection afterwards. If the two ever
+ * disagree, the API wins and the form is simply out of date.
+ */
+export const MIN_PASSWORD_LENGTH = 12;
+
 export const SESSION_COOKIE = "insightos_session";
 export const REFRESH_COOKIE = "insightos_refresh";
 
 /** Where to send someone after signing in, when they did not ask for a page. */
 export const DEFAULT_SIGNED_IN_PATH = "/dashboard";
 export const SIGN_IN_PATH = "/login";
+export const SIGN_UP_PATH = "/signup";
 
 export interface SessionClaims {
   /** User id. */

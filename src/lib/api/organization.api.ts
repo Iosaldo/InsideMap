@@ -33,6 +33,13 @@ import { http, request } from "./client";
 export async function getCurrentUser(): Promise<SessionProfile> {
   const profile = await http<{
     user: { id: string; email: string; name: string; avatarTone: number; mfaEnabled: boolean };
+    organization: {
+      id: string;
+      name: string;
+      slug: string;
+      plan: string;
+      region: string;
+    } | null;
     organizationId: string;
     role: Role;
     team: string | null;
@@ -47,10 +54,28 @@ export async function getCurrentUser(): Promise<SessionProfile> {
     role: profile.role,
     avatarTone: profile.user.avatarTone,
     organizationId: profile.organizationId,
+    organization: profile.organization
+      ? {
+          id: profile.organization.id,
+          name: profile.organization.name,
+          slug: profile.organization.slug,
+          // The API's plan vocabulary is lower-case; the console's labels are not.
+          plan: capitalisePlan(profile.organization.plan),
+          environments: ["production"],
+          memberCount: 1,
+          region: profile.organization.region,
+        }
+      : null,
     team: profile.team,
     mfaEnabled: profile.user.mfaEnabled,
     permissions: profile.permissions,
   };
+}
+
+/** `trial` → `Trial`, matching the console's `Organization["plan"]` union. */
+function capitalisePlan(plan: string): Organization["plan"] {
+  const label = plan.charAt(0).toUpperCase() + plan.slice(1).toLowerCase();
+  return label === "Enterprise" || label === "Business" ? label : "Trial";
 }
 
 /**

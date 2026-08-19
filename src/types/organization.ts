@@ -59,6 +59,14 @@ export interface TeamMember extends Actor {
  */
 export interface SessionProfile extends Actor {
   organizationId: string;
+  /**
+   * The workspace this session belongs to, as the API names it.
+   *
+   * Null only if it could not be read. The console used to take this from the
+   * mock list, which meant someone who had just created "Contoso" was shown
+   * "Acme Corporation" in their own sidebar.
+   */
+  organization: Organization | null;
   team: string | null;
   mfaEnabled: boolean;
   permissions: PermissionKey[];

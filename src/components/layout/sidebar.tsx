@@ -23,7 +23,6 @@ import { Avatar } from "@/components/ui/primitives";
 import { useAppState } from "@/hooks/use-app-state";
 import {
   useCurrentUser,
-  useOrganizations,
   useRecommendations,
   useSignals,
 } from "@/hooks/use-insight-queries";
@@ -151,9 +150,16 @@ function NavLink({
 }
 
 function OrganizationSwitcher() {
-  const { organizationId, setOrganizationId, environment } = useAppState();
-  const { data: organizations } = useOrganizations();
-  const current = organizations?.find((org) => org.id === organizationId) ?? organizations?.[0];
+  const { environment } = useAppState();
+  const { data: user } = useCurrentUser();
+  /**
+   * The workspace comes from the session, not from a list.
+   *
+   * A session belongs to exactly one organization, and reading the name from
+   * the mock catalogue meant someone who had just created their own workspace
+   * was shown a different company's name in their own sidebar.
+   */
+  const current = user?.organization ?? null;
 
   return (
     <DropdownMenu>
@@ -176,34 +182,29 @@ function OrganizationSwitcher() {
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" side="top" className="w-[13.5rem]">
-        <DropdownMenuLabel>Organizations</DropdownMenuLabel>
-        {organizations?.map((org) => (
-          <DropdownMenuItem
-            key={org.id}
-            /**
-             * Switching is disabled rather than hidden.
-             *
-             * A session is issued for one organization and carries its own
-             * membership and role, so changing tenant means signing in again —
-             * something this menu cannot do. Leaving the item clickable would
-             * change a label and nothing else, which is worse than showing that
-             * the option exists and is not available yet.
-             */
-            disabled={org.id !== organizationId}
-            onSelect={() => setOrganizationId(org.id)}
-          >
+        <DropdownMenuLabel>Workspace</DropdownMenuLabel>
+        {/*
+          One entry, disabled, rather than a list.
+
+          A session is issued for one organization and carries its own
+          membership and role, so changing tenant means signing in again —
+          something this menu cannot do. Showing other tenants here would be
+          worse than showing none: they are not reachable from this session.
+        */}
+        {current && (
+          <DropdownMenuItem disabled>
             <span className="flex size-5 items-center justify-center rounded bg-muted text-[0.5625rem] font-bold">
-              {org.name.slice(0, 2).toUpperCase()}
+              {current.name.slice(0, 2).toUpperCase()}
             </span>
             <span className="min-w-0 flex-1">
-              <span className="block truncate">{org.name}</span>
+              <span className="block truncate">{current.name}</span>
               <span className="block text-2xs text-faint-foreground">
-                {org.plan} · {org.region}
+                {current.plan} · {current.region}
               </span>
             </span>
-            {org.id === organizationId && <Check className="size-3.5 text-primary" />}
+            <Check className="size-3.5 text-primary" />
           </DropdownMenuItem>
-        ))}
+        )}
         <DropdownMenuSeparator />
         <p className="px-2 py-1.5 text-2xs text-faint-foreground">
           Your session belongs to one organization. Switching requires signing in again.
