@@ -1,0 +1,23 @@
+{
+  "region": "eu-central-1",
+  "apps": {
+    "Novira": {
+      "name": "NoVira",
+      "framework": "nextjs",
+      "httpPort": 3000,
+      "build": {
+        "command": "npm run build"
+      }
+    },
+    "insightos-backend": {
+      "name": "insightos-backend",
+      "root": "backend",
+      "framework": "nestjs",
+      "httpPort": 3000,
+      "build": {
+        "command": "npm run build",
+        "outputDirectory": "dist"
+      }
+    }
+  }
+}
