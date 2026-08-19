@@ -27,6 +27,7 @@ import {
 
 /** Routes reachable without a session, exactly. */
 const PUBLIC_PATHS = new Set<string>([
+  "/",
   SIGN_IN_PATH,
   SIGN_UP_PATH,
   // Followed from a link, possibly on a device that has never signed in — the
