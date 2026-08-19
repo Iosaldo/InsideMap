@@ -3,6 +3,7 @@ import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 
 import { parseCreateAccountRequest } from "./account-request";
 import { AccountsService, type CreatedAccount } from "./accounts.service";
+import { Public } from "../auth/decorators";
 import { PROVISIONING_HEADER, ProvisioningGuard } from "../auth/provisioning.guard";
 import { success, type SuccessEnvelope } from "../../common/http/envelope";
 import type { AuthenticatedRequest } from "../auth/tenant-context";
@@ -21,6 +22,12 @@ export class AccountsController {
   constructor(private readonly accounts: AccountsService) {}
 
   @Post()
+  // Not unauthenticated: `ProvisioningGuard` demands the operator token. This
+  // opts out of the *tenant* credential the global guard would otherwise
+  // require, which is impossible to hold here — this endpoint is what produces
+  // one. Without it the route answered 401 to every caller, including a
+  // correctly configured operator.
+  @Public()
   @UseGuards(ProvisioningGuard)
   @HttpCode(201)
   @ApiOperation({

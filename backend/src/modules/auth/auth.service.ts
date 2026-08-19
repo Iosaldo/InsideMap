@@ -1,6 +1,8 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 
 import { PasswordService } from "./password.service";
+import { AccountsService, type CreatedAccount } from "../accounts/accounts.service";
+import { slugify } from "../../domain/accounts/account";
 import { permissionsForRole, scopesForRole } from "./authorization";
 import { TokenService } from "./token.service";
 import { AppError } from "../../common/errors/app-error";
@@ -51,6 +53,20 @@ export interface AuthenticatedProfile {
     avatarTone: number;
     mfaEnabled: boolean;
   };
+  /**
+   * The tenant this session acts in, named rather than only identified.
+   *
+   * Null only if the organization vanished between authenticating and reading
+   * it. The console shows this; without it, it was falling back to a mock list
+   * and displaying somebody else's company name.
+   */
+  organization: {
+    id: string;
+    name: string;
+    slug: string;
+    plan: string;
+    region: string;
+  } | null;
   organizationId: string;
   role: string;
   team: string | null;
@@ -62,6 +78,34 @@ export interface LoginResult extends SessionTokens {
   profile: AuthenticatedProfile;
 }
 
+/**
+ * What signup returns.
+ *
+ * A session, so the person is already in; and the credentials the tenant will
+ * need, which exist exactly once. The verification token is here rather than in
+ * an email because there is no email — the console shows it and the person
+ * copies it, which is at least honest about what happened.
+ */
+export interface SignupResult extends SessionTokens {
+  profile: AuthenticatedProfile;
+  organization: CreatedAccount["organization"];
+  apiKey: CreatedAccount["apiKey"];
+  webhookSecret: string;
+  emailVerification: { token: string; expiresAt: number };
+}
+
+/** Where a self-service tenant is created. Operators may pass their own. */
+const DEFAULT_REGION = "eu-west-1";
+
+/**
+ * How many slugs to try before giving up.
+ *
+ * Bounded because this runs inside a request: a company name so common that six
+ * tenants already hold it deserves an error the person can act on, not an
+ * unbounded loop.
+ */
+const SLUG_ATTEMPTS = 6;
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
@@ -69,6 +113,7 @@ export class AuthService {
   constructor(
     private readonly passwords: PasswordService,
     private readonly tokens: TokenService,
+    private readonly accounts: AccountsService,
     @Inject(USER_REPOSITORY) private readonly users: UserRepository,
     @Inject(SESSION_REPOSITORY) private readonly sessions: SessionRepository,
     @Inject(AUDIT_LOG) private readonly audit: AuditLog,
@@ -84,6 +129,122 @@ export class AuthService {
    * because the alternative — picking the first — silently decides which
    * tenant's data they are about to look at.
    */
+  /**
+   * Registration: an organization, its owner, and a session, in that order.
+   *
+   * Delegates the writing to `AccountsService` rather than reimplementing it, so
+   * the two ways a tenant can come into existence — a person signing up and an
+   * operator provisioning — cannot drift into producing different states. The
+   * session is issued here because signup that ends at a login form is a signup
+   * that makes the person prove, immediately, the password they just chose.
+   */
+  async signup(input: {
+    organizationName: string;
+    owner: { name: string; email: string; password: string };
+    origin: RequestOrigin;
+  }): Promise<SignupResult> {
+    const now = this.clock.now();
+
+    const account = await this.createWithFreeSlug(input.organizationName, input.owner);
+
+    const user = await this.users.findById(account.owner.userId);
+    const membership = await this.users.findMembership(
+      account.owner.userId,
+      account.organization.id,
+    );
+
+    if (!user || !membership) {
+      // The account write reported success, so this cannot happen without the
+      // store having lied. Failing loudly beats returning a session for a tenant
+      // that may not be whole.
+      throw new Error("Account was created without a resolvable owner");
+    }
+
+    const tokens = await this.issueSession(user, membership, input.origin, now);
+
+    await this.recordAudit({
+      organizationId: account.organization.id,
+      actorUserId: user.id,
+      actorEmail: user.email,
+      actorName: user.name,
+      action: "auth.signup",
+      resourceType: "organization",
+      resourceId: account.organization.id,
+      status: "success",
+      origin: input.origin,
+      metadata: { slug: account.organization.slug, plan: account.organization.plan },
+      occurredAt: now,
+    });
+
+    return {
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      expiresIn: tokens.expiresIn,
+      tokenType: "Bearer",
+      profile: await this.profile(user, membership),
+      organization: account.organization,
+      apiKey: account.apiKey,
+      webhookSecret: account.webhookSecret,
+      emailVerification: account.emailVerification,
+    };
+  }
+
+  /**
+   * Creates the tenant, working around a slug another tenant already holds.
+   *
+   * Two companies are allowed to share a name — "Acme Logistics" is not scarce —
+   * but the slug is a global namespace and cannot be. Refusing the second signup
+   * would tell a legitimate customer that their own company name is unavailable,
+   * so the suffix is added quietly instead; the name they typed is what they see
+   * everywhere, and only the URL segment differs.
+   *
+   * The store still decides uniqueness. This retries against its answer rather
+   * than checking first, because a check followed by a write is exactly the race
+   * two concurrent signups for the same name would lose.
+   */
+  private async createWithFreeSlug(
+    organizationName: string,
+    owner: { name: string; email: string; password: string },
+  ): Promise<CreatedAccount> {
+    const base = slugify(organizationName);
+
+    for (let attempt = 0; attempt < SLUG_ATTEMPTS; attempt += 1) {
+      // First the plain slug, then `-2`, `-3`… A random suffix would be uglier
+      // and would leak nothing useful; a counter reads like something a person
+      // would have chosen.
+      const slug = attempt === 0 ? base : `${base}-${attempt + 1}`;
+
+      try {
+        return await this.accounts.create({
+          name: organizationName,
+          slug,
+          plan: "trial",
+          region: DEFAULT_REGION,
+          owner,
+        });
+      } catch (error) {
+        // Anything else — a taken address, an unusable name — is the caller's to
+        // deal with and must not be retried behind their back.
+        if (!(error instanceof AppError) || error.code !== "slug_taken") throw error;
+      }
+    }
+
+    throw AppError.slugTaken(base);
+  }
+
+  /** Redeems a verification link. See `AccountsService.verifyEmail`. */
+  async verifyEmail(token: string): Promise<void> {
+    await this.accounts.verifyEmail(token);
+  }
+
+  /** Issues a fresh link, invalidating any outstanding one. */
+  async reissueVerification(userId: string): Promise<{ token: string; expiresAt: number }> {
+    const user = await this.users.findById(userId);
+    if (!user) throw AppError.unauthenticated("The session is no longer active.");
+
+    return this.accounts.issueVerification(user.id, user.email, this.clock.now());
+  }
+
   async login(input: {
     email: string;
     password: string;
@@ -162,7 +323,7 @@ export class AuthService {
       occurredAt: now,
     });
 
-    return { ...tokens, profile: this.profile(user, membership) };
+    return { ...tokens, profile: await this.profile(user, membership) };
   }
 
   /**
@@ -218,7 +379,7 @@ export class AuthService {
       refreshToken: issued.refreshToken,
       expiresIn: issued.expiresIn,
       tokenType: "Bearer",
-      profile: this.profile(user, membership),
+      profile: await this.profile(user, membership),
     };
   }
 
@@ -320,7 +481,16 @@ export class AuthService {
     };
   }
 
-  private profile(user: UserRecord, membership: MembershipRecord): AuthenticatedProfile {
+  private async profile(
+    user: UserRecord,
+    membership: MembershipRecord,
+  ): Promise<AuthenticatedProfile> {
+    const organization = await this.accounts
+      .findOrganization(membership.organizationId)
+      // A profile is worth returning without the tenant's display name; it is
+      // not worth failing a sign-in over.
+      .catch(() => null);
+
     return {
       user: {
         id: user.id,
@@ -329,6 +499,15 @@ export class AuthService {
         avatarTone: user.avatarTone,
         mfaEnabled: user.mfaEnabled,
       },
+      organization: organization
+        ? {
+            id: organization.id,
+            name: organization.name,
+            slug: organization.slug,
+            plan: organization.plan,
+            region: organization.region,
+          }
+        : null,
       organizationId: membership.organizationId,
       role: membership.role,
       team: membership.team,

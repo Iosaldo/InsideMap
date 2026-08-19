@@ -1,18 +1,23 @@
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 import { Inject, Injectable, Logger } from "@nestjs/common";
 
 import type { CreateAccountRequest } from "./account-request";
 import { ApiKeyService } from "../auth/api-key.service";
+import { PasswordService } from "../auth/password.service";
 import { AppError } from "../../common/errors/app-error";
 import type { Organization } from "../../domain/accounts/account";
 import {
   ACCOUNT_REPOSITORY,
   CLOCK,
+  EMAIL_VERIFICATION_REPOSITORY,
   ID_GENERATOR,
+  USER_REPOSITORY,
   type AccountRepository,
   type Clock,
+  type EmailVerificationRepository,
   type IdGenerator,
+  type UserRepository,
 } from "../../ports";
 
 /**
@@ -46,6 +51,12 @@ function generateWebhookSecret(): string {
 
 export interface CreatedAccount {
   organization: Organization;
+  owner: {
+    userId: string;
+    email: string;
+    name: string;
+    role: "owner";
+  };
   apiKey: {
     id: string;
     name: string;
@@ -60,6 +71,17 @@ export interface CreatedAccount {
    * API key it is stored in full — but it is never served again.
    */
   webhookSecret: string;
+  /**
+   * One-time link proving the owner controls the address.
+   *
+   * Returned rather than emailed because there is no email infrastructure yet.
+   * Saying so in the type is the honest version: a field named `verificationUrl`
+   * that the caller must deliver cannot be mistaken for a message that was sent.
+   */
+  emailVerification: {
+    token: string;
+    expiresAt: number;
+  };
 }
 
 @Injectable()
@@ -68,7 +90,11 @@ export class AccountsService {
 
   constructor(
     private readonly apiKeys: ApiKeyService,
+    private readonly passwords: PasswordService,
     @Inject(ACCOUNT_REPOSITORY) private readonly accounts: AccountRepository,
+    @Inject(EMAIL_VERIFICATION_REPOSITORY)
+    private readonly verifications: EmailVerificationRepository,
+    @Inject(USER_REPOSITORY) private readonly users: UserRepository,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
     @Inject(CLOCK) private readonly clock: Clock,
   ) {}
@@ -99,11 +125,29 @@ export class AccountsService {
       webhookSecret,
     };
 
-    const result = await this.accounts.createAccount({ organization, apiKey });
+    const owner = {
+      userId: this.ids.generate("usr"),
+      membershipId: this.ids.generate("mem"),
+      email: request.owner.email,
+      name: request.owner.name,
+      passwordHash: await this.passwords.hash(request.owner.password),
+      // Deterministic from the address, so the same person is the same colour
+      // wherever they appear, without storing a preference nobody set.
+      avatarTone: avatarToneFor(request.owner.email),
+      createdAt: now,
+    };
 
-    // The generated key is discarded along with the rejected draft: a failed
-    // creation must not leave a usable credential anywhere.
-    if (!result.created) throw AppError.slugTaken(organization.slug);
+    const result = await this.accounts.createAccount({ organization, apiKey, owner });
+
+    // The generated key and the password hash are discarded along with the
+    // rejected draft: a failed creation must not leave a usable credential
+    // anywhere.
+    if (!result.created) {
+      if (result.conflict === "email") throw AppError.emailTaken();
+      throw AppError.slugTaken(organization.slug);
+    }
+
+    const verification = await this.issueVerification(owner.userId, owner.email, now);
 
     // Identifiers only. The key and the webhook secret are on their way to the
     // client and must not also end up in a log aggregator.
@@ -114,6 +158,12 @@ export class AccountsService {
 
     return {
       organization: result.organization,
+      owner: {
+        userId: owner.userId,
+        email: owner.email,
+        name: owner.name,
+        role: "owner",
+      },
       apiKey: {
         id: apiKey.id,
         name: apiKey.name,
@@ -123,6 +173,82 @@ export class AccountsService {
         plaintext: issued.plaintext,
       },
       webhookSecret,
+      emailVerification: verification,
     };
   }
+
+  /** The organization behind an id, for callers that hold only a session. */
+  async findOrganization(id: string): Promise<Organization | null> {
+    return this.accounts.findOrganizationById(id);
+  }
+
+  /**
+   * Issues a one-time verification link, replacing any outstanding one.
+   *
+   * Replacing matters: without it, every reissue would leave another working
+   * link behind, so a link copied into a chat months ago would still verify an
+   * address today.
+   */
+  async issueVerification(
+    userId: string,
+    email: string,
+    now: number,
+  ): Promise<{ token: string; expiresAt: number }> {
+    await this.verifications.invalidateOutstanding(userId, now);
+
+    const token = randomBytes(32).toString("base64url");
+    const expiresAt = now + VERIFICATION_TTL_MS;
+
+    await this.verifications.create({
+      id: this.ids.generate("evt"),
+      userId,
+      // Only the digest is stored, so the table cannot hand out working links.
+      tokenHash: hashToken(token),
+      email,
+      createdAt: now,
+      expiresAt,
+      consumedAt: null,
+    });
+
+    return { token, expiresAt };
+  }
+
+  /**
+   * Redeems a verification token.
+   *
+   * Every rejection — unknown, expired, already used, or issued for an address
+   * the person has since changed — answers the same way. The distinctions are
+   * useful only to someone guessing tokens.
+   */
+  async verifyEmail(token: string): Promise<void> {
+    const now = this.clock.now();
+    const record = await this.verifications.findByTokenHash(hashToken(token));
+
+    if (!record || record.consumedAt !== null || record.expiresAt <= now) {
+      throw AppError.invalidVerificationToken();
+    }
+
+    const user = await this.users.findById(record.userId);
+    if (!user || user.email !== record.email) throw AppError.invalidVerificationToken();
+
+    await this.verifications.consume(record.id, record.userId, now);
+  }
+}
+
+/** How long a verification link works. Long enough to be copied and pasted. */
+const VERIFICATION_TTL_MS = 24 * 3_600_000;
+
+function hashToken(token: string): string {
+  return createHash("sha256").update(token, "utf8").digest("hex");
+}
+
+/**
+ * A stable colour index for an address.
+ *
+ * Derived rather than random so the same person renders identically on every
+ * screen and after every restart, without asking anyone to choose.
+ */
+function avatarToneFor(email: string): number {
+  const digest = createHash("sha256").update(email, "utf8").digest();
+  return digest[0]! % 8;
 }
