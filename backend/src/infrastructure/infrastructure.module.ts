@@ -4,19 +4,27 @@ import { SystemClock, UlidGenerator } from "./identity";
 import {
   MemoryAccountRepository,
   MemoryApiKeyRepository,
+  MemoryAuditLog,
   MemoryBaselineStore,
   MemoryConditionStore,
   MemoryEventRepository,
   MemoryEventStream,
+  MemoryProcessConfigRepository,
+  MemorySessionRepository,
   MemorySignalRepository,
+  MemoryUserRepository,
 } from "./memory/memory.adapters";
 import {
   PrismaAccountRepository,
   PrismaApiKeyRepository,
+  PrismaAuditLog,
   PrismaBaselineStore,
   PrismaConditionStore,
   PrismaEventRepository,
+  PrismaProcessConfigRepository,
+  PrismaSessionRepository,
   PrismaSignalRepository,
+  PrismaUserRepository,
 } from "./prisma/prisma.adapters";
 import { PrismaService } from "./prisma/prisma.service";
 import { RedisEventStream } from "./redis/redis-event-stream";
@@ -24,13 +32,17 @@ import { AppConfigService } from "../config/config.service";
 import {
   ACCOUNT_REPOSITORY,
   API_KEY_REPOSITORY,
+  AUDIT_LOG,
   BASELINE_STORE,
   CLOCK,
   CONDITION_STORE,
   EVENT_REPOSITORY,
   EVENT_STREAM,
   ID_GENERATOR,
+  PROCESS_CONFIG_REPOSITORY,
+  SESSION_REPOSITORY,
   SIGNAL_REPOSITORY,
+  USER_REPOSITORY,
 } from "../ports";
 
 /**
@@ -119,7 +131,15 @@ export class InfrastructureModule {
         // adapter-specific helpers (`MemoryApiKeyRepository.seed`) without
         // weakening the port abstraction for application code.
         ...(config.get("PERSISTENCE_DRIVER") === "memory"
-          ? [MemoryApiKeyRepository, MemoryEventRepository, MemorySignalRepository]
+          ? [
+              MemoryApiKeyRepository,
+              MemoryEventRepository,
+              MemorySignalRepository,
+              MemoryUserRepository,
+              MemorySessionRepository,
+              MemoryAuditLog,
+              MemoryProcessConfigRepository,
+            ]
           : [PrismaService]),
         ...(config.get("STREAM_DRIVER") === "memory" ? [MemoryEventStream] : [RedisEventStream]),
       ],

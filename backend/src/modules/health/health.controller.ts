@@ -2,6 +2,7 @@ import { Controller, Get, Inject, Res } from "@nestjs/common";
 import { ApiOperation, ApiTags } from "@nestjs/swagger";
 import type { Response } from "express";
 
+import { Public } from "../auth/decorators";
 import { AppConfigService } from "../../config/config.service";
 import { EVENT_STREAM, type EventStream } from "../../ports";
 
@@ -26,6 +27,10 @@ interface DependencyStatus {
 
 @ApiTags("health")
 @Controller("health")
+// Probes must answer before any credential exists — a readiness check that
+// needs a database lookup to authenticate cannot report that the database is
+// down. Nothing tenant-specific is exposed: dependency names and up/down only.
+@Public()
 export class HealthController {
   constructor(
     private readonly config: AppConfigService,

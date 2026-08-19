@@ -7,7 +7,7 @@ import { ConfidenceIndicator } from "@/components/common/indicators";
 import { Badge } from "@/components/ui/badge";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { InfoTooltip } from "@/components/ui/overlays";
-import { useAppState } from "@/hooks/use-app-state";
+import { useLiveClock } from "@/hooks/use-live-clock";
 import { formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { Evidence, SignalHypothesis } from "@/types/signal";
@@ -21,7 +21,9 @@ import type { Evidence, SignalHypothesis } from "@/types/signal";
  * and "we think" is the whole product.
  */
 export function EvidenceList({ evidence }: { evidence: Evidence[] }) {
-  const { now } = useAppState();
+  // Evidence carries the instant it was measured, and that measurement came
+  // from the API — so it is read against the wall clock, not the mock dataset's.
+  const now = useLiveClock();
 
   return (
     <Card>
@@ -54,7 +56,7 @@ export function EvidenceList({ evidence }: { evidence: Evidence[] }) {
                 </code>
                 <span className="text-2xs text-faint-foreground">{item.source}</span>
                 <span className="text-2xs text-faint-foreground">
-                  {formatRelative(item.observedAt, now)}
+                  <span suppressHydrationWarning>{formatRelative(item.observedAt, now)}</span>
                 </span>
               </div>
             </div>

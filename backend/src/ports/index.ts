@@ -1,6 +1,7 @@
 import type { Organization } from "../domain/accounts/account";
 import type { Baseline, BaselineMetric } from "../domain/detection/baseline";
 import type { CanonicalEvent, ProcessingStatus } from "../domain/events/canonical-event";
+import type { CurrencyCode } from "../domain/shared/vocabulary";
 import type { Signal, SignalFilters } from "../domain/signals/signal";
 
 /**
@@ -20,6 +21,7 @@ export const EVENT_REPOSITORY = Symbol("EventRepository");
 export const SIGNAL_REPOSITORY = Symbol("SignalRepository");
 export const BASELINE_STORE = Symbol("BaselineStore");
 export const CONDITION_STORE = Symbol("ConditionStore");
+export const PROCESS_CONFIG_REPOSITORY = Symbol("ProcessConfigRepository");
 export const EVENT_STREAM = Symbol("EventStream");
 export const API_KEY_REPOSITORY = Symbol("ApiKeyRepository");
 export const ACCOUNT_REPOSITORY = Symbol("AccountRepository");
@@ -116,6 +118,29 @@ export interface ConditionStore {
   load(organizationId: string, fingerprints: readonly string[]): Promise<Map<string, ConditionRecord>>;
   save(records: readonly ConditionRecord[]): Promise<void>;
   clear(organizationId: string, fingerprints: readonly string[]): Promise<void>;
+}
+
+/**
+ * What an organization has told the platform about one of its processes.
+ *
+ * None of this is observable from events — how much a failure costs and how much
+ * a process matters are business facts — so a scope with no row here is
+ * evaluated with conservative defaults and reports no currency figure at all.
+ */
+export interface ProcessConfigRecord {
+  organizationId: string;
+  /** Series key, e.g. `process:checkout`. */
+  scopeKey: string;
+  displayName: string;
+  /** 0..1 weight of this process in risk scoring. */
+  businessImpact: number;
+  slaTargetMs: number | null;
+  costPerFailure: number | null;
+  currency: CurrencyCode;
+}
+
+export interface ProcessConfigRepository {
+  findByScopeKey(organizationId: string, scopeKey: string): Promise<ProcessConfigRecord | null>;
 }
 
 /** A message as delivered by the stream, carrying its redelivery count. */

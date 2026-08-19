@@ -46,6 +46,24 @@ export interface TeamMember extends Actor {
   mfaEnabled: boolean;
 }
 
+/**
+ * The signed-in person, as the API describes them.
+ *
+ * Narrower than `TeamMember` on purpose. A session knows who you are, which
+ * organization you are acting in and what your role permits; it does not know
+ * when you joined or when you were last seen, and inventing those to satisfy a
+ * wider type would put fabricated values on screen.
+ *
+ * `permissions` is the same list the API enforces, so the console can hide what
+ * would be refused instead of maintaining a second, drifting copy of the rules.
+ */
+export interface SessionProfile extends Actor {
+  organizationId: string;
+  team: string | null;
+  mfaEnabled: boolean;
+  permissions: PermissionKey[];
+}
+
 export type PermissionKey =
   | "processes.view"
   | "processes.edit"

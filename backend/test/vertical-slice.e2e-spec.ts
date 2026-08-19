@@ -115,6 +115,37 @@ describe("ingestion → detection → signals", () => {
     expect(signal!.potentialImpact.amount).toBe(0);
     expect(signal!.impactStatement.length).toBeGreaterThan(0);
   });
+
+  it("prices the impact once the organization has configured a cost basis", async () => {
+    // The counterpart to the test above, and the reason `process_configs` is
+    // read at all: the same failures, with a declared cost per failure, must
+    // produce a currency figure rather than the conservative zero.
+    harness.configureProcess({
+      scopeKey: "process:checkout",
+      displayName: "Checkout",
+      businessImpact: 0.9,
+      costPerFailure: 12.5,
+      currency: "EUR",
+    });
+
+    await warmBaseline();
+    for (let i = 0; i < 15; i += 1) {
+      await post("/events", eventBody({ outcome: "failure" })).expect(202);
+    }
+    await harness.drain();
+
+    const response = await request(harness.app.getHttpServer())
+      .get(`${BASE}/signals`)
+      .set("X-API-Key", harness.apiKey)
+      .expect(200);
+
+    const signal = (response.body.data as Array<Record<string, any>>)[0];
+    expect(signal).toBeDefined();
+    expect(signal!.potentialImpact.amount).toBeGreaterThan(0);
+    expect(signal!.potentialImpact.currency).toBe("EUR");
+    // The configured name replaces the one derived from the event stream.
+    expect(signal!.processName).toBe("Checkout");
+  });
 });
 
 describe("idempotency", () => {

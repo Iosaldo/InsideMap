@@ -53,8 +53,18 @@ bodies never contain stack traces.
 
 ## Authentication
 
+Every endpoint requires a credential except `POST /auth/login`,
+`POST /auth/refresh` and the health probes. Provider webhooks take no
+first-party credential but must carry a valid signature.
+
 **API key** — `X-API-Key: iok_<prefix>_<secret>` (or `Authorization: Bearer`).
-Scopes: `events:write`, `signals:read`, `signals:write`.
+Authorization comes from the scopes stored on the key: `events:write`,
+`signals:read`, `signals:write`, and the rest listed in
+`src/modules/auth/authorization.ts`.
+
+**Session** — `Authorization: Bearer <access token>`, from `POST /auth/login`.
+Authorization comes from the caller's role in the organization, re-read on every
+request, so a demotion or a revocation takes effect immediately.
 
 **Webhook signature** — for provider deliveries, which cannot hold an API key.
 The integration handle appears in the URL and the HMAC proves the body.

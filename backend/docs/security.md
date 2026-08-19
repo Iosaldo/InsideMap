@@ -30,8 +30,12 @@ use a slow KDF" is wrong. Argon2 exists to make guessing *low-entropy human
 passwords* expensive. An API key with 160 bits of entropy is already infeasible
 to guess, so a memory-hard KDF buys nothing — while costing 50–100 ms of CPU on
 every ingestion request, which on a hot webhook path is a self-inflicted denial
-of service. **User passwords, which are low-entropy, must use Argon2** when the
-user auth module lands.
+of service. **User passwords are low-entropy and get a slow KDF**: scrypt from
+the standard library, N=2^15, r=8, p=1 — roughly 100 ms per verification, with
+the parameters encoded alongside the digest so the cost can be raised later
+without invalidating every stored password. scrypt rather than Argon2 because it
+is memory-hard, in Node's standard library, and needs no native module (and so
+no compiler) in the runtime image.
 
 Verification runs against a dummy hash when no record is found, so an unknown
 prefix and a wrong secret take the same time. Skipping the comparison on a miss
@@ -122,11 +126,11 @@ listing is cursor-paginated with a hard ceiling.
 
 ## Dependency overrides
 
-`package.json` carries one `overrides` entry, and it exists for a reason worth
+`package.json` carries two `overrides` entries, each for a reason worth
 recording:
 
 ```json
-"overrides": { "js-yaml": "^5.2.2" }
+"overrides": { "js-yaml": "^5.2.2", "deepmerge-ts": "^8.0.0" }
 ```
 
 `@nestjs/swagger@11.4.6` — the latest published release — pins `js-yaml` to
@@ -146,6 +150,22 @@ Remove the override once `@nestjs/swagger` ships a dependency on `js-yaml >=
 5.2.2`. CI will not let it rot silently — `npm audit --audit-level=high` runs on
 every pull request.
 
+`prisma@6.19.3` reaches `deepmerge-ts@7.1.5` through `@prisma/config`, which is
+covered by
+[GHSA-ggr8-5vv4-36mx](https://github.com/advisories/GHSA-ggr8-5vv4-36mx): stack
+exhaustion when merging recursive object graphs. Every published Prisma release
+in the affected range depends on the vulnerable line, so again the parent cannot
+be upgraded out of it.
+
+This one is a devDependency — the Prisma CLI is not in the runtime image, so it
+is a build-host exposure rather than a production one — and the override is a
+major bump, which is the part that needed checking rather than assuming. It was:
+`prisma validate`, `prisma generate` and `prisma migrate deploy` were all run
+against a live PostgreSQL 16 on `deepmerge-ts@8.0.1`, applying both migrations
+to an empty database.
+
+Remove it once Prisma ships a release depending on `deepmerge-ts >= 8`.
+
 ## Known gaps
 
 Stated plainly rather than left to be discovered:
@@ -153,14 +173,23 @@ Stated plainly rather than left to be discovered:
 - **Rate limiting is per-process.** With N replicas the effective limit is N
   times the configured one. It needs to move to a Redis counter before
   horizontal scaling; the interface does not change.
-- **No user authentication yet.** JWT access/refresh with rotation, and RBAC
-  across the five roles, are specified and configured for but not implemented.
-  API-key auth covers the ingestion slice.
-- **No audit log table.** Authentication events and operator decisions should be
-  recorded; the slice does not yet write them.
+- **No MFA.** `users.mfaEnabled` and `organization_settings.requireMfa` are
+  modelled and neither is enforced yet; a second factor is not part of the
+  sign-in flow.
+- **No password reset or invitation flow.** Accounts are created by the seed or
+  directly; there is no self-service path to set or recover a password.
+- **The audit log is written for authentication only.** The table covers
+  operator decisions and denied attempts, and the sign-in path writes to it, but
+  the rest of the API does not yet.
+- **Rate limiting does not cover sign-in.** The per-tenant quota runs after
+  authentication and so cannot throttle repeated failed logins, which is exactly
+  where a limit is wanted. It needs a limiter keyed by address and source
+  before this is exposed publicly.
 - **Webhook secret rotation** has no dual-secret grace period, so rotating one
   requires brief coordination with the provider.
-- **The Postgres and Redis adapters are not covered by automated tests**, because
-  no database or Redis was available in the environment where this was built.
-  They typecheck and compile; they have not been executed. The in-memory
-  adapters, which implement identical semantics, are fully covered.
+- **The Postgres and Redis adapters are not covered by automated tests.** The
+  migration and the schema have been applied and exercised against a real
+  PostgreSQL 16 — sign-in, session revocation and audit writes were verified
+  end to end through the compiled API — but that run is manual and not part of
+  the suite. The in-memory adapters, which implement identical semantics, are
+  fully covered.

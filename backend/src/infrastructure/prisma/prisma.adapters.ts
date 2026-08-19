@@ -17,13 +17,22 @@ import type {
   SignalFilters,
   SignalState,
 } from "../../domain/signals/signal";
-import type { Severity } from "../../domain/shared/vocabulary";
+import type { CurrencyCode, Severity } from "../../domain/shared/vocabulary";
 import type {
   AccountCreation,
   AccountDraft,
   AccountRepository,
   ApiKeyRecord,
   ApiKeyRepository,
+  AuditEntry,
+  AuditLog,
+  MembershipRecord,
+  ProcessConfigRecord,
+  ProcessConfigRepository,
+  SessionRecord,
+  SessionRepository,
+  UserRecord,
+  UserRepository,
   BaselineStore,
   ConditionRecord,
   ConditionStore,

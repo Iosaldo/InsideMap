@@ -3,19 +3,26 @@ import { randomBytes } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
 
 import { ApiKeyService } from "../src/modules/auth/api-key.service";
+import { PasswordService } from "../src/modules/auth/password.service";
 import { UlidGenerator } from "../src/infrastructure/identity";
 
 /**
  * Development seed.
  *
- * Creates one organization with an API key and prints the key exactly once —
- * the plaintext is never stored, so this is the only moment it exists. Running
- * the seed again issues a fresh key rather than recovering the old one, which is
- * the correct behaviour and a useful demonstration of it.
+ * Creates one organization with an owner account and an API key, and prints
+ * both credentials exactly once — neither plaintext is stored, so this is the
+ * only moment they exist. Running the seed again issues a fresh key rather than
+ * recovering the old one, which is the correct behaviour and a useful
+ * demonstration of it.
+ *
+ * The owner password is generated, not fixed: a seeded default password is the
+ * kind of thing that survives all the way into a deployment nobody meant to
+ * expose.
  */
 
 const prisma = new PrismaClient();
 const apiKeys = new ApiKeyService();
+const passwords = new PasswordService();
 const ids = new UlidGenerator();
 
 async function main(): Promise<void> {
@@ -61,11 +68,53 @@ async function main(): Promise<void> {
       organizationId: organization.id,
       scopeKey: "process:checkout",
       displayName: "Checkout",
+      slug: "checkout",
+      domain: "Revenue",
+      description: "Payment authorization through to order settlement.",
       businessImpact: 0.9,
       slaTargetMs: 800,
       costPerFailure: "12.50",
       currency: "EUR",
     },
+  });
+
+  // The owner account. Everything the console does is authorized through a
+  // membership, so an organization without one is unreachable from the UI.
+  const ownerEmail = process.env.SEED_OWNER_EMAIL ?? "owner@acme.test";
+  const ownerPassword = process.env.SEED_OWNER_PASSWORD ?? `iso_${randomBytes(12).toString("base64url")}`;
+  const ownerId = ids.generate("usr");
+
+  const owner = await prisma.user.upsert({
+    where: { email: ownerEmail.toLowerCase() },
+    update: {},
+    create: {
+      id: ownerId,
+      email: ownerEmail.toLowerCase(),
+      name: "Acme Owner",
+      passwordHash: await passwords.hash(ownerPassword),
+      status: "ACTIVE",
+      avatarTone: 3,
+    },
+  });
+
+  await prisma.membership.upsert({
+    where: { organizationId_userId: { organizationId: organization.id, userId: owner.id } },
+    update: { role: "OWNER", status: "ACTIVE" },
+    create: {
+      id: ids.generate("mem"),
+      organizationId: organization.id,
+      userId: owner.id,
+      role: "OWNER",
+      team: "Platform",
+      status: "ACTIVE",
+      joinedAt: new Date(),
+    },
+  });
+
+  await prisma.organizationSettings.upsert({
+    where: { organizationId: organization.id },
+    update: {},
+    create: { organizationId: organization.id, timezone: "Europe/Lisbon" },
   });
 
   // `console.error` writes to stderr, which is not captured by a pipe that is
@@ -76,13 +125,20 @@ async function main(): Promise<void> {
       "  InsightOS seeded.",
       "",
       `  Organization    ${organization.name} (${organization.id})`,
+      `  Owner email     ${owner.email}`,
+      `  Owner password  ${ownerPassword}`,
       `  API key         ${issued.plaintext}`,
       `  Webhook handle  ${issued.prefix}`,
       `  Webhook secret  ${webhookSecret}`,
       "",
-      "  The API key is shown once and is not recoverable. Store it now.",
+      "  The API key and password are shown once and are not recoverable. Store them now.",
       "",
-      "  Try it:",
+      "  Sign in:",
+      `    curl -X POST http://localhost:4000/api/v1/auth/login \\`,
+      `      -H "Content-Type: application/json" \\`,
+      `      -d '{"email":"${owner.email}","password":"${ownerPassword}"}'`,
+      "",
+      "  Ingest an event:",
       `    curl -X POST http://localhost:4000/api/v1/events \\`,
       `      -H "X-API-Key: ${issued.plaintext}" \\`,
       `      -H "Content-Type: application/json" \\`,

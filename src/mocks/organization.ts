@@ -46,19 +46,8 @@ export const ORGANIZATIONS: Organization[] = [
   },
 ];
 
-export const CURRENT_USER: TeamMember = {
-  id: "usr_admin",
-  name: "Ana Fonseca",
-  email: "ana.fonseca@acme.com",
-  initials: "AF",
-  role: "admin",
-  avatarTone: 1,
-  status: "active",
-  lastActiveAt: REFERENCE_NOW - 40_000,
-  joinedAt: REFERENCE_NOW - 640 * DAY,
-  team: "Operations",
-  mfaEnabled: true,
-};
+// The signed-in user is no longer mocked: the console reads it from
+// `GET /auth/me`, so the person on screen is the person holding the session.
 
 const MEMBER_SEED: Array<[string, string, Role, string, TeamMember["status"]]> = [
   ["Ana Fonseca", "ana.fonseca@acme.com", "admin", "Operations", "active"],

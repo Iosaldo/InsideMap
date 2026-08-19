@@ -59,10 +59,13 @@ export async function createHarness(
   const { configureApp } = await import("../src/bootstrap");
   const { AppConfigService } = await import("../src/config/config.service");
   const { ApiKeyService } = await import("../src/modules/auth/api-key.service");
-  const { MemoryApiKeyRepository } = await import(
+  const { MemoryApiKeyRepository, MemoryProcessConfigRepository } = await import(
     "../src/infrastructure/memory/memory.adapters"
   );
   const { EventWorkerService } = await import("../src/modules/processing/event-worker.service");
+  const { PasswordService } = await import("../src/modules/auth/password.service");
+  const { AuthService } = await import("../src/modules/auth/auth.service");
+  const { MemoryUserRepository } = await import("../src/infrastructure/memory/memory.adapters");
 
   const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
   const app = moduleRef.createNestApplication({ logger: false });
@@ -73,6 +76,10 @@ export async function createHarness(
   const apiKeys = app.get(ApiKeyService);
   const repository = app.get(MemoryApiKeyRepository);
   const worker = app.get(EventWorkerService);
+  const passwords = app.get(PasswordService);
+  const auth = app.get(AuthService);
+  const users = app.get(MemoryUserRepository);
+  const processConfigs = app.get(MemoryProcessConfigRepository);
 
   const scopes = options.scopes ?? ["events:write", "signals:read", "signals:write"];
   const organizationId = "org_primary";
@@ -94,6 +101,7 @@ export async function createHarness(
   });
 
   let tenantCounter = 0;
+  let userCounter = 0;
 
   return {
     app,
@@ -133,6 +141,56 @@ export async function createHarness(
         webhookSecret: null,
       });
       return { apiKey: other.plaintext };
+    },
+    configureProcess(config) {
+      processConfigs.seed({
+        organizationId: config.organizationId ?? organizationId,
+        scopeKey: config.scopeKey,
+        displayName: config.displayName ?? config.scopeKey,
+        businessImpact: config.businessImpact ?? 0.5,
+        slaTargetMs: config.slaTargetMs ?? null,
+        costPerFailure: config.costPerFailure ?? null,
+        currency: config.currency ?? "EUR",
+      });
+    },
+    async createUser(options = {}) {
+      userCounter += 1;
+      const email = options.email ?? `person${userCounter}@example.test`;
+      const password = options.password ?? "correct-horse-battery-staple";
+      const userId = `usr_test_${userCounter}`;
+
+      await users.create({
+        id: userId,
+        email,
+        name: `Person ${userCounter}`,
+        passwordHash: await passwords.hash(password),
+        status: options.status ?? "active",
+        mfaEnabled: false,
+        avatarTone: 1,
+        lastActiveAt: null,
+        createdAt: Date.now(),
+      });
+
+      await users.upsertMembership({
+        id: `mem_test_${userCounter}`,
+        organizationId: options.organizationId ?? organizationId,
+        userId,
+        role: options.role ?? "operator",
+        team: "Platform",
+        status: options.status ?? "active",
+        joinedAt: Date.now(),
+        revokedAt: null,
+      });
+
+      return { userId, email, password };
+    },
+    async signIn(email: string, password: string) {
+      const result = await auth.login({
+        email,
+        password,
+        origin: { ip: "127.0.0.1", userAgent: "harness", requestId: null },
+      });
+      return { accessToken: result.accessToken, refreshToken: result.refreshToken };
     },
   };
 }
