@@ -11,6 +11,8 @@ import type {
   AuditEntry,
   AuditLog,
   MembershipRecord,
+  ProcessConfigRecord,
+  ProcessConfigRepository,
   SessionRecord,
   SessionRepository,
   UserRecord,
@@ -534,5 +536,28 @@ export class MemoryAuditLog implements AuditLog {
       .filter((entry) => entry.organizationId === organizationId)
       .sort((a, b) => b.occurredAt - a.occurredAt)
       .slice(0, limit);
+  }
+}
+
+/**
+ * Process configuration, in memory.
+ *
+ * `seed` is how a test or the in-memory deployment declares what an organization
+ * has configured; there is no write path in the application yet, because the
+ * console cannot edit these values yet either.
+ */
+@Injectable()
+export class MemoryProcessConfigRepository implements ProcessConfigRepository {
+  private readonly configs = new Map<string, ProcessConfigRecord>();
+
+  seed(record: ProcessConfigRecord): void {
+    this.configs.set(`${record.organizationId}|${record.scopeKey}`, record);
+  }
+
+  async findByScopeKey(
+    organizationId: string,
+    scopeKey: string,
+  ): Promise<ProcessConfigRecord | null> {
+    return this.configs.get(`${organizationId}|${scopeKey}`) ?? null;
   }
 }

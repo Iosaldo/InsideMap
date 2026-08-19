@@ -16,7 +16,7 @@ import type {
   SignalFilters,
   SignalState,
 } from "../../domain/signals/signal";
-import type { Severity } from "../../domain/shared/vocabulary";
+import type { CurrencyCode, Severity } from "../../domain/shared/vocabulary";
 import type {
   AccountStatus,
   ApiKeyRecord,
@@ -24,6 +24,8 @@ import type {
   AuditEntry,
   AuditLog,
   MembershipRecord,
+  ProcessConfigRecord,
+  ProcessConfigRepository,
   SessionRecord,
   SessionRepository,
   UserRecord,
@@ -975,4 +977,49 @@ function toSessionRecord(row: {
     revokedAt: row.revokedAt?.getTime() ?? null,
     rotatedToId: row.rotatedToId,
   };
+}
+
+/**
+ * Process configuration, in Postgres.
+ *
+ * `costPerFailure` is a `Decimal` column and is converted here rather than in the
+ * domain: money is stored exactly, and the conversion to a JavaScript number
+ * happens once, at the boundary, where the precision loss is visible and bounded
+ * by the column's own scale.
+ */
+@Injectable()
+export class PrismaProcessConfigRepository implements ProcessConfigRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async findByScopeKey(
+    organizationId: string,
+    scopeKey: string,
+  ): Promise<ProcessConfigRecord | null> {
+    const row = await this.prisma.processConfig.findUnique({
+      where: { organizationId_scopeKey: { organizationId, scopeKey } },
+    });
+
+    // An archived process keeps its events and signals but stops contributing
+    // its configuration, so a retired cost basis cannot quietly keep pricing
+    // failures.
+    if (!row || row.archivedAt !== null) return null;
+
+    return {
+      organizationId: row.organizationId,
+      scopeKey: row.scopeKey,
+      displayName: row.displayName,
+      businessImpact: row.businessImpact,
+      slaTargetMs: row.slaTargetMs,
+      costPerFailure: row.costPerFailure === null ? null : Number(row.costPerFailure),
+      currency: toCurrency(row.currency),
+    };
+  }
+}
+
+/**
+ * The column is free text, so an unrecognised value falls back to EUR rather
+ * than propagating a currency the rest of the system cannot type.
+ */
+function toCurrency(value: string): CurrencyCode {
+  return value === "USD" || value === "GBP" || value === "EUR" ? value : "EUR";
 }

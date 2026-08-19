@@ -8,6 +8,7 @@ import {
   MemoryConditionStore,
   MemoryEventRepository,
   MemoryEventStream,
+  MemoryProcessConfigRepository,
   MemorySessionRepository,
   MemorySignalRepository,
   MemoryUserRepository,
@@ -18,6 +19,7 @@ import {
   PrismaBaselineStore,
   PrismaConditionStore,
   PrismaEventRepository,
+  PrismaProcessConfigRepository,
   PrismaSessionRepository,
   PrismaSignalRepository,
   PrismaUserRepository,
@@ -34,6 +36,7 @@ import {
   EVENT_REPOSITORY,
   EVENT_STREAM,
   ID_GENERATOR,
+  PROCESS_CONFIG_REPOSITORY,
   SESSION_REPOSITORY,
   SIGNAL_REPOSITORY,
   USER_REPOSITORY,
@@ -62,6 +65,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
       MemoryUserRepository,
       MemorySessionRepository,
       MemoryAuditLog,
+      MemoryProcessConfigRepository,
       { provide: EVENT_REPOSITORY, useExisting: MemoryEventRepository },
       { provide: SIGNAL_REPOSITORY, useExisting: MemorySignalRepository },
       { provide: BASELINE_STORE, useExisting: MemoryBaselineStore },
@@ -70,6 +74,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
       { provide: USER_REPOSITORY, useExisting: MemoryUserRepository },
       { provide: SESSION_REPOSITORY, useExisting: MemorySessionRepository },
       { provide: AUDIT_LOG, useExisting: MemoryAuditLog },
+      { provide: PROCESS_CONFIG_REPOSITORY, useExisting: MemoryProcessConfigRepository },
     ];
   }
 
@@ -83,6 +88,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
     PrismaUserRepository,
     PrismaSessionRepository,
     PrismaAuditLog,
+    PrismaProcessConfigRepository,
     { provide: EVENT_REPOSITORY, useExisting: PrismaEventRepository },
     { provide: SIGNAL_REPOSITORY, useExisting: PrismaSignalRepository },
     { provide: BASELINE_STORE, useExisting: PrismaBaselineStore },
@@ -91,6 +97,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
     { provide: USER_REPOSITORY, useExisting: PrismaUserRepository },
     { provide: SESSION_REPOSITORY, useExisting: PrismaSessionRepository },
     { provide: AUDIT_LOG, useExisting: PrismaAuditLog },
+    { provide: PROCESS_CONFIG_REPOSITORY, useExisting: PrismaProcessConfigRepository },
   ];
 }
 
@@ -130,6 +137,7 @@ export class InfrastructureModule {
         USER_REPOSITORY,
         SESSION_REPOSITORY,
         AUDIT_LOG,
+        PROCESS_CONFIG_REPOSITORY,
         EVENT_STREAM,
         // Concrete classes are exported too so that seeding and tests can reach
         // adapter-specific helpers (`MemoryApiKeyRepository.seed`) without
@@ -142,6 +150,7 @@ export class InfrastructureModule {
               MemoryUserRepository,
               MemorySessionRepository,
               MemoryAuditLog,
+              MemoryProcessConfigRepository,
             ]
           : [PrismaService]),
         ...(config.get("STREAM_DRIVER") === "memory" ? [MemoryEventStream] : [RedisEventStream]),

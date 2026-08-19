@@ -25,6 +25,16 @@ export interface Harness {
   close: () => Promise<void>;
   /** Registers a second tenant, for isolation tests. */
   addTenant: (organizationId: string) => Promise<{ apiKey: string }>;
+  /** Declares what the organization configured about a process. */
+  configureProcess: (config: {
+    scopeKey: string;
+    displayName?: string;
+    businessImpact?: number;
+    slaTargetMs?: number | null;
+    costPerFailure?: number | null;
+    currency?: "EUR" | "USD" | "GBP";
+    organizationId?: string;
+  }) => void;
   /** Creates a person with a membership, and signs them in. */
   createUser: (options?: {
     email?: string;
@@ -52,7 +62,7 @@ export async function createHarness(options: { scopes?: string[] } = {}): Promis
   const { configureApp } = await import("../src/bootstrap");
   const { AppConfigService } = await import("../src/config/config.service");
   const { ApiKeyService } = await import("../src/modules/auth/api-key.service");
-  const { MemoryApiKeyRepository } = await import(
+  const { MemoryApiKeyRepository, MemoryProcessConfigRepository } = await import(
     "../src/infrastructure/memory/memory.adapters"
   );
   const { EventWorkerService } = await import("../src/modules/processing/event-worker.service");
@@ -72,6 +82,7 @@ export async function createHarness(options: { scopes?: string[] } = {}): Promis
   const passwords = app.get(PasswordService);
   const auth = app.get(AuthService);
   const users = app.get(MemoryUserRepository);
+  const processConfigs = app.get(MemoryProcessConfigRepository);
 
   const scopes = options.scopes ?? ["events:write", "signals:read", "signals:write"];
   const organizationId = "org_primary";
@@ -132,6 +143,17 @@ export async function createHarness(options: { scopes?: string[] } = {}): Promis
         webhookSecret: null,
       });
       return { apiKey: other.plaintext };
+    },
+    configureProcess(config) {
+      processConfigs.seed({
+        organizationId: config.organizationId ?? organizationId,
+        scopeKey: config.scopeKey,
+        displayName: config.displayName ?? config.scopeKey,
+        businessImpact: config.businessImpact ?? 0.5,
+        slaTargetMs: config.slaTargetMs ?? null,
+        costPerFailure: config.costPerFailure ?? null,
+        currency: config.currency ?? "EUR",
+      });
     },
     async createUser(options = {}) {
       userCounter += 1;
