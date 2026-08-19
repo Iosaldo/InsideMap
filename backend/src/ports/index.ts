@@ -25,6 +25,7 @@ export const PROCESS_CONFIG_REPOSITORY = Symbol("ProcessConfigRepository");
 export const EVENT_STREAM = Symbol("EventStream");
 export const API_KEY_REPOSITORY = Symbol("ApiKeyRepository");
 export const ACCOUNT_REPOSITORY = Symbol("AccountRepository");
+export const EMAIL_VERIFICATION_REPOSITORY = Symbol("EmailVerificationRepository");
 
 export interface Clock {
   now(): number;
@@ -205,10 +206,30 @@ export interface NewApiKey {
   webhookSecret: string | null;
 }
 
-/** Everything a new tenant consists of, written together or not at all. */
+/** The person a new tenant belongs to, written with it. */
+export interface NewOwner {
+  userId: string;
+  membershipId: string;
+  email: string;
+  name: string;
+  passwordHash: string;
+  avatarTone: number;
+  createdAt: number;
+}
+
+/**
+ * Everything a new tenant consists of, written together or not at all.
+ *
+ * The owner is part of the draft rather than a follow-up write, and that is the
+ * whole point: an organization with a key but no member is reachable by machine
+ * and by nobody else — the console cannot authenticate into it at all, because
+ * every session is resolved through a membership. Provisioning that state and
+ * calling it an account is what this type exists to prevent.
+ */
 export interface AccountDraft {
   organization: Organization;
   apiKey: NewApiKey;
+  owner: NewOwner;
 }
 
 /**
@@ -221,16 +242,170 @@ export interface AccountDraft {
  */
 export type AccountCreation =
   | { created: true; organization: Organization }
-  | { created: false; conflict: "slug" };
+  /**
+   * Two ways to lose the race, and they are not interchangeable: a taken slug
+   * invites the caller to pick another name, while a taken email means the
+   * person already has an account and should sign in instead.
+   */
+  | { created: false; conflict: "slug" | "email" };
 
 export interface AccountRepository {
   /**
-   * Creates an organization together with its first API key.
+   * Creates an organization together with its first API key and its owner.
    *
-   * Atomic by contract: an organization with no credential is unreachable, and
-   * a credential with no organization authenticates into nothing. Slug
-   * uniqueness is decided by the store for the same reason event idempotency is
-   * — a read-then-write would race two concurrent signups for the same name.
+   * Atomic by contract: an organization with no credential is unreachable, a
+   * credential with no organization authenticates into nothing, and an
+   * organization with no member is a tenant no person can sign into. Uniqueness
+   * of the slug and of the owner's address is decided by the store for the same
+   * reason event idempotency is — a read-then-write would race two concurrent
+   * signups.
    */
   createAccount(draft: AccountDraft): Promise<AccountCreation>;
+
+  /**
+   * The organization a session belongs to.
+   *
+   * Needed because a session knows its tenant by id, and every screen that
+   * names the workspace needs more than an id — without this the console fell
+   * back to a mock list and cheerfully showed a different company's name to
+   * someone who had just created their own.
+   */
+  findOrganizationById(id: string): Promise<Organization | null>;
+}
+
+/** A one-time link proving control of an email address. */
+export interface EmailVerificationRecord {
+  id: string;
+  userId: string;
+  /** SHA-256 of the token in the link; the token itself is never stored. */
+  tokenHash: string;
+  email: string;
+  createdAt: number;
+  expiresAt: number;
+  consumedAt: number | null;
+}
+
+export interface EmailVerificationRepository {
+  create(record: EmailVerificationRecord): Promise<void>;
+  findByTokenHash(tokenHash: string): Promise<EmailVerificationRecord | null>;
+  /**
+   * Redeems a token and marks the address verified, together.
+   *
+   * One write, so a token cannot be spent without the verification landing, and
+   * a verification cannot land without the token being spent.
+   */
+  consume(id: string, userId: string, at: number): Promise<void>;
+  /** Invalidates outstanding links for a user, e.g. when a new one is issued. */
+  invalidateOutstanding(userId: string, at: number): Promise<void>;
+}
+
+// ── restored after a merge dropped them ─────────────────────────────────────
+//
+// Identity — users, memberships, sessions and the audit trail — was removed
+// from this file when two branches were merged, while the code depending on it
+// stayed. Nothing compiled and nothing could authenticate.
+export const USER_REPOSITORY = Symbol("UserRepository");
+export const SESSION_REPOSITORY = Symbol("SessionRepository");
+export const AUDIT_LOG = Symbol("AuditLog");
+
+export type AccountStatus = "active" | "invited" | "suspended";
+
+/** A person. Global, because one human can belong to several organizations. */
+export interface UserRecord {
+  id: string;
+  email: string;
+  name: string;
+  /** Encoded scrypt hash; see `PasswordService`. */
+  passwordHash: string;
+  status: AccountStatus;
+  mfaEnabled: boolean;
+  avatarTone: number;
+  /** When the address was proven. Null means unproven, not untrusted. */
+  emailVerifiedAt: number | null;
+  lastActiveAt: number | null;
+  createdAt: number;
+}
+
+/** A person's role inside one organization. The only place a role is recorded. */
+export interface MembershipRecord {
+  id: string;
+  organizationId: string;
+  userId: string;
+  role: string;
+  team: string | null;
+  status: AccountStatus;
+  joinedAt: number | null;
+  revokedAt: number | null;
+}
+
+export interface UserRepository {
+  findById(id: string): Promise<UserRecord | null>;
+  /** Lookup is case-insensitive; addresses are stored lowercased. */
+  findByEmail(email: string): Promise<UserRecord | null>;
+  create(user: UserRecord): Promise<UserRecord>;
+  updatePasswordHash(id: string, passwordHash: string): Promise<void>;
+  touchLastActive(id: string, at: number): Promise<void>;
+  markEmailVerified(id: string, at: number): Promise<void>;
+  /** Returns null for a membership that is revoked or absent — both are "no access". */
+  findMembership(userId: string, organizationId: string): Promise<MembershipRecord | null>;
+  listMemberships(userId: string): Promise<MembershipRecord[]>;
+  upsertMembership(membership: MembershipRecord): Promise<MembershipRecord>;
+}
+
+export interface SessionRecord {
+  id: string;
+  userId: string;
+  organizationId: string;
+  /** Keyed digest of the refresh token. The token itself is never stored. */
+  refreshTokenHash: string;
+  ip: string | null;
+  userAgent: string | null;
+  createdAt: number;
+  lastUsedAt: number;
+  expiresAt: number;
+  revokedAt: number | null;
+  /** Set when this session was rotated away, so a replay is recognisable. */
+  rotatedToId: string | null;
+}
+
+export interface SessionRepository {
+  create(session: SessionRecord): Promise<SessionRecord>;
+  findByRefreshHash(hash: string): Promise<SessionRecord | null>;
+  findById(id: string): Promise<SessionRecord | null>;
+  revoke(id: string, at: number): Promise<void>;
+  /** Used on refresh-token reuse, where the safe assumption is theft. */
+  revokeAllForUser(userId: string, at: number): Promise<void>;
+  markRotated(id: string, rotatedToId: string, at: number): Promise<void>;
+}
+
+export interface AuditEntry {
+  id: string;
+  /** Null when the attempt never resolved to a tenant, e.g. a failed sign-in. */
+  organizationId: string | null;
+  actorUserId: string | null;
+  actorApiKeyId: string | null;
+  actorEmail: string | null;
+  actorName: string;
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  status: "success" | "failure" | "denied";
+  ip: string | null;
+  userAgent: string | null;
+  requestId: string | null;
+  metadata: Record<string, string>;
+  occurredAt: number;
+}
+
+/**
+ * Append-only audit trail.
+ *
+ * Writes must never fail a request: an audit sink that can take the API down
+ * with it is a liability, so implementations swallow their own errors and log
+ * them. Denied attempts are recorded as well as successful ones — the log is
+ * most useful for the requests that did not go through.
+ */
+export interface AuditLog {
+  record(entry: AuditEntry): Promise<void>;
+  list(organizationId: string, limit: number): Promise<AuditEntry[]>;
 }
