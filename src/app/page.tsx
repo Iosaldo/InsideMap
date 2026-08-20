@@ -1,53 +1,68 @@
 import type { Metadata } from "next";
-import Link from "next/link";
 import { redirect } from "next/navigation";
-import { ArrowRight, Radar } from "lucide-react";
 
+import { BusinessValue } from "@/components/landing/business-value";
+import { EnterpriseSystems } from "@/components/landing/enterprise-systems";
+import { FinalCta } from "@/components/landing/final-cta";
+import { Hero } from "@/components/landing/hero";
+import { HowItWorks } from "@/components/landing/how-it-works";
+import { IntelligenceFlow } from "@/components/landing/intelligence-flow";
+import { LandingFooter } from "@/components/landing/landing-footer";
+import { LandingNav } from "@/components/landing/landing-nav";
+import { PrismScene, PrismStage } from "@/components/landing/prism-stage";
+import { ProblemSection } from "@/components/landing/problem-section";
+import { TrustSection } from "@/components/landing/trust-section";
 import { getSession } from "@/lib/auth/server";
 
 export const metadata: Metadata = {
-  title: "Preventive Process Intelligence",
-  description: "Understand operational risk before it becomes a problem.",
+  title: { absolute: "InsideMap — Preventive Process Intelligence Platform" },
+  description:
+    "InsideMap connects to the systems that run your organisation, maps how work actually flows, detects emerging operational risk, explains what is driving it, and helps your teams test the right action before making the change.",
 };
 
 export default async function RootPage() {
   if (await getSession()) redirect("/dashboard");
 
+  // `dark landing` pins the marketing surface to the deep-field palette
+  // regardless of the visitor's system theme or the console's toggle: the page
+  // is art-directed, not a workspace the reader configures.
+  //
+  // `landing-prism` hands the substrate over to the fixed WebGL crystal behind
+  // everything, and each section declares the personality it wants the crystal
+  // to hold while the reader is in it. The order below is the argument the page
+  // makes; the crystal is the same object, changing state, all the way down.
   return (
-    <main className="flex min-h-dvh items-center bg-background px-6 py-16">
-      <div className="mx-auto w-full max-w-5xl">
-        <div className="flex items-center gap-2 text-sm font-semibold">
-          <span className="flex size-9 items-center justify-center rounded-lg border border-border bg-surface-inset">
-            <Radar className="size-5 text-primary" />
-          </span>
-          InsightOS
-        </div>
-
-        <div className="max-w-2xl py-24">
-          <p className="mb-4 text-xs font-medium uppercase tracking-[0.18em] text-primary">
-            Preventive process intelligence
-          </p>
-          <h1 className="text-4xl font-semibold tracking-tight text-foreground sm:text-6xl">
-            See operational risk before it becomes a problem.
-          </h1>
-          <p className="mt-6 max-w-xl text-base leading-7 text-muted-foreground">
-            Map your processes, detect emerging signals and simulate changes before they reach
-            your customers.
-          </p>
-          <div className="mt-8 flex flex-wrap items-center gap-4">
-            <Link
-              href="/login"
-              className="inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
-            >
-              Open console
-              <ArrowRight className="size-4" />
-            </Link>
-            <Link href="/signup" className="text-sm font-medium text-muted-foreground hover:text-foreground">
-              Create a workspace
-            </Link>
-          </div>
-        </div>
-      </div>
-    </main>
+    <div className="dark landing landing-prism min-h-dvh">
+      <PrismStage>
+        <LandingNav />
+        <main id="main">
+          <PrismScene personality="beacon">
+            <Hero />
+          </PrismScene>
+          <PrismScene personality="strain">
+            <ProblemSection />
+          </PrismScene>
+          <PrismScene personality="lattice">
+            <HowItWorks />
+          </PrismScene>
+          <PrismScene personality="signal">
+            <IntelligenceFlow />
+          </PrismScene>
+          <PrismScene personality="compound">
+            <BusinessValue />
+          </PrismScene>
+          <PrismScene personality="estate">
+            <EnterpriseSystems />
+          </PrismScene>
+          <PrismScene personality="custody">
+            <TrustSection />
+          </PrismScene>
+          <PrismScene personality="ignite">
+            <FinalCta />
+          </PrismScene>
+        </main>
+        <LandingFooter />
+      </PrismStage>
+    </div>
   );
 }

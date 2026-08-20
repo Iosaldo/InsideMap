@@ -17,10 +17,19 @@ import {
   SheetTitle,
 } from "@/components/ui/overlays";
 import { useSignals } from "@/hooks/use-insight-queries";
-import { STAGE_LABEL } from "@/mocks/processes";
 import { SEVERITY_TO_STATUS } from "@/lib/constants";
 import { formatDuration, formatNumber, formatPercent } from "@/lib/format";
 import type { ProcessDetail, ProcessNodeData } from "@/types/process";
+
+const STAGE_LABEL: Record<ProcessNodeData["stage"], string> = {
+  ingest: "Ingest",
+  validate: "Validate",
+  authorize: "Authorize",
+  execute: "Execute",
+  settle: "Settle",
+  notify: "Notify",
+  complete: "Complete",
+};
 
 /**
  * Node inspector. Opens over the graph rather than navigating away, because

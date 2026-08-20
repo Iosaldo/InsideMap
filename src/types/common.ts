@@ -1,5 +1,5 @@
 /**
- * Vocabulary shared by every domain in InsightOS.
+ * Vocabulary shared by every domain in InsideMap.
  *
  * The product makes a hard distinction between three kinds of statement:
  *   - `observed`  — something that happened and was recorded (an event, a metric)

@@ -99,7 +99,7 @@ function BrandMark() {
             <path d="M10 2.5 L10 4.75" className="stroke-primary" strokeWidth="1.5" strokeLinecap="round" />
           </svg>
         </span>
-        <span className="text-[0.8125rem] font-semibold tracking-[0.14em]">INSIGHTOS</span>
+        <span className="text-[0.8125rem] font-semibold tracking-[0.14em]">INSIDEMAP</span>
       </Link>
     </div>
   );
@@ -234,7 +234,7 @@ function UserCard() {
     try {
       await fetch("/api/auth/logout", { method: "POST" });
     } finally {
-      router.replace("/login");
+      router.replace("/");
       router.refresh();
     }
   }
@@ -296,7 +296,7 @@ export function SidebarRail({ className }: { className?: string }) {
     <aside className={cn("flex h-full w-12 shrink-0 flex-col items-center border-r border-border bg-sidebar", className)}>
       <Link
         href="/dashboard"
-        aria-label="InsightOS overview"
+        aria-label="InsideMap overview"
         className="flex h-12 shrink-0 items-center justify-center"
       >
         <svg viewBox="0 0 20 20" className="size-5" aria-hidden>

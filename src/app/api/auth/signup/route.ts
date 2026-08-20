@@ -72,7 +72,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       {
         error: {
           code: "api_unreachable",
-          message: "The InsightOS API is not reachable.",
+          message: "The InsideMap API is not reachable.",
           detail: "No account was created. Check that the API is running and try again.",
         },
       },

@@ -17,7 +17,7 @@ export default function EventsPage() {
     <PageContainer className="space-y-4">
       <PageHeader
         title="Events"
-        subtitle="Everything InsightOS has observed, in the order it happened. This is the ground truth every signal is derived from."
+        subtitle="Everything InsideMap has observed, in the order it happened. This is the ground truth every signal is derived from."
       />
       {/* useSearchParams needs a Suspense boundary during static generation. */}
       <Suspense

@@ -6,7 +6,9 @@ import {
   SESSION_COOKIE,
   SIGN_IN_PATH,
   SIGN_UP_PATH,
+  decodeAccessToken,
   readSession,
+  safeRedirect,
   signInUrl,
 } from "@/lib/auth/session";
 
@@ -20,9 +22,10 @@ import {
  *
  * This is the outer of two checks and it is the weaker one — it reads a cookie
  * and looks at an expiry, which is enough to route a person to the right place
- * but proves nothing. The `(app)` layout re-checks server-side, and the API
- * verifies the token on every request. Treating this as the security boundary
- * would be a mistake: it protects *navigation*, not data.
+ * but proves nothing. The `(app)` layout and `/onboarding` layout re-check
+ * server-side, and the API verifies the token on every request. Treating this
+ * as the security boundary would be a mistake: it protects *navigation*, not
+ * data.
  */
 
 /** Routes reachable without a session, exactly. */
@@ -57,41 +60,119 @@ const PUBLIC_PREFIXES = [
 
 export function middleware(request: NextRequest): NextResponse {
   const { pathname, search } = request.nextUrl;
-  const session = readSession(request.cookies.get(SESSION_COOKIE)?.value);
+  const path = normalizePath(pathname);
 
-  if (isPublic(pathname)) {
+  if (shouldUpgradeToHttps(request)) {
+    const secureUrl = request.nextUrl.clone();
+    secureUrl.protocol = "https:";
+    return withSecurityHeaders(NextResponse.redirect(secureUrl, 308), path);
+  }
+
+  const accessToken = request.cookies.get(SESSION_COOKIE)?.value;
+  const session = readSession(accessToken);
+
+  // Passwords must never survive in a URL. Remove credentials accidentally
+  // pasted into the login address before the page can render or redirect.
+  if (path === SIGN_IN_PATH && hasCredentialQuery(request)) {
+    const cleanUrl = request.nextUrl.clone();
+    cleanUrl.searchParams.delete("password");
+    cleanUrl.searchParams.delete("senha");
+    cleanUrl.searchParams.delete("pass");
+    cleanUrl.searchParams.delete("pwd");
+    return withSecurityHeaders(NextResponse.redirect(cleanUrl), path);
+  }
+
+  if (isPublic(path)) {
     // Someone already signed in has no business on the sign-in or sign-up
     // forms; send them to the console instead. Note that this fires on a
     // *navigation*: the sign-up page hands over its one-time credentials
     // client-side precisely so that it never re-renders through here and loses
     // them.
-    if (session && (pathname === SIGN_IN_PATH || pathname === SIGN_UP_PATH)) {
-      return NextResponse.redirect(new URL(DEFAULT_SIGNED_IN_PATH, request.url));
+    if (session && (path === SIGN_IN_PATH || path === SIGN_UP_PATH)) {
+      const destination =
+        path === SIGN_IN_PATH
+          ? safeRedirect(request.nextUrl.searchParams.get("next"))
+          : DEFAULT_SIGNED_IN_PATH;
+      return withSecurityHeaders(NextResponse.redirect(new URL(destination, request.url)), path);
     }
-    return NextResponse.next();
+    return withSecurityHeaders(NextResponse.next(), path);
   }
 
-  if (session) return NextResponse.next();
+  if (session) return withSecurityHeaders(NextResponse.next(), path);
 
   // An expired access token with a refresh cookie still present is a session
   // worth reviving, so the login page is told to try a silent refresh before
-  // asking for a password.
-  const refreshable = request.cookies.has(REFRESH_COOKIE);
+  // asking for a password. The refresh cookie is scoped to `/api` and is not
+  // sent on page navigations — an expired access cookie on the request is the
+  // same signal, because that cookie is only minted together with a refresh
+  // token.
+  const refreshable = request.cookies.has(REFRESH_COOKIE) || hasExpiredAccessToken(accessToken);
 
-  if (pathname.startsWith("/api/")) {
+  if (path.startsWith("/api/")) {
     // API routes get a status, never a redirect: a fetch that follows a 302 to
     // an HTML login page produces a parse error, which is the least useful
     // possible way to report "your session ended".
-    return NextResponse.json(
-      { error: { code: "unauthenticated", message: "Sign in to continue", refreshable } },
-      { status: 401 },
+    return withSecurityHeaders(
+      NextResponse.json(
+        { error: { code: "unauthenticated", message: "Sign in to continue", refreshable } },
+        { status: 401 },
+      ),
+      path,
     );
   }
 
-  const destination = new URL(signInUrl(`${pathname}${search}`), request.url);
+  const destination = new URL(signInUrl(`${path}${search}`), request.url);
   if (refreshable) destination.searchParams.set("resume", "1");
 
-  return NextResponse.redirect(destination);
+  return withSecurityHeaders(NextResponse.redirect(destination), path);
+}
+
+function withSecurityHeaders(response: NextResponse, pathname: string): NextResponse {
+  response.headers.set("Referrer-Policy", "no-referrer");
+  response.headers.set("X-Content-Type-Options", "nosniff");
+
+  if (process.env.NODE_ENV === "production") {
+    response.headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
+
+  if (pathname === SIGN_IN_PATH || pathname.startsWith("/api/auth/")) {
+    response.headers.set("Cache-Control", "no-store");
+  }
+
+  return response;
+}
+
+/**
+ * Upgrade only when the *browser* spoke HTTP.
+ *
+ * Platforms like Render and Vercel terminate TLS and forward HTTP to the app.
+ * `nextUrl.protocol` is therefore `http:` even on a public HTTPS URL. Treating
+ * that as a reason to redirect loops forever and makes `/login` unreachable.
+ */
+function shouldUpgradeToHttps(request: NextRequest): boolean {
+  if (process.env.NODE_ENV !== "production") return false;
+
+  const host = request.headers.get("host") ?? "";
+  if (host.startsWith("localhost") || host.startsWith("127.0.0.1")) return false;
+
+  const forwardedProto = request.headers.get("x-forwarded-proto")?.split(",", 1)[0]?.trim();
+  if (forwardedProto) return forwardedProto === "http";
+
+  return request.nextUrl.protocol === "http:";
+}
+
+function hasCredentialQuery(request: NextRequest): boolean {
+  return ["password", "senha", "pass", "pwd"].some((key) => request.nextUrl.searchParams.has(key));
+}
+
+function hasExpiredAccessToken(token: string | undefined): boolean {
+  if (!token) return false;
+  return decodeAccessToken(token) !== null;
+}
+
+function normalizePath(pathname: string): string {
+  if (pathname.length > 1 && pathname.endsWith("/")) return pathname.slice(0, -1);
+  return pathname;
 }
 
 function isPublic(pathname: string): boolean {

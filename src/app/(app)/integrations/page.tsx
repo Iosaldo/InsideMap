@@ -14,7 +14,7 @@ export default function IntegrationsPage() {
     <PageContainer className="space-y-4">
       <PageHeader
         title="Integrations"
-        subtitle="Every system InsightOS observes. Ingestion health matters as much as the data itself — a silent collector makes a process look healthy when it is simply unmeasured."
+        subtitle="Every system InsideMap observes. Ingestion health matters as much as the data itself — a silent collector makes a process look healthy when it is simply unmeasured."
       />
       <IntegrationCatalogueHint />
       <IntegrationGrid />

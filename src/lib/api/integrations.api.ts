@@ -1,7 +1,5 @@
-import { INTEGRATIONS } from "@/mocks/organization";
-import { matchesSearch } from "@/lib/utils";
 import type { Integration, IntegrationCategory } from "@/types/organization";
-import { notFound, request } from "./client";
+import { http, queryString } from "./client";
 
 export interface IntegrationQuery {
   search?: string;
@@ -9,20 +7,11 @@ export interface IntegrationQuery {
 }
 
 export function listIntegrations(query: IntegrationQuery = {}): Promise<Integration[]> {
-  return request(() =>
-    INTEGRATIONS.filter((integration) => {
-      if (query.categories?.length && !query.categories.includes(integration.category)) return false;
-      return matchesSearch(query.search, integration.name, integration.vendor, integration.description);
-    }),
-  );
+  return http<Integration[]>(`/integrations${queryString(query as Record<string, unknown>)}`);
 }
 
 export function getIntegration(id: string): Promise<Integration> {
-  return request(() => {
-    const integration = INTEGRATIONS.find((i) => i.id === id);
-    if (!integration) notFound("integration");
-    return integration;
-  });
+  return http<Integration>(`/integrations/${encodeURIComponent(id)}`);
 }
 
 /** Categories that exist in the catalogue, even when nothing is connected in them. */

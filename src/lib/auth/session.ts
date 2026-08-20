@@ -107,7 +107,18 @@ export function signInUrl(intendedPath?: string): string {
 export function isSafeRedirect(path: string): boolean {
   // Must be a root-relative path, and must not start a scheme-relative URL
   // (`//evil.example`) or carry a backslash Windows browsers normalise to one.
-  return path.startsWith("/") && !path.startsWith("//") && !path.includes("\\") && !path.includes("://");
+  if (!path.startsWith("/") || path.startsWith("//") || path.includes("\\") || path.includes("://")) {
+    return false;
+  }
+
+  const pathname = path.split("?")[0] ?? path;
+  // Sending someone back to an auth screen after they signed in is a loop, not
+  // a destination. The marketing home is public and would only bounce them
+  // onward to the console anyway.
+  if (pathname === "/" || pathname === SIGN_IN_PATH || pathname === SIGN_UP_PATH) return false;
+  if (pathname.startsWith(`${SIGN_IN_PATH}/`) || pathname.startsWith(`${SIGN_UP_PATH}/`)) return false;
+
+  return true;
 }
 
 export function safeRedirect(path: string | null | undefined): string {

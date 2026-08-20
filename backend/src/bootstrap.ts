@@ -51,7 +51,7 @@ export function configureOpenApi(app: INestApplication, basePath: string): void 
   const document = SwaggerModule.createDocument(
     app,
     new DocumentBuilder()
-      .setTitle("InsightOS API")
+      .setTitle("InsideMap API")
       .setDescription(
         "Preventive process intelligence. Events provide evidence, detectors raise " +
           "signals, and every signal carries the measurements it rests on.",

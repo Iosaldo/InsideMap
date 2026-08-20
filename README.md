@@ -1,32 +1,56 @@
-# InsightOS
+# InsideMap
 
-**Preventive Process Intelligence Platform**
+Preventive Process Intelligence Platform
 
 > Don't wait for the problem. Understand the risk before it becomes one.
 
-InsightOS observes operational events from connected systems, builds a map of an
+InsideMap observes operational events from connected systems, builds a map of an
 organisation's processes, detects emerging risk, explains what it has found,
 simulates changes before they are applied, and recommends actions with the
 evidence behind them.
 
-This repository contains the complete frontend, running against a deterministic
-in-memory dataset. No backend is required to run it.
+This repository contains the Next.js console and the NestJS API. The console
+reaches the API through its server-side proxy, while the backend supports both
+real Postgres/Redis adapters and a complete in-memory mode for local work.
 
 ---
 
 ## Getting started
 
+Install dependencies in both workspaces:
+
 ```bash
 npm install
+cd backend
+npm install
 ```
+
+For a local run without Docker, start the API in one terminal:
+
+```bash
+cd backend
+PERSISTENCE_DRIVER=memory STREAM_DRIVER=memory npm run dev
+```
+
+Start the console in another terminal:
 
 ```bash
 npm run dev
 ```
 
-Then open <http://localhost:3000>. Every route requires a session, so the app
-redirects to `/login`; start the API (`cd backend && npm run dev`) and seed an
-owner account (`npm run db:seed`) to sign in. The credentials are printed once.
+Then open <http://localhost:3000>. The API listens on
+<http://localhost:4000/api/v1> by default. Create an account at `/signup` and
+sign in; no database seed is required in memory mode. On Windows PowerShell:
+
+```powershell
+$env:PERSISTENCE_DRIVER = "memory"
+$env:STREAM_DRIVER = "memory"
+npm run dev
+```
+
+For the real stack, copy `backend/.env.example` to `backend/.env`, start
+Postgres and Redis with `docker compose -f backend/docker-compose.yml up -d`,
+then run `cd backend; npm run prisma:migrate; npm run db:seed`.
 
 | Script | Purpose |
 | --- | --- |
@@ -35,6 +59,17 @@ owner account (`npm run db:seed`) to sign in. The credentials are printed once.
 | `npm run start` | Serve the production build |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | Next.js lint |
+
+Backend commands are run from `backend/`:
+
+| Script | Purpose |
+| --- | --- |
+| `npm run dev` | API in watch mode |
+| `npm run build` | Compile the API |
+| `npm run typecheck` | TypeScript validation |
+| `npm test` | Backend unit and end-to-end tests |
+| `npm run prisma:migrate` | Apply database migrations |
+| `npm run db:seed` | Create a development owner account |
 
 ---
 
@@ -67,7 +102,7 @@ Two consequences worth calling out:
 
 The application is built around one journey, and every surface is a step in it:
 
-```
+```text
 Dashboard → detect risk → open signal → read evidence → open process
    → inspect timeline → run simulation → review recommendation
    → approve or reject → measure result
@@ -94,7 +129,7 @@ Dashboard → detect risk → open signal → read evidence → open process
 
 ## Architecture
 
-```
+```text
 src/
 ├── app/                      # App Router. Pages are thin; they compose features.
 │   ├── (app)/                # Authenticated shell (sidebar + topbar)
@@ -132,16 +167,18 @@ behind it and the permission it needs.
 ### The API boundary
 
 Components never call `fetch`. They use hooks in `hooks/use-insight-queries.ts`,
-which call modules in `lib/api/*.api.ts`, which call `request()` in
-`lib/api/client.ts`.
+which call modules in `lib/api/*.api.ts`, which use `http()` in
+`lib/api/client.ts` for connected API features. `http()` sends requests through
+`/api/proxy`; the proxy attaches the session from an httpOnly cookie and forwards
+to `INSIGHTOS_API_URL`, defaulting to `http://localhost:4000/api/v1`.
 
-Today `request()` resolves against the mock dataset. Pointing the app at a real
-REST API means changing the body of each `*.api.ts` function to call `http()`
-instead — the hooks, cache keys, optimistic updates and every component above
-them stay exactly as they are.
+The older `request()` helper and deterministic mocks remain available for
+features that have not yet been migrated to backend endpoints. This keeps an
+unfinished screen distinguishable from an API outage instead of silently
+falling back to demo data.
 
-```
-component → hook (query keys, cache) → *.api.ts → client.ts → mock | HTTP
+```text
+component → hook (query keys, cache) → *.api.ts → client.ts → proxy → API
 ```
 
 Cache keys live in one place (`lib/api/query-keys.ts`) so invalidation can target

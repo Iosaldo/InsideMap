@@ -64,7 +64,7 @@ export function CommandPalette({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="top-[18%] max-w-xl translate-y-0 overflow-hidden p-0" hideClose>
-        <DialogTitle className="sr-only">Search InsightOS</DialogTitle>
+        <DialogTitle className="sr-only">Search InsideMap</DialogTitle>
         <DialogDescription className="sr-only">
           Search across processes, signals, recommendations, events, integrations and people.
         </DialogDescription>

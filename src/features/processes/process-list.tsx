@@ -98,7 +98,7 @@ export function ProcessList() {
       {data?.length === 0 && (
         <EmptyState
           title="No processes match these filters"
-          description="Widen the status or domain filter, or clear the search to see everything InsightOS has discovered."
+          description="Widen the status or domain filter, or clear the search to see everything InsideMap has discovered."
           action={
             <Button size="sm" variant="secondary" onClick={reset}>
               Clear filters

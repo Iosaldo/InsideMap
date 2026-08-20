@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import "./config/load-env";
 
 import { Logger } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
@@ -37,6 +38,6 @@ async function bootstrap(): Promise<void> {
 }
 
 void bootstrap().catch((error: unknown) => {
-  console.error("Failed to start InsightOS worker", error);
+  console.error("Failed to start InsideMap worker", error);
   process.exit(1);
 });

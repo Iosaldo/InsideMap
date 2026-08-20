@@ -19,13 +19,22 @@ import { useAppState } from "@/hooks/use-app-state";
 import { TIME_RANGES } from "@/lib/constants";
 import { formatDateTime } from "@/lib/format";
 
+/** Greets by the reference clock's hour, not the visitor's — every viewer of a
+ *  shared dashboard should read the same "morning" the data was captured in. */
+function greetingForHour(timestamp: number) {
+  const hour = new Date(timestamp).getHours();
+  if (hour < 12) return "Good morning";
+  if (hour < 18) return "Good afternoon";
+  return "Good evening";
+}
+
 export function DashboardHeader() {
   const { timeRange, compareEnabled, toggleCompare, now, environment } = useAppState();
   const queryClient = useQueryClient();
 
   return (
     <PageHeader
-      title="Operational Intelligence"
+      title={`${greetingForHour(now)}. Here's what changed in your operation.`}
       subtitle="Understand what is happening before it becomes a problem."
       meta={
         <>

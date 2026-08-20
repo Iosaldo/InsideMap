@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import "../config/load-env";
 
 import { NestFactory } from "@nestjs/core";
 
@@ -272,7 +273,7 @@ async function main(): Promise<void> {
     console.error(
       [
         "",
-        "  InsightOS demo data generated.",
+        "  InsideMap demo data generated.",
         "",
         `  Organization    ${organization.name} (${organization.id})`,
         `  Events sent     ${ingested}${duplicates > 0 ? ` (${duplicates} absorbed as duplicates)` : ""}`,

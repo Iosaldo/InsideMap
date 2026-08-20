@@ -5,6 +5,7 @@ import { AlertTriangle, ArrowRight, Loader2, UserPlus } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { authButtonClass, authFieldClass, authLabelClass } from "@/features/auth/auth-shell";
 import { MIN_PASSWORD_LENGTH } from "@/lib/auth/session";
 
 /**
@@ -94,9 +95,9 @@ export function SignUpForm({ onCreated }: { onCreated: (created: CreatedCredenti
   }
 
   return (
-    <form onSubmit={submit} className="space-y-3" noValidate>
-      <div className="space-y-1.5">
-        <label htmlFor="organizationName" className="block text-xs font-medium">
+    <form onSubmit={submit} className="space-y-5" noValidate>
+      <div className="space-y-2">
+        <label htmlFor="organizationName" className={authLabelClass}>
           Organization
         </label>
         <Input
@@ -104,6 +105,7 @@ export function SignUpForm({ onCreated }: { onCreated: (created: CreatedCredenti
           name="organizationName"
           required
           autoFocus
+          className={authFieldClass}
           value={organizationName}
           onChange={(event) => setOrganizationName(event.target.value)}
           placeholder="Northwind Traders"
@@ -113,8 +115,8 @@ export function SignUpForm({ onCreated }: { onCreated: (created: CreatedCredenti
         </p>
       </div>
 
-      <div className="space-y-1.5">
-        <label htmlFor="name" className="block text-xs font-medium">
+      <div className="space-y-2">
+        <label htmlFor="name" className={authLabelClass}>
           Your name
         </label>
         <Input
@@ -122,13 +124,14 @@ export function SignUpForm({ onCreated }: { onCreated: (created: CreatedCredenti
           name="name"
           autoComplete="name"
           required
+          className={authFieldClass}
           value={name}
           onChange={(event) => setName(event.target.value)}
         />
       </div>
 
-      <div className="space-y-1.5">
-        <label htmlFor="email" className="block text-xs font-medium">
+      <div className="space-y-2">
+        <label htmlFor="email" className={authLabelClass}>
           Work email
         </label>
         <Input
@@ -137,14 +140,15 @@ export function SignUpForm({ onCreated }: { onCreated: (created: CreatedCredenti
           type="email"
           autoComplete="username"
           required
+          className={authFieldClass}
           value={email}
           onChange={(event) => setEmail(event.target.value)}
           placeholder="you@company.com"
         />
       </div>
 
-      <div className="space-y-1.5">
-        <label htmlFor="password" className="block text-xs font-medium">
+      <div className="space-y-2">
+        <label htmlFor="password" className={authLabelClass}>
           Password
         </label>
         <Input
@@ -153,6 +157,7 @@ export function SignUpForm({ onCreated }: { onCreated: (created: CreatedCredenti
           type="password"
           autoComplete="new-password"
           required
+          className={authFieldClass}
           value={password}
           onChange={(event) => setPassword(event.target.value)}
           aria-describedby="password-hint"
@@ -170,7 +175,7 @@ export function SignUpForm({ onCreated }: { onCreated: (created: CreatedCredenti
         <p
           role="alert"
           aria-live="polite"
-          className="flex items-start gap-2 rounded-md border border-critical-border bg-critical-bg px-2.5 py-2 text-xs text-critical"
+          className="flex items-start gap-2 rounded-md border border-critical-border bg-critical-bg px-3 py-2.5 text-[0.8125rem] text-critical"
         >
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
           <span>
@@ -186,7 +191,7 @@ export function SignUpForm({ onCreated }: { onCreated: (created: CreatedCredenti
         </p>
       )}
 
-      <Button type="submit" size="lg" className="w-full" disabled={pending || passwordTooShort}>
+      <Button type="submit" size="lg" className={authButtonClass} disabled={pending || passwordTooShort}>
         {pending ? <Loader2 className="animate-spin" /> : <UserPlus />}
         {pending ? "Creating your workspace…" : "Create account"}
       </Button>

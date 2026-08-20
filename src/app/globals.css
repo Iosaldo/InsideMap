@@ -4,7 +4,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 /* ============================================================================
-   InsightOS Design System — "Graphite & Beacon"
+  InsideMap Design System — "Graphite & Beacon"
    ----------------------------------------------------------------------------
    A cool graphite substrate with a single teal beacon accent. Colour is spent
    almost exclusively on *meaning*, never on decoration:
@@ -461,5 +461,260 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
     scroll-behavior: auto !important;
+  }
+}
+
+/* ============================================================================
+   Marketing surface — "Deep Field"
+   ----------------------------------------------------------------------------
+   The public landing page is always dark, regardless of what the visitor's OS
+   or the console's theme toggle says: it is a composed piece of art direction,
+   not a workspace the reader configures. `.landing` is applied alongside
+   `.dark`, so it inherits the full dark token set and only deepens the
+   substrate — near-black surfaces and quieter hairlines, which give the teal
+   beacon and the status colours far more room to mean something.
+
+   Scoped entirely to the landing wrapper. The console is untouched.
+   ========================================================================== */
+
+.landing {
+  color-scheme: dark;
+
+  --background: oklch(0.118 0.006 258);
+  --surface: oklch(0.148 0.007 258);
+  --surface-raised: oklch(0.178 0.008 258);
+  --surface-sunken: oklch(0.096 0.005 258);
+  --surface-inset: oklch(0.135 0.007 258);
+
+  --border: oklch(0.242 0.009 258);
+  --border-strong: oklch(0.318 0.011 258);
+  --grid-line: oklch(0.198 0.008 258);
+
+  --muted: oklch(0.19 0.008 258);
+  --muted-foreground: oklch(0.705 0.012 255);
+  --faint-foreground: oklch(0.555 0.012 255);
+
+  background-color: var(--background);
+}
+
+/* Keeps overscroll and the area behind a short page from flashing the console's
+   lighter graphite behind the marketing surface. */
+html:has(.landing),
+html:has(.landing) body {
+  background-color: oklch(0.118 0.006 258);
+}
+
+@layer components {
+  /* Hairline that fades out at both ends — used to close sections without the
+     hard full-bleed rule that makes a dark page look like a spreadsheet. */
+  .rule-fade {
+    height: 1px;
+    background: linear-gradient(
+      90deg,
+      transparent,
+      var(--border) 18%,
+      var(--border) 82%,
+      transparent
+    );
+  }
+
+  /* The one gradient on the page: a low, wide beacon glow behind the hero and
+     the closing CTA. Depth, not decoration. */
+  .beacon-glow {
+    background: radial-gradient(
+      58% 44% at 50% 0%,
+      color-mix(in oklab, var(--primary) 13%, transparent),
+      transparent 70%
+    );
+  }
+}
+
+/* Draws a connector path once, as the flow reaches it. */
+@keyframes trace-in {
+  from {
+    stroke-dashoffset: var(--trace-length, 200);
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* ============================================================================
+   Prism stage — the fixed 3D backdrop
+   ----------------------------------------------------------------------------
+   One WebGL canvas, pinned to the viewport for the whole scroll, behind every
+   section. The page paints over it in veils rather than in solid slabs, so the
+   crystal stays present from the hero to the footer instead of appearing once
+   and being buried.
+
+   Contrast is bought back in three places, deliberately: the scrim below, the
+   `.section-veil` substrate on alternating sections, and the card surfaces the
+   content already carries. No single one of them is doing all the work, which
+   is why the crystal survives at all.
+   ========================================================================== */
+
+.landing-prism {
+  /* Stop painting over the canvas. The deep-field colour still comes from
+     <html>/<body>, so overscroll and short viewports never flash. */
+  background-color: transparent;
+}
+
+/* Registered so the hue is a real number the browser can interpolate. Without
+   this the personality change snaps; with it, the whole atmosphere travels
+   round the colour wheel over a second and a half, in step with the crystal. */
+@property --scene-hue {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 186;
+}
+
+.prism-stage {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  overflow: hidden;
+  pointer-events: none;
+  transition: --scene-hue 1.5s cubic-bezier(0.22, 0.61, 0.36, 1);
+}
+
+/* Painted atmosphere. This is the layer that survives a missing GPU, a refused
+   context or `prefers-reduced-motion`, and it is the only part of the stage
+   that renders server-side — so the first paint already has the personality. */
+.prism-stage-aurora {
+  position: absolute;
+  inset: -25%;
+  background:
+    radial-gradient(
+      36% 32% at 30% 24%,
+      hsl(var(--scene-hue) 82% 56% / 0.2),
+      transparent 70%
+    ),
+    radial-gradient(
+      42% 38% at 74% 60%,
+      hsl(calc(var(--scene-hue) + 36) 72% 50% / 0.16),
+      transparent 72%
+    ),
+    radial-gradient(
+      64% 46% at 48% 104%,
+      hsl(calc(var(--scene-hue) - 28) 64% 40% / 0.15),
+      transparent 74%
+    );
+  animation: prism-drift 34s ease-in-out infinite alternate;
+}
+
+@keyframes prism-drift {
+  from {
+    transform: translate3d(-2%, -1.5%, 0) scale(1);
+  }
+  to {
+    transform: translate3d(2.5%, 2%, 0) scale(1.06);
+  }
+}
+
+.prism-stage-crystal {
+  position: absolute;
+  /* Overscanned: the crystal can travel a fifth of the viewport in any
+     direction without dragging an empty edge into frame. */
+  inset: -12%;
+  transition: transform 1.5s cubic-bezier(0.22, 0.61, 0.36, 1);
+  will-change: transform;
+}
+
+.prism-stage-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in oklab, var(--background) 80%, transparent) 0%,
+    color-mix(in oklab, var(--background) 44%, transparent) 20%,
+    color-mix(in oklab, var(--background) 44%, transparent) 76%,
+    color-mix(in oklab, var(--background) 84%, transparent) 100%
+  );
+  /* Vignette, without a fourth element to do it. */
+  box-shadow: inset 0 0 20vw 7vw color-mix(in oklab, var(--background) 62%, transparent);
+}
+
+@layer components {
+  /* The alternating substrate, translucent so the crystal reads through it.
+     Replaces the opaque `bg-surface-sunken` slab on the marketing page only. */
+  .section-veil {
+    background-color: color-mix(in oklab, var(--surface-sunken) 78%, transparent);
+  }
+}
+
+/* The scene marker: ordinal, name, and the one line that scene is making. */
+.prism-marker {
+  position: fixed;
+  left: 1.75rem;
+  bottom: 1.5rem;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  pointer-events: none;
+  font-family: var(--font-mono);
+  font-size: 0.625rem;
+  line-height: 1;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  font-variant-numeric: tabular-nums;
+}
+
+.prism-marker-index {
+  font-weight: 600;
+  color: color-mix(in oklab, var(--primary) 80%, var(--foreground));
+}
+
+.prism-marker-rule {
+  width: 1.75rem;
+  height: 1px;
+  background: var(--border-strong);
+}
+
+.prism-marker-text {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+  animation: prism-marker-in 0.7s cubic-bezier(0.22, 0.61, 0.36, 1) both;
+}
+
+.prism-marker-text b {
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+
+.prism-marker-text i {
+  font-style: normal;
+  text-transform: none;
+  letter-spacing: 0.04em;
+  color: var(--faint-foreground);
+}
+
+@keyframes prism-marker-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* Below the fold on a phone the marker competes with the CTA, and the crystal
+   is doing enough on its own. */
+@media (max-width: 40rem) {
+  .prism-marker {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prism-stage-crystal {
+    transition: none;
+  }
+  .prism-stage-aurora,
+  .prism-marker-text {
+    animation: none;
   }
 }

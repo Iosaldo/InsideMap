@@ -98,7 +98,7 @@ export function HypothesisPanel({
           <ScanSearch className="size-3.5 text-muted-foreground" />
           <CardTitle>Possible explanations</CardTitle>
         </div>
-        <InfoTooltip content="InsightOS observes correlation, not causation. These are ranked candidate explanations, each with the check that would confirm it.">
+        <InfoTooltip content="InsideMap observes correlation, not causation. These are ranked candidate explanations, each with the check that would confirm it.">
           <Badge variant="forecast" className="cursor-help gap-1">
             <CircleHelp className="size-2.5" />
             Inferred

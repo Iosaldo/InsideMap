@@ -21,7 +21,23 @@ import { API_URL, readSessionCookies } from "@/lib/auth/server";
  * authorization is "has a session cookie". Adding a surface to the console
  * should be a deliberate line in this list.
  */
-const ALLOWED_PREFIXES = ["signals", "events", "health"];
+const ALLOWED_PREFIXES = [
+  "signals",
+  "events",
+  "health",
+  "integrations",
+  "overview",
+  "processes",
+  "recommendations",
+  "simulations",
+  "organizations",
+  "members",
+  "permissions",
+  "audit",
+  "notifications",
+  "api-keys",
+  "webhooks",
+];
 
 /**
  * Single endpoints allowed beyond those prefixes.
@@ -33,6 +49,8 @@ const ALLOWED_PREFIXES = ["signals", "events", "health"];
  * how to set them.
  */
 const ALLOWED_PATHS = ["auth/me"];
+
+const PUBLIC_PATHS = new Set(["health", "health/live", "health/ready"]);
 
 const FORWARDED_REQUEST_HEADERS = ["content-type", "x-request-id"];
 
@@ -54,8 +72,10 @@ async function handle(request: NextRequest, params: Promise<{ path: string[] }>)
     );
   }
 
+  const publicPath = PUBLIC_PATHS.has(target);
+
   const { accessToken, refreshToken } = await readSessionCookies();
-  if (!accessToken && !refreshToken) {
+  if (!publicPath && !accessToken && !refreshToken) {
     return unauthenticated();
   }
 
@@ -72,7 +92,7 @@ async function handle(request: NextRequest, params: Promise<{ path: string[] }>)
     token = rotated.accessToken;
   }
 
-  let upstream = await forward(request, target, token, body);
+  let upstream = await forward(request, target, publicPath ? undefined : token, body);
 
   if (upstream.status === 401 && refreshToken && !rotated) {
     rotated = await refreshSession(refreshToken);
@@ -129,7 +149,7 @@ async function forward(
     () =>
       new Response(
         JSON.stringify({
-          error: { code: "api_unreachable", message: "The InsightOS API is not reachable." },
+          error: { code: "api_unreachable", message: "The InsideMap API is not reachable." },
         }),
         { status: 503, headers: { "content-type": "application/json" } },
       ),

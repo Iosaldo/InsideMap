@@ -6,6 +6,7 @@ import { AlertTriangle, Loader2, LogIn } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { authButtonClass, authFieldClass, authLabelClass } from "@/features/auth/auth-shell";
 import { safeRedirect } from "@/lib/auth/session";
 
 /**
@@ -114,17 +115,17 @@ export function SignInForm() {
 
   if (resuming) {
     return (
-      <p className="flex items-center gap-2 text-xs text-muted-foreground" role="status">
-        <Loader2 className="size-3.5 animate-spin" />
+      <p className="flex items-center gap-2.5 text-sm text-muted-foreground" role="status">
+        <Loader2 className="size-4 animate-spin" />
         Resuming your session…
       </p>
     );
   }
 
   return (
-    <form onSubmit={submit} className="space-y-3" noValidate>
-      <div className="space-y-1.5">
-        <label htmlFor="email" className="block text-xs font-medium">
+    <form onSubmit={submit} className="space-y-5" noValidate>
+      <div className="space-y-2">
+        <label htmlFor="email" className={authLabelClass}>
           Work email
         </label>
         <Input
@@ -134,14 +135,15 @@ export function SignInForm() {
           autoComplete="username"
           required
           autoFocus
+          className={authFieldClass}
           value={email}
           onChange={(event) => setEmail(event.target.value)}
           placeholder="you@company.com"
         />
       </div>
 
-      <div className="space-y-1.5">
-        <label htmlFor="password" className="block text-xs font-medium">
+      <div className="space-y-2">
+        <label htmlFor="password" className={authLabelClass}>
           Password
         </label>
         <Input
@@ -150,19 +152,21 @@ export function SignInForm() {
           type="password"
           autoComplete="current-password"
           required
+          className={authFieldClass}
           value={password}
           onChange={(event) => setPassword(event.target.value)}
         />
       </div>
 
       {needsOrganization && (
-        <div className="space-y-1.5">
-          <label htmlFor="organizationId" className="block text-xs font-medium">
+        <div className="space-y-2">
+          <label htmlFor="organizationId" className={authLabelClass}>
             Organization
           </label>
           <Input
             id="organizationId"
             name="organizationId"
+            className={authFieldClass}
             value={organizationId}
             onChange={(event) => setOrganizationId(event.target.value)}
             placeholder="org_…"
@@ -174,7 +178,7 @@ export function SignInForm() {
         <p
           role="alert"
           aria-live="polite"
-          className="flex items-start gap-2 rounded-md border border-critical-border bg-critical-bg px-2.5 py-2 text-xs text-critical"
+          className="flex items-start gap-2 rounded-md border border-critical-border bg-critical-bg px-3 py-2.5 text-[0.8125rem] text-critical"
         >
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
           <span>
@@ -184,7 +188,7 @@ export function SignInForm() {
         </p>
       )}
 
-      <Button type="submit" size="lg" className="w-full" disabled={pending}>
+      <Button type="submit" size="lg" className={authButtonClass} disabled={pending}>
         {pending ? <Loader2 className="animate-spin" /> : <LogIn />}
         {pending ? "Signing in…" : "Sign in"}
       </Button>

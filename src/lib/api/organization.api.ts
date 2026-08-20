@@ -1,14 +1,4 @@
-import {
-  API_KEYS,
-  AUDIT_ENTRIES,
-  NOTIFICATIONS,
-  ORGANIZATIONS,
-  PERMISSION_MATRIX,
-  TEAM_MEMBERS,
-  WEBHOOKS,
-} from "@/mocks/organization";
 import { PAGE_SIZE } from "@/lib/constants";
-import { matchesSearch } from "@/lib/utils";
 import type { Paginated, Role } from "@/types/common";
 import type {
   ApiKey,
@@ -22,7 +12,7 @@ import type {
   TeamMember,
   Webhook,
 } from "@/types/organization";
-import { http, request } from "./client";
+import { http, queryString } from "./client";
 
 /**
  * The signed-in person.
@@ -94,7 +84,7 @@ function initialsOf(name: string, email: string): string {
 }
 
 export function listOrganizations(): Promise<Organization[]> {
-  return request(() => ORGANIZATIONS);
+  return http<Organization[]>("/organizations");
 }
 
 export interface MemberQuery {
@@ -104,17 +94,11 @@ export interface MemberQuery {
 }
 
 export function listMembers(query: MemberQuery = {}): Promise<TeamMember[]> {
-  return request(() =>
-    TEAM_MEMBERS.filter((member) => {
-      if (query.roles?.length && !query.roles.includes(member.role)) return false;
-      if (query.statuses?.length && !query.statuses.includes(member.status)) return false;
-      return matchesSearch(query.search, member.name, member.email, member.team);
-    }),
-  );
+  return http<TeamMember[]>(`/members${queryString(query as Record<string, unknown>)}`);
 }
 
 export function getPermissionMatrix(): Promise<PermissionRow[]> {
-  return request(() => PERMISSION_MATRIX);
+  return http<PermissionRow[]>("/permissions");
 }
 
 export interface AuditQuery {
@@ -126,59 +110,27 @@ export interface AuditQuery {
 }
 
 export function listAuditEntries(query: AuditQuery = {}): Promise<Paginated<AuditEntry>> {
-  return request(() => {
-    const page = query.page ?? 1;
-    const pageSize = query.pageSize ?? PAGE_SIZE;
-
-    const filtered = AUDIT_ENTRIES.filter((entry) => {
-      if (query.statuses?.length && !query.statuses.includes(entry.status)) return false;
-      if (query.actors?.length && !query.actors.includes(entry.actorEmail)) return false;
-      return matchesSearch(
-        query.search,
-        entry.action,
-        entry.resource,
-        entry.actorEmail,
-        entry.actorName,
-        entry.resourceType,
-      );
-    });
-
-    const start = (page - 1) * pageSize;
-    return {
-      items: filtered.slice(start, start + pageSize),
-      total: filtered.length,
-      page,
-      pageSize,
-      hasMore: start + pageSize < filtered.length,
-    };
-  });
+  return http<Paginated<AuditEntry>>(
+    `/audit${queryString({ ...query, pageSize: query.pageSize ?? PAGE_SIZE })}`,
+  );
 }
 
 export function listNotifications(): Promise<AppNotification[]> {
-  return request(() => [...NOTIFICATIONS].sort((a, b) => b.createdAt - a.createdAt));
+  return http<AppNotification[]>("/notifications");
 }
 
 export function markNotificationRead(id: string): Promise<AppNotification[]> {
-  return request(() => {
-    const index = NOTIFICATIONS.findIndex((n) => n.id === id);
-    if (index >= 0) NOTIFICATIONS[index] = { ...NOTIFICATIONS[index], read: true };
-    return [...NOTIFICATIONS].sort((a, b) => b.createdAt - a.createdAt);
-  });
+  return http<AppNotification[]>(`/notifications/${encodeURIComponent(id)}/read`, { method: "POST" });
 }
 
 export function markAllNotificationsRead(): Promise<AppNotification[]> {
-  return request(() => {
-    NOTIFICATIONS.forEach((notification, index) => {
-      NOTIFICATIONS[index] = { ...notification, read: true };
-    });
-    return [...NOTIFICATIONS].sort((a, b) => b.createdAt - a.createdAt);
-  });
+  return http<AppNotification[]>("/notifications/read-all", { method: "POST" });
 }
 
 export function listApiKeys(): Promise<ApiKey[]> {
-  return request(() => API_KEYS);
+  return http<ApiKey[]>("/api-keys");
 }
 
 export function listWebhooks(): Promise<Webhook[]> {
-  return request(() => WEBHOOKS);
+  return http<Webhook[]>("/webhooks");
 }

@@ -163,7 +163,7 @@ function IntegrationCard({ integration }: { integration: Integration }) {
           </span>
         </DefinitionRow>
         <DefinitionRow label="Ingest lag" align="stack">
-          <InfoTooltip content="Delay between an event happening in the source system and it being available in InsightOS.">
+          <InfoTooltip content="Delay between an event happening in the source system and it being available in InsideMap.">
             <span data-numeric className={cn("cursor-help text-xs", lagging && "text-warn")}>
               {formatDuration(integration.ingestLagSeconds * 1000)}
             </span>
@@ -212,7 +212,7 @@ export function IntegrationCatalogueHint() {
         <div className="min-w-0 flex-1">
           <p className="text-xs font-medium">Looking for something that is not here?</p>
           <p className="mt-0.5 text-2xs text-muted-foreground">
-            InsightOS ingests any system that can emit webhooks or expose a polling API. Cloud providers,
+            InsideMap ingests any system that can emit webhooks or expose a polling API. Cloud providers,
             message brokers and internal services are all supported through the generic collector.
           </p>
         </div>

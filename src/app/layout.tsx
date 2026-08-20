@@ -19,12 +19,12 @@ const mono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "InsightOS · Preventive Process Intelligence",
-    template: "%s · InsightOS",
+    default: "InsideMap · Preventive Process Intelligence",
+    template: "%s · InsideMap",
   },
   description:
-    "Don't wait for the problem. Understand the risk before it becomes one. InsightOS maps your operational processes, detects emerging risk and simulates changes before you apply them.",
-  applicationName: "InsightOS",
+    "Don't wait for the problem. Understand the risk before it becomes one. InsideMap maps your operational processes, detects emerging risk and simulates changes before you apply them.",
+  applicationName: "InsideMap",
 };
 
 export const viewport: Viewport = {

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { Controller, useForm } from "react-hook-form";
@@ -105,20 +105,29 @@ export function ScenarioSimulator() {
 
   const enabledCount = levers.filter((lever) => lever.enabled).length;
 
-  // Live preview. Runs synchronously against the same model the committed run
-  // uses, so what the operator explores is what they get.
-  const preview = useMemo(() => {
-    if (!processId || enabledCount === 0) return null;
-    try {
-      return previewSimulation({
-        name: "preview",
-        processId,
-        levers,
-        createdBy: user?.email ?? "unknown",
-      });
-    } catch {
-      return null;
+  const [preview, setPreview] = useState<Awaited<ReturnType<typeof previewSimulation>> | null>(null);
+
+  useEffect(() => {
+    if (!processId || enabledCount === 0) {
+      setPreview(null);
+      return;
     }
+
+    let cancelled = false;
+    void previewSimulation({
+      name: "preview",
+      processId,
+      levers,
+      createdBy: user?.email ?? "unknown",
+    }).then((result) => {
+      if (!cancelled) setPreview(result);
+    }).catch(() => {
+      if (!cancelled) setPreview(null);
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [processId, levers, enabledCount, user?.email]);
 
   const updateLever = (id: string, patch: Partial<ScenarioLever>) =>

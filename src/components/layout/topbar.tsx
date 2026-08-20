@@ -114,7 +114,7 @@ function Breadcrumbs({ className }: { className?: string }) {
         className="flex items-center gap-1 text-faint-foreground transition-colors hover:text-foreground"
       >
         <Boxes className="size-3.5" />
-        <span className="sr-only">InsightOS</span>
+        <span className="sr-only">InsideMap</span>
       </Link>
       {crumbs.map((crumb, index) => (
         <Fragment key={crumb.href}>

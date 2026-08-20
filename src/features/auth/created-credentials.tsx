@@ -58,11 +58,11 @@ export function CreatedCredentialsPanel({ created }: { created: CreatedCredentia
         size="lg"
         className="w-full"
         onClick={() => {
-          router.replace("/dashboard");
+          router.replace("/onboarding/organization");
           router.refresh();
         }}
       >
-        Continue to the console
+        Continue
         <ArrowRight />
       </Button>
     </div>

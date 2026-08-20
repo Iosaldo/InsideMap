@@ -17,7 +17,7 @@ export default function ProcessesPage() {
     <PageContainer className="space-y-4">
       <PageHeader
         title="Process Intelligence"
-        subtitle="Every process InsightOS has discovered, ranked so the ones needing attention come first."
+        subtitle="Every process InsideMap has discovered, ranked so the ones needing attention come first."
         actions={
           <Button variant="secondary" size="sm" asChild>
             <Link href="/process-map">

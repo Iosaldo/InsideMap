@@ -1,28 +1,22 @@
-import {
-  EMERGING_RISKS,
-  EVENT_VOLUME_BUCKETS,
-  HIGH_PRIORITY_RECOMMENDATION_COUNT,
-  OPERATIONAL_HEALTH,
-  OVERVIEW_KPIS,
-} from "@/mocks/overview";
 import type { EmergingRisk, OperationalHealth } from "@/types/overview";
 import type { Metric } from "@/types/common";
-import { request } from "./client";
+import type { EventBucket } from "@/types/event";
+import { http } from "./client";
 
 export function getOverviewKpis(): Promise<Metric[]> {
-  return request(() => OVERVIEW_KPIS);
+  return http<Metric[]>("/overview/kpis");
 }
 
 export function getOperationalHealth(): Promise<OperationalHealth> {
-  return request(() => OPERATIONAL_HEALTH, { latencyFactor: 1.3 });
+  return http<OperationalHealth>("/overview/operational-health");
 }
 
 export function listEmergingRisks(): Promise<EmergingRisk[]> {
-  return request(() => EMERGING_RISKS);
+  return http<EmergingRisk[]>("/overview/emerging-risks");
 }
 
 export function getEventVolume() {
-  return request(() => EVENT_VOLUME_BUCKETS);
+  return http<EventBucket[]>("/overview/event-volume");
 }
 
-export const HIGH_PRIORITY_RECOMMENDATIONS = HIGH_PRIORITY_RECOMMENDATION_COUNT;
+export const HIGH_PRIORITY_RECOMMENDATIONS = 0;

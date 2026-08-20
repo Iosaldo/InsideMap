@@ -1,4 +1,4 @@
-# InsightOS — Backend
+# InsideMap — Backend
 
 Preventive process intelligence. The system observes operational events, detects
 degradation from evidence, and explains what it found.

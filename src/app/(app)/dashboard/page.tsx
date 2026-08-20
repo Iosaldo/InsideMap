@@ -18,19 +18,20 @@ export const metadata: Metadata = {
 /**
  * The overview is arranged to answer the product's five questions in order,
  * top to bottom: what is the state, what is going wrong, where, what was
- * observed, and what should be done about it.
+ * observed, and what should be done about it. The situation (health + risk)
+ * leads; granular KPIs are supporting detail, not the first thing read.
  */
 export default function DashboardPage() {
   return (
     <PageContainer className="space-y-5">
       <DashboardHeader />
 
-      <KpiRow />
-
       <div className="grid gap-3 xl:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
         <OperationalHealthPanel />
         <EmergingRisksPanel />
       </div>
+
+      <KpiRow />
 
       <EventVolumeStrip />
 

@@ -2,7 +2,7 @@
   "name": "insightos-backend",
   "version": "0.1.0",
   "private": true,
-  "description": "InsightOS \u2014 Preventive Process Intelligence Platform (API + workers)",
+  "description": "InsideMap — Preventive Process Intelligence Platform (API + workers)",
   "license": "MIT",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
@@ -29,11 +29,13 @@
     "@nestjs/swagger": "^11.0.0",
     "@nestjs/terminus": "^11.0.0",
     "@prisma/client": "^6.3.0",
+    "dotenv": "^17.4.1",
     "helmet": "^8.0.0",
     "ioredis": "^5.4.2",
     "nestjs-pino": "^4.3.0",
     "pino": "^9.6.0",
     "pino-http": "^10.4.0",
+    "postgres": "^3.4.9",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
     "zod": "^3.24.2"

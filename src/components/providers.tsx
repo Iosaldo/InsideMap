@@ -19,9 +19,13 @@ import { ApiError } from "@/lib/api/client";
  */
 function redirectToSignIn(): void {
   if (typeof window === "undefined") return;
-  if (window.location.pathname.startsWith("/login")) return;
 
-  const next = `${window.location.pathname}${window.location.search}`;
+  const path = window.location.pathname;
+  if (path === "/login" || path.startsWith("/login/")) return;
+  if (path === "/signup" || path.startsWith("/signup/")) return;
+  if (path === "/verify-email" || path.startsWith("/verify-email/")) return;
+
+  const next = `${path}${window.location.search}`;
   window.location.replace(`/login?next=${encodeURIComponent(next)}`);
 }
 

@@ -312,7 +312,7 @@ function DependenciesTab({ process }: { process: NonNullable<ReturnType<typeof u
     return (
       <EmptyState
         title="No dependencies mapped"
-        description="InsightOS has not observed this process calling any external system. Dependencies are discovered from event correlation, not declared manually."
+        description="InsideMap has not observed this process calling any external system. Dependencies are discovered from event correlation, not declared manually."
       />
     );
   }

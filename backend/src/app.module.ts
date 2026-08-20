@@ -30,8 +30,10 @@ import { RateLimitGuard } from "./common/guards/rate-limit.guard";
 import { HealthController } from "./modules/health/health.controller";
 import { IngestionController } from "./modules/ingestion/ingestion.controller";
 import { IngestionService } from "./modules/ingestion/ingestion.service";
+import { OverviewController } from "./modules/overview/overview.controller";
 import { EventWorkerService } from "./modules/processing/event-worker.service";
 import { ProcessingService } from "./modules/processing/processing.service";
+import { EventsController } from "./modules/events/events.controller";
 import { SignalsController } from "./modules/signals/signals.controller";
 import { ID_GENERATOR, type IdGenerator } from "./ports";
 
@@ -55,7 +57,9 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
     HealthController,
     AccountsController,
     IngestionController,
+    EventsController,
     SignalsController,
+    OverviewController,
   ],
   providers: [
     { provide: APP_GUARD, useClass: AuthenticationGuard },

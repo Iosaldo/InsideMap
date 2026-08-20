@@ -1,3 +1,5 @@
+import "../src/config/load-env";
+
 import { randomBytes } from "node:crypto";
 
 import { PrismaClient } from "@prisma/client";

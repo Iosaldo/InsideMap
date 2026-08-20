@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import "./config/load-env";
 
 import { Logger } from "@nestjs/common";
 import { NestFactory } from "@nestjs/core";
@@ -34,7 +35,7 @@ async function bootstrap(): Promise<void> {
   await app.listen(port);
 
   logger.log(
-    `InsightOS API listening on :${port}${config.get("API_BASE_PATH")} ` +
+    `InsideMap API listening on :${port}${config.get("API_BASE_PATH")} ` +
       `[persistence=${config.get("PERSISTENCE_DRIVER")} stream=${config.get("STREAM_DRIVER")}]`,
   );
 }
@@ -42,6 +43,6 @@ async function bootstrap(): Promise<void> {
 void bootstrap().catch((error: unknown) => {
   // Configuration and connection failures land here. Exiting non-zero is what
   // makes an orchestrator roll the deployment back instead of serving errors.
-  console.error("Failed to start InsightOS API", error);
+  console.error("Failed to start InsideMap API", error);
   process.exit(1);
 });

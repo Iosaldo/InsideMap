@@ -34,7 +34,7 @@ export async function POST(): Promise<NextResponse> {
     });
   } catch {
     return NextResponse.json(
-      { error: { code: "api_unreachable", message: "The InsightOS API is not reachable." } },
+      { error: { code: "api_unreachable", message: "The InsideMap API is not reachable." } },
       { status: 503 },
     );
   }
