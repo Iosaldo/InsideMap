@@ -1,4 +1,4 @@
-# InsightOS — app map
+# InsideMap — app map
 
 What exists, what backs it, and what guards it. One table per surface, so a
 question like "where does the signals console get its data, and who may see it"
@@ -6,9 +6,11 @@ is answered by reading a row rather than by grepping two codebases.
 
 Three columns matter and are kept honest:
 
-- **Data today** — `mock` means the screen renders from `src/mocks` and no API
-  call leaves the browser. Saying so is the point: a map that lists an endpoint
-  the console does not call is worse than no map.
+- **Data today** — `live` means the console calls the endpoint and the API
+  serves it. `calls, unserved` means the console calls it and the API has no
+  such route yet, so the screen renders its error state; it never falls back to
+  `src/mocks`, because an unfinished feature that looks like demo data is
+  indistinguishable from an outage.
 - **API** — the endpoint that serves (or will serve) the screen.
 - **Tables** — where the data lives once it is real.
 
@@ -16,30 +18,34 @@ Three columns matter and are kept honest:
 
 ## Console routes
 
-Every route below is protected. `src/middleware.ts` redirects an unauthenticated
-visitor to `/login`, and `src/app/(app)/layout.tsx` re-checks on the server. The
-`/login` page and the three `/api/auth/*` handlers are the only public paths.
+Every route below is protected except the four marked public. `src/middleware.ts`
+redirects an unauthenticated visitor to `/login`, and both
+`src/app/(app)/layout.tsx` and `src/app/onboarding/layout.tsx` re-check on the
+server. The public set is exactly `/`, `/login`, `/signup`, `/verify-email` and
+the `/api/auth/*` handlers.
 
 | Route | Screen | Data today | API | Tables |
 |---|---|---|---|---|
+| `/` | Landing page | **public**, static | — | — |
 | `/login` | Sign-in | live | `POST /auth/login`, `POST /auth/refresh` | `users`, `memberships`, `sessions`, `audit_log` |
-| `/signup` | Registration | **live** | **`POST /auth/signup`** | `organizations`, `users`, `memberships`, `api_keys`, `organization_settings`, `email_verification_tokens` |
-| `/verify-email` | Confirming an address | **live** | **`POST /auth/verify-email`** | `email_verification_tokens`, `users` |
-| `/dashboard` | Operational health, KPIs, emerging risks | mock | *planned* `GET /overview` | derived from `events`, `signals`, `baselines` |
-| `/processes` | Process inventory | mock | *planned* `GET /processes` | `process_configs` (+ derived metrics from `events`) |
-| `/processes/[id]` | One process: stages, dependencies, series | mock | *planned* `GET /processes/:id` | `process_configs`, `process_nodes`, `process_edges`, `process_dependencies` |
-| `/process-map` | Cross-process graph | mock | *planned* `GET /processes/graph` | `process_nodes`, `process_edges` |
-| `/events` | Event timeline and inspector | mock | *planned* `GET /events` | `events` |
-| `/signals` | Signal console | **live** | **`GET /signals`** | `signals`, `signal_evidence`, `signal_hypotheses` |
-| `/signals/[id]` | Signal detail: evidence, hypotheses | **live** | **`GET /signals/:id`**, **`/events`**, **`POST /signals/:id/acknowledge`**, **`/mute`** | `signals`, `signal_evidence`, `signal_hypotheses`, `events` |
-| `/recommendations` | Recommendation queue | mock | *planned* `GET /recommendations` | `recommendations`, `recommendation_*` |
-| `/recommendations/[id]` | Proposal, evidence, decision trail | mock | *planned* `GET /recommendations/:id` | `recommendations`, `recommendation_steps`, `recommendation_risks`, `recommendation_projected_metrics`, `recommendation_decisions`, `recommendation_signals` |
-| `/simulations` | Scenario list | mock | *planned* `GET /simulations` | `simulations` |
-| `/simulations/[id]` | Levers, projected outcome | mock | *planned* `GET /simulations/:id`, `POST /simulations` | `simulations`, `scenario_levers`, `simulation_metrics`, `simulation_node_outcomes` |
-| `/integrations` | Connected sources | mock | *planned* `GET /integrations` | `integrations`, `integration_processes`, `api_keys` |
-| `/team` | Members and the permission matrix | mock | *planned* `GET /members` | `users`, `memberships` |
-| `/audit` | Audit trail | mock | *planned* `GET /audit` | `audit_log` |
-| `/settings` | Org settings, API keys, webhooks, notifications | mock | *planned* `GET /settings` | `organization_settings`, `user_preferences`, `api_keys`, `webhook_endpoints`, `notifications` |
+| `/signup` | Registration | live | `POST /auth/signup` | `organizations`, `users`, `memberships`, `api_keys`, `organization_settings`, `email_verification_tokens` |
+| `/verify-email` | Confirming an address | live | `POST /auth/verify-email` | `email_verification_tokens`, `users` |
+| `/onboarding/organization` | Post-signup setup | `localStorage` | *planned* `PATCH /organizations` | `organization_settings` |
+| `/dashboard` | Operational health, KPIs, emerging risks | live | `GET /overview/kpis`, `/operational-health`, `/emerging-risks`, `/event-volume` | derived from `events`, `signals`, `baselines` |
+| `/processes` | Process inventory | calls, unserved | *planned* `GET /processes`, `/processes/domains` | `process_configs` (+ derived metrics from `events`) |
+| `/processes/[id]` | One process: stages, dependencies, series | calls, unserved | *planned* `GET /processes/:id` | `process_configs`, `process_nodes`, `process_edges`, `process_dependencies` |
+| `/process-map` | Cross-process graph | calls, unserved | *planned* `GET /processes/:id/graph` | `process_nodes`, `process_edges` |
+| `/events` | Event timeline and inspector | live | `GET /events`, `GET /events/:id` | `events` |
+| `/signals` | Signal console | live | `GET /signals` | `signals`, `signal_evidence`, `signal_hypotheses` |
+| `/signals/[id]` | Signal detail: evidence, hypotheses | live | `GET /signals/:id`, `/events`, `POST /signals/:id/acknowledge`, `/mute` | `signals`, `signal_evidence`, `signal_hypotheses`, `events` |
+| `/recommendations` | Recommendation queue | calls, unserved | *planned* `GET /recommendations` | `recommendations`, `recommendation_*` |
+| `/recommendations/[id]` | Proposal, evidence, decision trail | calls, unserved | *planned* `GET /recommendations/:id`, `/evidence`, `POST /:id/decision` | `recommendations`, `recommendation_steps`, `recommendation_risks`, `recommendation_projected_metrics`, `recommendation_decisions`, `recommendation_signals` |
+| `/simulations` | Scenario list | calls, unserved | *planned* `GET /simulations`, `/simulations/levers` | `simulations`, `scenario_levers` |
+| `/simulations/[id]` | Levers, projected outcome | calls, unserved | *planned* `GET /simulations/:id`, `POST /simulations`, `/simulations/preview` | `simulations`, `scenario_levers`, `simulation_metrics`, `simulation_node_outcomes` |
+| `/integrations` | Connected sources | calls, unserved | *planned* `GET /integrations`, `/integrations/:id` | `integrations`, `integration_processes`, `api_keys` |
+| `/team` | Members and the permission matrix | calls, unserved | *planned* `GET /members`, `GET /permissions` | `users`, `memberships` |
+| `/audit` | Audit trail | calls, unserved | *planned* `GET /audit` | `audit_log` |
+| `/settings` | Org settings, API keys, webhooks, notifications | calls, unserved | *planned* `GET /organizations`, `/api-keys`, `/webhooks`, `/notifications` | `organization_settings`, `user_preferences`, `api_keys`, `webhook_endpoints`, `notifications` |
 
 The permission matrix rendered on `/team` is not decoration: it is the same
 table the API enforces, defined once in
@@ -59,6 +65,9 @@ table the API enforces, defined once in
 | `POST /auth/logout` | session | user principal | Revokes server-side; the access token stops being honoured at once. |
 | `GET /auth/me` | session | user principal | Profile, role, and the permissions the API will enforce. |
 | `POST /events` | API key or session | scope `events:write` | Rate limited per tenant. |
+| `GET /events`, `GET /events/:id` | API key or session | scope `events:read` | Cursor-paginated; there is no unbounded fetch. |
+| `GET /overview/kpis`, `/operational-health`, `/emerging-risks` | API key or session | scope `signals:read` | Derived on read from events, signals and baselines — nothing is precomputed. |
+| `GET /overview/event-volume` | API key or session | scope `events:read` | |
 | `POST /webhooks/:source/:integrationId` | **HMAC signature** | valid signature | `@Public()` only in the sense that a provider cannot hold our key; `WebhookGuard` still has to be satisfied. |
 | `GET /signals` | API key or session | scope `signals:read` | |
 | `GET /signals/:id` | API key or session | scope `signals:read` | A signal in another tenant is reported absent, never forbidden. |
@@ -115,9 +124,14 @@ handler that attaches the session server-side, because the access token lives in
 an httpOnly cookie that script cannot read — which is the point of putting it
 there.
 
-The proxy carries a short allowlist (`signals`, `events`, `health`, and
-`auth/me`) rather than tunnelling everything: its only authorization is "holds a
-session cookie", and that is too weak a gate for every endpoint the API has.
+The proxy carries an explicit allowlist rather than tunnelling everything: its
+only authorization is "holds a session cookie", and that is too weak a gate for
+every endpoint the API has. It currently admits `signals`, `events`, `health`,
+`integrations`, `overview`, `processes`, `recommendations`, `simulations`,
+`organizations`, `members`, `permissions`, `audit`, `notifications`, `api-keys`
+and `webhooks`, plus the single path `auth/me`. The rest of `auth/` is
+deliberately absent: login, refresh and logout mint or rotate the cookies this
+handler only reads, and they have their own routes under `/api/auth`.
 
 When the API answers 401, the proxy rotates the refresh token and retries once.
 Rotations are remembered for a minute, keyed by the token that was spent, because
