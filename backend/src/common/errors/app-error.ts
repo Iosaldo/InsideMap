@@ -20,6 +20,7 @@ export type ErrorCode =
   | "signal_not_found"
   | "event_not_found"
   | "slug_taken"
+  | "integration_exists"
   | "email_taken"
   | "invalid_verification_token"
   | "rate_limited"
@@ -113,6 +114,18 @@ export class AppError extends Error {
       "That organization slug is already in use",
       409,
       `Choose a slug other than "${slug}".`,
+    );
+  }
+
+  static integrationExists(name: string): AppError {
+    // Expected rather than exceptional: the console offers the catalogue from a
+    // list that can be seconds stale, so two operators connecting the same
+    // vendor at once is normal traffic, not misuse.
+    return new AppError(
+      "integration_exists",
+      "That source is already connected",
+      409,
+      `${name} is already connected to this workspace. Reconnect the existing integration instead of adding a second one.`,
     );
   }
 

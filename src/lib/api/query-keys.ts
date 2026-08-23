@@ -59,6 +59,7 @@ export const queryKeys = {
     all: ["integrations"] as const,
     list: (query?: IntegrationQuery) => [...queryKeys.integrations.all, "list", query ?? {}] as const,
     detail: (id: string) => [...queryKeys.integrations.all, "detail", id] as const,
+    catalogue: () => [...queryKeys.integrations.all, "catalogue"] as const,
   },
   organization: {
     all: ["organization"] as const,

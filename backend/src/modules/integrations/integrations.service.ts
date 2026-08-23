@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+
 import { Inject, Injectable, Logger } from "@nestjs/common";
 
 import { AppError } from "../../common/errors/app-error";
@@ -18,6 +20,9 @@ import {
 } from "../../ports";
 import type { RequestOrigin } from "../auth/auth.service";
 import { ingestionLagMs } from "../../domain/events/canonical-event";
+import { CATALOGUE, findCatalogueEntry, type CatalogueEntry } from "./catalogue";
+import { ApiKeyService } from "../auth/api-key.service";
+import { AppConfigService } from "../../config/config.service";
 
 /**
  * Integrations, and their lifecycle.
@@ -60,6 +65,27 @@ export interface IntegrationView {
   settings: Record<string, unknown>;
 }
 
+export interface CatalogueView extends CatalogueEntry {
+  /** A row exists for this vendor, in any state. See `catalogue()`. */
+  connected: boolean;
+  /** The existing integration, so the console can link to it instead of offering to add it. */
+  integrationId: string | null;
+}
+
+/**
+ * The reply to connecting a source.
+ *
+ * `signingSecret` is returned here and never again — no read path carries it,
+ * and there is no endpoint that reveals it later. Losing it means rotating the
+ * credential, which is the correct trade: a secret a console can re-display is
+ * a secret sitting in every session that ever loads that screen.
+ */
+export interface CreatedIntegration {
+  integration: IntegrationView;
+  webhookUrl: string;
+  signingSecret: string;
+}
+
 export interface ConnectivityReport {
   integrationId: string;
   state: IntegrationState;
@@ -80,6 +106,8 @@ export class IntegrationsService {
     @Inject(AUDIT_LOG) private readonly audit: AuditLog,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
+    private readonly apiKeys: ApiKeyService,
+    private readonly config: AppConfigService,
   ) {}
 
   async list(
@@ -93,6 +121,137 @@ export class IntegrationsService {
     const deliveries = await this.deliveriesByVendor(organizationId, now);
 
     return integrations.map((integration) => this.toView(integration, deliveries, now));
+  }
+
+  /**
+   * The connector catalogue, marked with what this organization already has.
+   *
+   * `connected` means a row exists for that vendor in any state, not that it is
+   * currently delivering — the flag exists to stop the console offering to add a
+   * second copy of something already present, and a disconnected integration is
+   * reconnected rather than created again.
+   */
+  async catalogue(organizationId: string): Promise<CatalogueView[]> {
+    const existing = await this.integrations.list(organizationId, {});
+    const byVendor = new Map(existing.map((integration) => [integration.vendor, integration]));
+
+    return CATALOGUE.map((entry) => {
+      const match = byVendor.get(entry.vendor);
+      return {
+        vendor: entry.vendor,
+        name: entry.name,
+        category: entry.category,
+        description: entry.description,
+        connected: match !== undefined,
+        integrationId: match?.id ?? null,
+      };
+    });
+  }
+
+  /**
+   * Connects a source from the catalogue.
+   *
+   * What this can honestly do is bounded by how the platform receives data:
+   * providers push to a signed webhook, and we hold no outbound credential for
+   * them. So connecting mints the credential a delivery will authenticate with
+   * and hands back the endpoint and signing secret — the operator finishes the
+   * job at the provider. It deliberately does not call out to anyone, because a
+   * check that only reached ourselves would pass no matter what.
+   *
+   * The signing secret appears in this return value and nowhere else, ever.
+   */
+  async create(
+    organizationId: string,
+    input: { vendor: string; name?: string; externalId?: string },
+    origin: RequestOrigin,
+    actorUserId: string,
+  ): Promise<CreatedIntegration> {
+    const entry = findCatalogueEntry(input.vendor);
+    if (!entry) {
+      throw AppError.validation(
+        "Unknown connector",
+        `"${input.vendor}" is not in the catalogue. Read /integrations/catalogue for what can be connected.`,
+      );
+    }
+
+    const now = this.clock.now();
+    const credential = this.apiKeys.issue();
+    // Separate from the API key: the key authenticates our own callers, while
+    // this signs a third party's payload. One secret doing both would mean
+    // revoking a leaked provider secret also cut off first-party ingestion.
+    const webhookSecret = randomBytes(32).toString("base64url");
+    const apiKeyId = this.ids.generate("key");
+
+    const result = await this.integrations.create({
+      integration: {
+        id: this.ids.generate("int"),
+        organizationId,
+        name: input.name?.trim() || entry.name,
+        vendor: entry.vendor,
+        category: entry.category,
+        // Connected, not disconnected: the credential is live from this moment
+        // and refusing the deliveries it authenticates would be a lie. Health
+        // stays `unknown` until something actually arrives, which is the honest
+        // reading of a source nobody has sent through yet.
+        state: "connected",
+        description: entry.description,
+        externalId: input.externalId?.trim() || null,
+        apiKeyId,
+        settings: {},
+        connectedAt: now,
+        lastEventAt: null,
+        disconnectedAt: null,
+        createdAt: now,
+      },
+      apiKey: {
+        id: apiKeyId,
+        organizationId,
+        name: `${entry.name} webhook`,
+        prefix: credential.prefix,
+        hash: credential.hash,
+        // Exactly what an inbound delivery needs and nothing more. A webhook
+        // credential that could also read the organization's data would turn a
+        // leaked provider secret into a full breach.
+        scopes: ["events:write"],
+        createdAt: now,
+        webhookSecret,
+      },
+    });
+
+    if (!result.created) {
+      throw AppError.integrationExists(entry.name);
+    }
+
+    await this.recordAudit(
+      { organizationId, actorUserId, origin },
+      "integration.created",
+      result.integration.id,
+      "success",
+      { name: result.integration.name, vendor: result.integration.vendor },
+      now,
+    );
+
+    const deliveries = await this.deliveriesByVendor(organizationId, now);
+
+    return {
+      integration: this.toView(result.integration, deliveries, now),
+      webhookUrl: `${this.publicApiUrl()}/webhooks/${entry.vendor}/${credential.prefix}`,
+      signingSecret: webhookSecret,
+    };
+  }
+
+  /**
+   * The base a provider posts to.
+   *
+   * Falls back to the local bind address so development works with no extra
+   * configuration, but that value is only correct when the API is genuinely
+   * reachable there — see `PUBLIC_API_URL`.
+   */
+  private publicApiUrl(): string {
+    const configured = this.config.get("PUBLIC_API_URL");
+    if (configured) return configured.replace(/\/+$/, "");
+
+    return `http://localhost:${this.config.get("PORT")}${this.config.get("API_BASE_PATH")}`;
   }
 
   async find(organizationId: string, id: string): Promise<IntegrationView> {

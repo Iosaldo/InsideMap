@@ -301,6 +301,30 @@ export function useIntegrations(query: integrationsApi.IntegrationQuery = {}) {
   });
 }
 
+export function useCreateIntegration() {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: integrationsApi.createIntegration,
+    onSuccess: () => {
+      // Both the grid and the catalogue's `connected` flags are now stale.
+      void client.invalidateQueries({ queryKey: queryKeys.integrations.all });
+      void client.invalidateQueries({ queryKey: queryKeys.organization.audit() });
+    },
+  });
+}
+
+export function useIntegrationCatalogue(enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.integrations.catalogue(),
+    queryFn: () => integrationsApi.getCatalogue(),
+    // Only `connected` varies per organization, and that changes when an
+    // integration is added or removed — both of which invalidate this key.
+    staleTime: 5 * 60 * 1000,
+    enabled,
+  });
+}
+
 /* ---------------------------------------------------------- organization -- */
 
 export function useCurrentUser() {

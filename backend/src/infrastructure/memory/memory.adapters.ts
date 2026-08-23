@@ -25,6 +25,8 @@ import type {
   FederatedProvider,
   IntegrationCategory,
   IntegrationRecord,
+  IntegrationCreation,
+  IntegrationDraft,
   IntegrationRepository,
   IntegrationState,
   MembershipRecord,
@@ -1148,8 +1150,38 @@ export class MemorySimulationRepository implements SimulationRepository {
 export class MemoryIntegrationRepository implements IntegrationRepository {
   private readonly integrations = new Map<string, IntegrationRecord>();
 
+  /**
+   * Writes through to `MemoryApiKeyRepository` rather than holding its own copy,
+   * for the same reason provisioning does: a credential minted here has to
+   * authenticate a delivery immediately, and a private store would pass this
+   * adapter's tests while issuing webhook secrets that never worked.
+   */
+  constructor(private readonly apiKeys: MemoryApiKeyRepository) {}
+
   seed(record: IntegrationRecord): void {
     this.integrations.set(record.id, record);
+  }
+
+  async create(draft: IntegrationDraft): Promise<IntegrationCreation> {
+    const { integration, apiKey } = draft;
+
+    // Mirrors the database's `@@unique([organizationId, vendor, externalId])`,
+    // so the in-memory driver refuses the duplicate rather than quietly holding
+    // two rows the Postgres driver would have rejected.
+    const clash = [...this.integrations.values()].some(
+      (existing) =>
+        existing.organizationId === integration.organizationId &&
+        existing.vendor === integration.vendor &&
+        existing.externalId === integration.externalId,
+    );
+    if (clash) return { created: false, conflict: "vendor" };
+
+    this.apiKeys.seed({ ...apiKey, lastUsedAt: null, expiresAt: null, revokedAt: null });
+
+    const record: IntegrationRecord = { ...integration, mappedProcessIds: [] };
+    this.integrations.set(record.id, record);
+
+    return { created: true, integration: record };
   }
 
   async list(

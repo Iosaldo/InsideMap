@@ -949,7 +949,41 @@ export interface IntegrationRecord {
   createdAt: number;
 }
 
+/**
+ * An integration and the credential its deliveries will authenticate with.
+ *
+ * The two are one draft rather than two writes for the same reason an account
+ * is: an integration with no credential can never receive anything, and a
+ * credential with no integration is an orphan nothing revokes. The store
+ * decides uniqueness — `(organizationId, vendor, externalId)` — because a
+ * read-then-write races two operators connecting the same vendor at once.
+ */
+export interface IntegrationDraft {
+  integration: Omit<IntegrationRecord, "mappedProcessIds">;
+  apiKey: NewApiKey;
+}
+
+/**
+ * Outcome of connecting a source.
+ *
+ * A vendor already present is an expected answer, not an exception: the console
+ * offers the catalogue from a list that may be seconds stale, so losing the race
+ * is normal and the caller has to handle it rather than see a 500.
+ */
+export type IntegrationCreation =
+  | { created: true; integration: IntegrationRecord }
+  | { created: false; conflict: "vendor" };
+
 export interface IntegrationRepository {
+  /**
+   * Writes the integration and its credential atomically. See `IntegrationDraft`.
+   *
+   * This is the only path that accepts a `webhookSecret`; every read path blanks
+   * it, so the secret exists in a response exactly once — in the reply to this
+   * call — and can never be recovered afterwards.
+   */
+  create(draft: IntegrationDraft): Promise<IntegrationCreation>;
+
   list(
     organizationId: string,
     filters?: { states?: IntegrationState[]; categories?: IntegrationCategory[] },
