@@ -10,8 +10,13 @@ simulates changes before they are applied, and recommends actions with the
 evidence behind them.
 
 This repository contains the Next.js console and the NestJS API. The console
-reaches the API through its server-side proxy, while the backend supports both
-real Postgres/Redis adapters and a complete in-memory mode for local work.
+reaches the API through its server-side proxy, and the backend supports both real
+Postgres/Redis adapters and a complete in-memory mode for local work.
+
+**Every console surface reads from the API.** There is no mock dataset and no
+demo fallback; `src/mocks` was deleted once the last screen was migrated. A
+screen that cannot reach the API says so rather than quietly rendering invented
+numbers.
 
 ---
 
@@ -52,6 +57,12 @@ For the real stack, copy `backend/.env.example` to `backend/.env`, start
 Postgres and Redis with `docker compose -f backend/docker-compose.yml up -d`,
 then run `cd backend; npm run prisma:migrate; npm run db:seed`.
 
+Behind a transaction pooler — Supabase's port 6543, or any PgBouncer — the
+`DATABASE_URL` **must** carry `?pgbouncer=true&connection_limit=1`, and
+`DIRECT_URL` must point at the session port for migrations. Without the flag
+every query fails with `42P05: prepared statement "s1" already exists`, which is
+a total outage rather than a degradation. `backend/.env.example` explains both.
+
 | Script | Purpose |
 | --- | --- |
 | `npm run dev` | Development server |
@@ -59,24 +70,27 @@ then run `cd backend; npm run prisma:migrate; npm run db:seed`.
 | `npm run start` | Serve the production build |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | Next.js lint |
+| `npm test` | Console unit tests (Vitest) |
 
 Backend commands are run from `backend/`:
 
 | Script | Purpose |
 | --- | --- |
 | `npm run dev` | API in watch mode |
+| `npm run dev:worker` | Worker in watch mode |
 | `npm run build` | Compile the API |
 | `npm run typecheck` | TypeScript validation |
 | `npm test` | Backend unit and end-to-end tests |
 | `npm run prisma:migrate` | Apply database migrations |
 | `npm run db:seed` | Create a development owner account |
+| `npm run db:seed:demo` | Generate demo events through the real pipeline |
 
 ---
 
 ## The idea the product is built around
 
 An operations tool earns trust by being precise about *what kind of claim* it is
-making. InsightOS keeps three categories visually and structurally distinct, and
+making. InsideMap keeps three categories visually and structurally distinct, and
 that distinction drives most of the design decisions in this codebase:
 
 | Kind | Meaning | How it is rendered |
@@ -93,8 +107,7 @@ Two consequences worth calling out:
   has correlational evidence, so the UI never pretends otherwise.
 - **`unknown` is not `zero`.** A process whose collector has stopped reporting
   renders as unmeasurable — a dashed ring and an em dash — never as a healthy
-  green zero. Identity Verification in the demo dataset exists to exercise this
-  path.
+  green zero.
 
 ---
 
@@ -110,7 +123,11 @@ Dashboard → detect risk → open signal → read evidence → open process
 
 | Route | Purpose |
 | --- | --- |
-| `/dashboard` | Operational state, emerging risks, priority actions |
+| `/` | Public landing page |
+| `/login`, `/signup` | Sign in and registration |
+| `/verify-email`, `/forgot-password`, `/reset-password` | Account recovery, reachable without a session |
+| `/onboarding/organization` | First-run organisation setup |
+| `/dashboard` | Operational state, KPIs, emerging risks |
 | `/processes` | Every discovered process, ranked by health |
 | `/process-map` | React Flow topology with a step inspector |
 | `/processes/[id]` | Per-process detail across six tabs |
@@ -123,7 +140,10 @@ Dashboard → detect risk → open signal → read evidence → open process
 | `/integrations` | Connected systems and ingestion health |
 | `/team`, `/audit`, `/settings` | Administration, RBAC matrix, audit log |
 
-`⌘K` / `Ctrl+K` opens federated search across every entity type.
+`⌘K` / `Ctrl+K` opens federated search across six domains. It queries the
+server, not the query cache: typing "checkout" finds a process whether or not
+the processes page has been opened in this session, and a domain whose request
+fails is omitted from the results rather than failing the whole palette.
 
 ---
 
@@ -133,19 +153,22 @@ Dashboard → detect risk → open signal → read evidence → open process
 src/
 ├── app/                      # App Router. Pages are thin; they compose features.
 │   ├── (app)/                # Authenticated shell (sidebar + topbar)
+│   ├── api/auth/*            # Route handlers that mint and clear session cookies
+│   ├── api/proxy/[...path]/  # The console's only route to the API
 │   └── globals.css           # Design tokens — the single source of colour truth
 ├── components/
 │   ├── ui/                   # shadcn-style primitives on Radix
 │   ├── common/               # Cross-domain: status, metrics, states, filters
 │   ├── charts/               # Recharts wrappers + hand-rolled sparkline
+│   ├── landing/              # Public marketing surface
 │   └── layout/               # Shell, sidebar, topbar, command palette
 ├── features/                 # Domain UI, one folder per domain
 ├── hooks/                    # TanStack Query wrappers + app state
 ├── lib/
 │   ├── api/                  # The only place that talks to a backend
+│   ├── auth/                 # Cookie names, session helpers, permission checks
 │   ├── format.ts             # All number/date formatting
 │   └── constants.ts          # Status vocabulary, thresholds, time ranges
-├── mocks/                    # Deterministic seeded dataset
 └── types/                    # Domain models
 ```
 
@@ -156,6 +179,11 @@ unauthenticated visitor to `/login`, and `src/app/(app)/layout.tsx` re-checks on
 the server; the matcher is written as an exclusion of static assets rather than
 a list of protected pages, so a route added later is covered without anyone
 remembering to cover it.
+
+The public set is deliberately small and each entry has a reason: the landing
+page, sign-in and sign-up, and the four flows whose whole point is that the
+person cannot sign in yet — `/verify-email`, `/login/callback`,
+`/forgot-password` and `/reset-password`.
 
 Neither check is the security boundary — both decide what to render, and the API
 refuses the request either way. Session tokens live in httpOnly cookies set by
@@ -168,21 +196,25 @@ behind it and the permission it needs.
 
 Components never call `fetch`. They use hooks in `hooks/use-insight-queries.ts`,
 which call modules in `lib/api/*.api.ts`, which use `http()` in
-`lib/api/client.ts` for connected API features. `http()` sends requests through
-`/api/proxy`; the proxy attaches the session from an httpOnly cookie and forwards
-to `INSIGHTOS_API_URL`, defaulting to `http://localhost:4000/api/v1`.
-
-The older `request()` helper and deterministic mocks remain available for
-features that have not yet been migrated to backend endpoints. This keeps an
-unfinished screen distinguishable from an API outage instead of silently
-falling back to demo data.
+`lib/api/client.ts`. `http()` sends requests through `/api/proxy`; the proxy
+attaches the session from an httpOnly cookie and forwards to
+`INSIGHTOS_API_URL`, defaulting to `http://localhost:4000/api/v1`.
 
 ```text
 component → hook (query keys, cache) → *.api.ts → client.ts → proxy → API
 ```
 
+The one exception is `lib/api/auth.api.ts`, which calls `/api/auth/*` directly.
+Those handlers exist to *set* the cookies the proxy only reads, so they cannot
+go through it.
+
 Cache keys live in one place (`lib/api/query-keys.ts`) so invalidation can target
 a whole domain or a single entity without any component knowing the layout.
+
+The proxy carries an explicit allowlist rather than tunnelling everything: its
+only authorization is "holds a session cookie", which is too weak a gate for
+every endpoint the API has. Adding a console surface means adding a line to that
+list.
 
 ### Optimistic updates, deliberately asymmetric
 
@@ -191,33 +223,31 @@ stakes. Approving a recommendation does **not**: it is a consequential, audited
 decision, and showing it as done before the server agrees would be a lie in
 exactly the place where the product's credibility is decided.
 
-### Deterministic mock data
-
-Every mock value derives from a seeded PRNG (`mocks/random.ts`) and a fixed
-reference clock (`REFERENCE_NOW`), never `Math.random()` or `Date.now()`. Two
-reasons: server and client must render byte-identical output or every timestamp
-becomes a hydration mismatch, and a dataset that reshuffles on each render is
-impossible to review.
-
-All formatting is pinned to `en-GB` / `UTC` for the same reason.
-
-The dataset contains 10 processes, 138 events, 20 signals, 15 recommendations,
-5 simulations, 8 integrations, 15 members and 22 audit entries. Event traces are
-ordered so a correlation group reads as a real run — created before shipped
-before completed.
-
 ### The simulation model
 
-`lib/api/simulations.api.ts` implements a deliberately transparent model rather
-than a black box: latency responds to utilisation through a bounded M/M/1-style
-queueing term, capacity divides offered load, and structural levers apply
-multipliers derived from each step's measured contribution.
+The projection model lives in the API, in
+`backend/src/domain/simulation/queueing.ts`, and the console renders what it
+returns. `POST /simulations/preview` projects without saving, which is what makes
+the simulator respond as levers move; `POST /simulations` persists a run.
 
-It is a model, and the UI says so everywhere it renders the output — uncertainty
-bands on every projected value, an explicit assumption list beside every result,
-and hedged verdict wording. A verdict is only "unfavourable" when a step
-actually saturates or SLA risk becomes material; latency moving on its own is a
-trade-off to weigh, not a failure.
+It is an M/M/1 queue — one server, Poisson arrivals, exponential service times —
+chosen because it is *legible* rather than because it is the most accurate model
+available. Every number traces back to two observed quantities and one formula a
+reader can check. What it says in one line: as utilisation approaches 1, waiting
+time goes to infinity, and that non-linearity is the entire reason to simulate
+rather than extrapolate.
+
+The UI says it is a model everywhere it renders the output — uncertainty bands on
+every projected value, an explicit assumption list beside every result, and
+hedged verdict wording. A verdict is only "unfavourable" when a step actually
+saturates or SLA risk becomes material; latency moving on its own is a trade-off
+to weigh, not a failure.
+
+### Determinism
+
+All formatting is pinned to `en-GB` / `UTC`. Server and client must render
+byte-identical output or every timestamp becomes a hydration mismatch, and a
+locale read from the browser is exactly the kind of value the server cannot know.
 
 ---
 
@@ -263,12 +293,29 @@ pulling a chart runtime into five KPI tiles.
 
 ---
 
+## A note on the name
+
+The product was renamed from InsightOS to InsideMap. The rename covers prose and
+user-visible surfaces; it deliberately stops at identifiers that are part of a
+wire contract, because renaming those breaks live deployments for no benefit.
+Still spelled the old way, on purpose:
+
+| Identifier | Where |
+| --- | --- |
+| `insightos_session`, `insightos_refresh` | Session cookie names |
+| `iok_<prefix>_<secret>` | API key format |
+| `x-insightos-signature` | First-party webhook signature header |
+| `insightos:events` | Redis stream key |
+| `INSIGHTOS_API_URL` | Console environment variable |
+
+---
+
 ## Stack
 
 Next.js 15 (App Router) · React 19 · TypeScript · Tailwind CSS v4 ·
 shadcn/ui-style primitives on Radix · Lucide · Recharts · React Flow
 (`@xyflow/react`) · TanStack Query · TanStack Virtual · React Hook Form · Zod ·
-`next-themes` · Sonner
+`next-themes` · Sonner · Vitest
 
 `components.json` follows the standard shadcn registry convention, so components
 from external registries can be added with

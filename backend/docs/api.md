@@ -37,34 +37,59 @@ bodies never contain stack traces.
 
 | Code | Status | Meaning |
 | --- | --- | --- |
-| `validation_failed` | 400 | Query or path parameters are invalid |
+| `validation_failed` | 400 | Query, path or body parameters are invalid |
 | `unsupported_source` | 400 | No adapter registered for that source |
-| `unauthenticated` | 401 | No credential presented |
+| `clock_skew` | 400 | Event timestamp is implausibly far into the future |
+| `unauthenticated` | 401 | No credential presented, a bad sign-in, an expired session, or a user principal was required |
 | `invalid_api_key` | 401 | Key unknown, revoked or expired — deliberately indistinguishable |
 | `invalid_signature` | 401 | Webhook signature missing, stale or wrong |
 | `invalid_provisioning_token` | 401 | Provisioning token presented but wrong |
-| `permission_denied` | 403 | Credential lacks a required scope |
+| `invalid_verification_token` | 401 | Verification or reset link unknown, spent or expired |
+| `permission_denied` | 403 | Credential lacks a required scope or permission |
 | `not_found` / `signal_not_found` / `event_not_found` | 404 | Absent, or belongs to another tenant |
 | `slug_taken` | 409 | Another organization already holds that slug |
+| `email_taken` | 409 | Signup only; sign-in never discloses this |
+| `invalid_state` | 409 | Well-formed and permitted, but the resource is not in a state that allows it |
 | `payload_too_large` | 413 | Body exceeds `MAX_EVENT_PAYLOAD_BYTES` |
-| `invalid_payload` | 422 | Body does not satisfy the event schema |
-| `rate_limited` | 429 | Organization quota exceeded |
+| `invalid_payload` | 422 | Body does not satisfy the schema, or a projection was asked for with no observed baseline behind it |
+| `rate_limited` | 429 | Quota exceeded — per tenant for ingestion, per address for the public auth routes |
 | `internal_error` | 500 | Unexpected; details are logged, not returned |
+| `dependency_unavailable` | 503 | A capability is unconfigured or temporarily down. Not 500: nothing is broken and nothing about the request needs changing |
+
+Sign-in failures are all `unauthenticated`. Unknown address, wrong password and
+suspended account produce one identical code and one identical message — the
+difference is useful only to someone probing.
 
 ## Authentication
 
-Every endpoint requires a credential except `POST /auth/login`,
-`POST /auth/refresh` and the health probes. Provider webhooks take no
-first-party credential but must carry a valid signature.
+Public routes are the health probes, the account-recovery flows, and the routes
+whose purpose is to *produce* a credential: `POST /auth/login`,
+`POST /auth/refresh`, `POST /auth/signup`, `POST /auth/verify-email`,
+`POST /auth/forgot-password`, `POST /auth/reset-password` and both
+`GET /auth/oauth/:provider` legs. Provider webhooks take no first-party
+credential but must carry a valid signature.
 
 **API key** — `X-API-Key: iok_<prefix>_<secret>` (or `Authorization: Bearer`).
-Authorization comes from the scopes stored on the key: `events:write`,
-`signals:read`, `signals:write`, and the rest listed in
-`src/modules/auth/authorization.ts`.
+Authorization comes from the scopes stored on the key: `events:read`,
+`events:write`, `processes:read`, `processes:write`, `signals:read`,
+`signals:write`, `recommendations:read`, `recommendations:write`,
+`simulations:read`, `simulations:write`, `integrations:read`,
+`integrations:write`, `members:read`, `members:write`, `audit:read`,
+`api-keys:write`, `billing:write`.
 
 **Session** — `Authorization: Bearer <access token>`, from `POST /auth/login`.
 Authorization comes from the caller's role in the organization, re-read on every
 request, so a demotion or a revocation takes effect immediately.
+
+Some endpoints require a *person* and refuse a key outright: notifications,
+member management, recording a decision, and saving a simulation. Accountability
+for a commitment belongs to someone, and a key in a CI job is not one. They
+answer 401 with an explanation rather than 403.
+
+Scopes and permissions are different checks. A scope lives on the credential; a
+permission is a property of a role. An API key satisfies a permission
+requirement **only** by holding the wildcard `*` scope, which an operator has to
+grant deliberately — a key never silently inherits an administrator's rights.
 
 **Webhook signature** — for provider deliveries, which cannot hold an API key.
 The integration handle appears in the URL and the HMAC proves the body.
@@ -78,7 +103,9 @@ is a server-to-server call, and an operator token belongs nowhere near a browser
 
 ---
 
-## `POST /accounts`
+## Accounts and sessions
+
+### `POST /accounts`
 
 Create an organization and its first API key. Requires the provisioning token.
 
@@ -138,9 +165,112 @@ in which a tenant exists without a way to reach it.
 `409 slug_taken` when the slug is held by another organization. The organization
 that holds it is not described — only that the name is unavailable.
 
+### `POST /auth/signup`
+
+The same creation path, for a person rather than an operator. Public, and rate
+limited per address.
+
+```json
+{
+  "organizationName": "Northwind Traders",
+  "name": "Ada Okafor",
+  "email": "ada@northwind.example",
+  "password": "…"
+}
+```
+
+Flat rather than nested, because this is a form: one screen, four fields. It
+writes the organization, the owner, their OWNER membership, the tenant's settings
+and its first API key **in one transaction**, then issues a session. An
+organization with a key but no member would authenticate machines and lock out
+every person.
+
+A taken slug is resolved by appending a counter rather than by refusing —
+telling a customer their own company name is unavailable would be absurd.
+
+The response carries the session, and the verification token, because there is
+no mail provider to send it. Nothing claims a message was sent.
+
+### `POST /auth/login`
+
+```json
+{ "email": "ada@northwind.example", "password": "…", "organizationId": "org_…" }
+```
+
+`organizationId` is needed only by a person who belongs to more than one
+organization. Only a length bound is enforced on the password: rejecting a short
+one here would tell the caller something about the stored one.
+
+Unknown address, wrong password and suspended account produce one identical
+answer. Rate limited per address.
+
+### `POST /auth/refresh`
+
+```json
+{ "refreshToken": "…" }
+```
+
+Rotates. Re-presenting a spent token is treated as theft and revokes every
+session the account holds.
+
+### `POST /auth/logout`
+
+Session required. Revokes server-side; the access token stops being honoured at
+once.
+
+### `GET /auth/me`
+
+Profile, role, and the permissions the API will enforce — so the console gates
+on the same list the guard uses rather than a copy that can drift.
+
+### `POST /auth/verify-email` · `POST /auth/verification-link`
+
+`verify-email` takes `{ "token": "…" }` and is public: the link may be opened on
+a device where nobody is signed in. `verification-link` needs a session and
+reissues, invalidating the previous link.
+
+### `POST /auth/forgot-password` · `POST /auth/reset-password`
+
+```json
+{ "email": "ada@northwind.example" }
+```
+
+```json
+{ "token": "…", "password": "…" }
+```
+
+Both public — the person asking has, by definition, no way to sign in.
+`forgot-password` answers identically whether or not the address is registered.
+The minimum password length is enforced on reset, where a password is being set,
+and not at sign-in.
+
+Redeeming a token **revokes every session the account holds**. A reset is usually
+a response to a compromise, and leaving the attacker's session alive would defeat
+the point.
+
+With no mail provider configured the link is returned in the response for the
+console to display, and the response says it was not delivered.
+
+### `GET /auth/oauth/:provider` · `GET /auth/oauth/:provider/callback`
+
+`provider` is `google` or `github`. Both legs are public: they exist to produce a
+credential. A provider is enabled only when both its client id and secret are
+set — an id without a secret fails at the token exchange, after the person has
+already left and come back, so it is treated as not configured at all.
+
+The callback redirects to `<CONSOLE_URL>/login/callback` with the session in a
+**URL fragment**. A fragment is never transmitted to a server, which is why the
+tokens go there rather than in a query string.
+
+`emailVerified` from the provider decides whether an external identity may attach
+to an existing password account. It is never inferred and never defaulted to
+true; false results in a refusal to link, not a silent link.
+
 ---
 
-## `POST /events`
+## Ingestion
+
+### `POST /events`
 
 Ingest a first-party event. Requires `events:write`.
 
@@ -176,7 +306,7 @@ which is always taken from the credential.
 `duplicate: true` means the idempotency key was already present. Nothing is
 queued and no second effect occurs. Re-sending is safe and expected.
 
-## `POST /webhooks/:source/:integrationId`
+### `POST /webhooks/:source/:integrationId`
 
 Receive a provider delivery. `source` is one of `stripe`, `github`, `slack`,
 `generic`. `integrationId` is the non-secret handle; the signature is what
@@ -195,7 +325,19 @@ The signature must cover the **exact bytes sent**. Deliveries outside
 
 Same 202 response as `/events`.
 
-## `GET /signals`
+### `GET /events` · `GET /events/:id`
+
+Requires `events:read`. Cursor-paginated; `limit` defaults to 50 and is clamped
+to 200. Filters: `from`, `to` (epoch ms), `processId`, `sources` (CSV), `cursor`.
+
+The console derives its histogram, facet counts and an event's correlated
+siblings from these two endpoints. There is no `/events/histogram`.
+
+---
+
+## Detection
+
+### `GET /signals`
 
 List signals, severity first then recency. Requires `signals:read`.
 
@@ -209,7 +351,7 @@ List signals, severity first then recency. Requires `signals:read`.
 | `minConfidence` | 0–1 |
 | `limit` | Default 50, **max 200** — a larger value is a 400, not a silent clamp |
 
-## `GET /signals/:id`
+### `GET /signals/:id`
 
 One signal with its evidence and hypotheses. A signal belonging to another
 organization returns 404.
@@ -268,10 +410,225 @@ failed operation. The platform does not invent currency figures.
 Evidence is measured; hypotheses are inferred. They are separate fields because
 they are separate kinds of claim, and no hypothesis is ever promoted to a cause.
 
-## `POST /signals/:id/acknowledge`
+### `GET /signals/:id/events`
 
-Records operator ownership. Requires `signals:write`. Acknowledgement survives
-re-detection — the engine updates the signal in place rather than reopening it.
+The events the signal cites, resolved tenant-scoped. Compact shape — no payloads.
+
+### `POST /signals/:id/acknowledge` · `POST /signals/:id/mute`
+
+Requires `signals:write`. Acknowledgement records the acting user, or the key
+when a machine calls it, and survives re-detection — the engine updates the
+signal in place rather than reopening it. Muting suppresses without resolving;
+the condition is still tracked.
+
+---
+
+## Overview
+
+Four aggregates behind the dashboard. All read-only, all derived from `events`,
+`signals` and `process_configs` at request time — nothing here is a stored
+metric, because a stale health score is worse than none.
+
+| Endpoint | Scope | Returns |
+| --- | --- | --- |
+| `GET /overview/kpis` | `signals:read` | Headline counters and their deltas |
+| `GET /overview/operational-health` | `signals:read` | Per-domain health, with `unknown` where a collector has stopped reporting |
+| `GET /overview/emerging-risks` | `signals:read` | The signals worth looking at first |
+| `GET /overview/event-volume` | `events:read` | Volume series for the sparkline |
+
+`unknown` is a real state here, distinct from zero. A process with no recent
+events is unmeasurable, and reporting it as healthy would be a lie in the one
+place an operator most needs the truth.
+
+---
+
+## Processes
+
+Requires `processes:read` and `processes.view`.
+
+| Endpoint | Returns |
+| --- | --- |
+| `GET /processes` | The inventory, filtered and sorted |
+| `GET /processes/domains` | The domain vocabulary, for filter chips |
+| `GET /processes/options` | Id/name pairs, for pickers elsewhere |
+| `GET /processes/:id` | One process: stages, dependencies, series |
+| `GET /processes/:id/graph` | Nodes and edges for the map |
+
+`GET /processes` accepts `search`, `statuses` (CSV of `normal`, `warning`,
+`critical`, `unknown`), `domains` (CSV), `sortKey` (`name`, `healthScore`,
+`errorRatePct`, `throughputPerMin`, `volume24h`, `activeSignals`) and
+`sortDirection`.
+
+A path identifier may be an id, a slug or a scope key, and is validated against
+`^[A-Za-z0-9_:.-]+$` — which keeps a path segment from reaching a repository as
+a wildcard.
+
+---
+
+## Recommendations
+
+Reads need `recommendations:read` and `recommendations.view`.
+
+| Endpoint | Notes |
+| --- | --- |
+| `GET /recommendations` | `search`, `statuses`, `impacts`, `efforts`, `processIds`, `limit` (max 200) |
+| `GET /recommendations/:id` | The proposal, its steps, risks and projected metrics |
+| `GET /recommendations/:id/evidence` | The signals cited. Also needs `signals:read` |
+| `POST /recommendations/:id/decision` | Needs `recommendations:write`, `recommendations.approve`, and a user principal |
+
+```json
+{ "action": "approved", "note": "Agreed at the Thursday review." }
+```
+
+`action` is `approved`, `rejected`, `review-requested` or `commented`.
+
+`actor` is deliberately **not accepted**. The console sends one and the schema
+strips it silently, so the existing client keeps working while the field stops
+meaning anything — identity comes from the session and nowhere else. Taking it
+would let any caller file a decision under somebody else's name.
+
+Decisions are append-only. A rejection followed by an approval is two rows.
+
+---
+
+## Simulations
+
+Every route here returns **projections**. The response shape makes that
+unmissable: metrics carry `uncertainty`, results carry `assumptions`, and a run
+that could not be made comes back as a `failed` simulation with a stated reason
+rather than as an empty success.
+
+| Endpoint | Scope | Notes |
+| --- | --- | --- |
+| `GET /simulations` | `simulations:read` | `limit` max 200 |
+| `GET /simulations/levers` | `simulations:read` | The lever library the editor renders |
+| `GET /simulations/:id` | `simulations:read` | One stored run |
+| `POST /simulations/preview` | `simulations:read` | Projects without storing. 200, not 201 |
+| `POST /simulations` | `simulations:write` | Stores the run. User principal only |
+
+Both POST routes take the same scenario body:
+
+```json
+{
+  "processId": "checkout",
+  "name": "Black Friday load",
+  "description": "…",
+  "trafficMultiplier": 2,
+  "capacityMultiplier": 1,
+  "latencyReductionMs": 0
+}
+```
+
+`trafficMultiplier` is bounded to 0.25–5, `capacityMultiplier` to 0.5–4,
+`latencyReductionMs` to 0–2000. A caller asking for 500× traffic is not exploring
+a scenario, and the model has nothing useful to say that far outside what was
+observed.
+
+`preview` answers **422 `invalid_payload`** — "Not enough observed data to
+project from" — when the process has no observed baseline. A curve drawn from
+defaults would be indistinguishable from a real result, so it refuses rather than
+inventing one.
+
+`POST /simulations` requires a user principal. A saved run carries a `createdBy`
+and enters an audit trail; a machine writing rows attributed to nobody is worse
+than a machine that has to ask a person. A run that cannot be made is **stored**
+as a `failed` simulation carrying its reason rather than discarded — it is the
+answer to why a process has no simulations, and dropping it would make the
+refusal look like a bug.
+
+> **Known mismatch.** The console currently posts `{ name, processId, levers,
+> createdBy }`. `levers` and `createdBy` are not in this schema and zod strips
+> them, so lever changes never reach the model and every projection runs with
+> defaults. Fix in progress; the shapes above are what the API accepts today.
+
+---
+
+## Integrations
+
+Every route needs `integrations.manage`, including the reads. The list discloses
+which systems an organization has connected, which is infrastructure information
+rather than operational data.
+
+| Endpoint | Scope |
+| --- | --- |
+| `GET /integrations` (`states`, `categories` CSV filters) | `integrations:read` |
+| `GET /integrations/:id` | `integrations:read` |
+| `POST /integrations/:id/test` | `integrations:read` |
+| `POST /integrations/:id/connect` | `integrations:write` |
+| `POST /integrations/:id/disconnect` | `integrations:write` |
+| `DELETE /integrations/:id` | `integrations:write` |
+
+`states` are `connected`, `degraded`, `error`, `disconnected`; `categories` are
+`development`, `communication`, `payments`, `databases`, `cloud`,
+`productivity`.
+
+**No response from this controller contains credential material** — not the API
+key, not its digest, not the webhook signing secret, and not the credential's id
+either, because it has no use to a client and is one less thing to correlate.
+
+Credentials supplied on connect are encrypted at rest with AES-256-GCM under
+`ENCRYPTION_KEY`. Without that key set, the API refuses to boot in production
+rather than storing provider secrets in plaintext.
+
+`DELETE` answers 204. Callers behind the console proxy should note that a
+bodiless status stays bodiless.
+
+---
+
+## Organization
+
+| Endpoint | Scope | Permission |
+| --- | --- | --- |
+| `GET /organizations` | `members:read` | — |
+| `GET /members` (`search`) | `members:read` | — |
+| `POST /members` | `members:write` | `members.manage` |
+| `PATCH /members/:id` | `members:write` | `members.manage` |
+| `DELETE /members/:id` | `members:write` | `members.manage` |
+| `GET /permissions` | `members:read` | — |
+| `GET /settings` | `members:read` | — |
+| `PATCH /settings` | `members:write` | `members.manage` |
+| `GET /api-keys` | `api-keys:write` | `api-keys.manage` |
+| `GET /webhooks` | `integrations:read` | `integrations.manage` |
+| `GET /audit` | `audit:read` | `audit.view` |
+
+Invite body:
+
+```json
+{ "email": "sam@northwind.example", "name": "Sam Ali", "role": "analyst", "team": "Payments" }
+```
+
+Role change body is `{ "role": "operator" }`. Roles are `owner`, `admin`,
+`operator`, `analyst`, `viewer`.
+
+`GET /permissions` serves the role/permission matrix the guard enforces, so the
+console renders the same table the API applies rather than a copy that drifts.
+
+`PATCH /settings` accepts **only the settings that are actually enforced** —
+today, `sessionIdleMinutes` (5 minutes to 30 days). Everything else is stripped
+silently, so a console sending the whole object keeps working, but a value
+nothing honours never reaches the database and cannot be mistaken later for a
+control that was configured.
+
+`GET /audit` accepts `search`, `actions` (CSV), `statuses` (CSV of `success`,
+`failure`, `denied`), `from`, `to`, `limit` (max 200) and `cursor`.
+
+**There is no route that writes to the audit log.** Its append-only property is
+protected by there being no handler, not by a check somebody could relax.
+
+---
+
+## Notifications
+
+| Endpoint | Notes |
+| --- | --- |
+| `GET /notifications` | The caller's inbox |
+| `POST /notifications/read-all` | Marks everything read |
+| `POST /notifications/:id/read` | Marks one read |
+
+User principal only — a machine has no inbox. Notifications are addressed to a
+person when personal and to the tenant when not.
+
+---
 
 ## Health
 
@@ -282,20 +639,16 @@ re-detection — the engine updates the signal in place rather than reopening it
 | `GET /health/ready` | Readiness. Probes dependencies; 503 when not ready |
 
 Liveness deliberately has no dependency checks: wiring them in turns a brief
-database blip into a rolling restart of every replica.
+database blip into a rolling restart of every replica. A readiness failure logs
+its reason rather than returning it — the endpoint is public, and what is broken
+is not something an unauthenticated caller needs told.
 
 ---
 
-## Frontend integration notes
+## Notes for console work
 
-The console currently runs on mock data behind `src/lib/api/client.ts`. Two small
-deltas when switching it to this API:
-
-1. **Error shape.** `http()` reads `code` and `detail` at the top level; this API
-   nests them under `error` per the specification. Adjust the parse in
-   `client.ts`.
-2. **Success shape.** The frontend's `DataEnvelope` expects `generatedAt` at the
-   top level; here it is `meta.generatedAt`.
-
-Both are single-line changes in that one file, which is exactly what its
-transport boundary was designed for.
+The console never calls this API from the browser. It calls `/api/proxy/<path>`,
+which attaches the session server-side from an httpOnly cookie and forwards. The
+proxy carries an allowlist; adding a surface to the console means adding a line
+to it. `docs/app-map.md` in the repository root covers the proxy, the cookies and
+the refresh-rotation behaviour.
