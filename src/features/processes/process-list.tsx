@@ -160,7 +160,7 @@ function ProcessCard({ process }: { process: ProcessSummary }) {
         <Stat
           label="Error rate"
           value={unknown ? "—" : formatPercent(process.errorRatePct, { decimals: 1 })}
-          tone={process.errorRatePct > 1 ? "warn" : undefined}
+          tone={(process.errorRatePct ?? 0) > 1 ? "warn" : undefined}
         />
         <div>
           <dt className="eyebrow">SLA</dt>
@@ -255,7 +255,7 @@ function ProcessTable({ processes }: { processes: ProcessSummary[] }) {
                   <td
                     className={cn(
                       "px-3 py-2 text-right numeric",
-                      process.errorRatePct > 1 && "text-warn",
+                      (process.errorRatePct ?? 0) > 1 && "text-warn",
                     )}
                   >
                     {unknown ? "—" : formatPercent(process.errorRatePct, { decimals: 1 })}

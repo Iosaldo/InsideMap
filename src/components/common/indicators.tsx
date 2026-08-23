@@ -260,7 +260,23 @@ export function UncertaintyValue({
 
 /* -------------------------------------------------------------- sla meter -- */
 
-export function SlaMeter({ value, target = 99 }: { value: number; target?: number }) {
+/**
+ * SLA compliance against its target.
+ *
+ * A null value means no target was declared, or nothing was measured against
+ * one. That is not a breach — rendering it as 0% would invent one — so the
+ * meter shows an empty track and an em dash instead.
+ */
+export function SlaMeter({ value, target = 99 }: { value: number | null; target?: number }) {
+  if (value === null) {
+    return (
+      <div className="flex items-center gap-2">
+        <div className="h-1 w-16 rounded-full border border-dashed border-border-strong" />
+        <span className="text-xs text-faint-foreground">—</span>
+      </div>
+    );
+  }
+
   const breaching = value < target;
   return (
     <div className="flex items-center gap-2">

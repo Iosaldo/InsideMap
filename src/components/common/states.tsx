@@ -4,8 +4,11 @@ import Link from "next/link";
 import {
   AlertTriangle,
   CloudOff,
+  Hourglass,
   Lock,
+  PlugZap,
   RefreshCw,
+  RotateCcw,
   SearchX,
   SignalLow,
   type LucideIcon,
@@ -137,6 +140,96 @@ export function ErrorState({
     return <PermissionDeniedState detail={error.detail} className={className} compact={compact} />;
   }
 
+  if (error instanceof ApiError && error.isNotFound) {
+    return (
+      <StateShell
+        icon={SearchX}
+        title="This resource was not found"
+        description={error.detail ?? error.message}
+        className={className}
+        compact={compact}
+      >
+        <Button size="sm" variant="ghost" asChild>
+          <Link href="/dashboard">Back to overview</Link>
+        </Button>
+      </StateShell>
+    );
+  }
+
+  /**
+   * A conflict means somebody else moved this while it was on screen.
+   *
+   * Retrying the same request would just lose again, so the action offered is
+   * to reload — which is the only thing that can actually resolve it.
+   */
+  if (error instanceof ApiError && error.isConflict) {
+    return (
+      <StateShell
+        icon={RotateCcw}
+        tone="warn"
+        title="This changed while you were looking at it"
+        description={
+          error.detail ??
+          "Someone else updated it. Reload to see the current state before trying again."
+        }
+        className={className}
+        compact={compact}
+      >
+        {onRetry && (
+          <Button size="sm" variant="secondary" onClick={onRetry}>
+            <RefreshCw />
+            Reload
+          </Button>
+        )}
+      </StateShell>
+    );
+  }
+
+  /**
+   * Rate limited. Offering a Retry button here invites the person to keep
+   * hitting the same wall, so the guidance is to wait and the button is not
+   * shown.
+   */
+  if (error instanceof ApiError && error.isRateLimited) {
+    return (
+      <StateShell
+        icon={Hourglass}
+        tone="warn"
+        title="Too many requests"
+        description={error.detail ?? "Wait a moment before trying this again."}
+        className={className}
+        compact={compact}
+      />
+    );
+  }
+
+  /**
+   * A dependency is unavailable — 503. Nothing the person did is wrong and
+   * nothing they can change will fix it, so the message says what is missing
+   * rather than asking them to try harder.
+   */
+  if (error instanceof ApiError && error.isDependencyUnavailable) {
+    return (
+      <StateShell
+        icon={PlugZap}
+        tone="warn"
+        title="This capability is unavailable"
+        description={
+          error.detail ?? "A service this screen depends on is not configured or not responding."
+        }
+        className={className}
+        compact={compact}
+      >
+        {onRetry && (
+          <Button size="sm" variant="secondary" onClick={onRetry}>
+            <RefreshCw />
+            Try again
+          </Button>
+        )}
+      </StateShell>
+    );
+  }
+
   const message =
     error instanceof ApiError
       ? (error.detail ?? error.message)
@@ -162,6 +255,17 @@ export function ErrorState({
       <Button size="sm" variant="ghost" asChild>
         <Link href="/dashboard">Back to overview</Link>
       </Button>
+
+      {/*
+        The request id, where the API gave one. Without it "it failed" is
+        unactionable for the person reporting it and for whoever reads the logs;
+        with it, both are talking about the same request.
+      */}
+      {error instanceof ApiError && error.requestId && (
+        <p className="mt-2 w-full text-2xs text-faint-foreground">
+          Reference <span data-numeric className="font-mono">{error.requestId}</span>
+        </p>
+      )}
     </StateShell>
   );
 }

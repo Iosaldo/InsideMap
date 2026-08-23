@@ -76,7 +76,7 @@ export function ProcessNodePanel({
               )}
             </div>
           </div>
-          <HealthScore score={node.healthScore} status={node.status} />
+          <HealthScore score={node.healthScore ?? null} status={node.status} />
         </SheetHeader>
 
         <SheetBody className="space-y-5 px-5 py-4">
@@ -93,7 +93,7 @@ export function ProcessNodePanel({
                 {unknown ? (
                   <Muted />
                 ) : (
-                  <span className={node.errorRatePct > 1 ? "text-warn" : undefined}>
+                  <span className={(node.errorRatePct ?? 0) > 1 ? "text-warn" : undefined}>
                     {formatPercent(node.errorRatePct, { decimals: 2 })}
                   </span>
                 )}
@@ -102,7 +102,9 @@ export function ProcessNodePanel({
                 {unknown ? <Muted /> : `${formatNumber(node.throughputPerMin, { compact: true })}/min`}
               </DefinitionRow>
               <DefinitionRow label="Share of duration">
-                {process && !unknown
+                {/* Needs both halves measured: a share of a duration nobody
+                    timed is not a small share, it is no answer at all. */}
+                {node.latencyMs != null && process?.avgDurationMs != null && !unknown
                   ? formatPercent((node.latencyMs / Math.max(1, process.avgDurationMs)) * 100, {
                       decimals: 0,
                     })
@@ -126,7 +128,7 @@ export function ProcessNodePanel({
                       {dependency.kind.replace("-", " ")}
                     </span>
                     <span data-numeric className="w-12 shrink-0 text-right text-2xs text-muted-foreground">
-                      {dependency.latencyMs > 0 ? formatDuration(dependency.latencyMs) : "—"}
+                      {(dependency.latencyMs ?? 0) > 0 ? formatDuration(dependency.latencyMs) : "—"}
                     </span>
                   </li>
                 ))}

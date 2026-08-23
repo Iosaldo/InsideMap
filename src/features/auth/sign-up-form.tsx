@@ -6,6 +6,8 @@ import { AlertTriangle, ArrowRight, Loader2, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { authButtonClass, authFieldClass, authLabelClass } from "@/features/auth/auth-shell";
+import { signUp } from "@/lib/api/auth.api";
+import { ApiError } from "@/lib/api/client";
 import { MIN_PASSWORD_LENGTH } from "@/lib/auth/session";
 
 /**
@@ -50,45 +52,36 @@ export function SignUpForm({ onCreated }: { onCreated: (created: CreatedCredenti
     setFailure(null);
 
     try {
-      const response = await fetch("/api/auth/signup", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ organizationName, name, email, password }),
+      const created = await signUp({ organizationName, name, email, password });
+
+      onCreated({
+        organizationName: created.organization?.name ?? organizationName,
+        apiKey: created.apiKey,
+        webhookSecret: created.webhookSecret,
+        emailVerification: created.emailVerification,
       });
 
-      const body = (await response.json().catch(() => ({}))) as {
-        data?: CreatedCredentials & { organization?: { name?: string } };
-        error?: { code?: string; message?: string; detail?: string };
-      };
-
-      if (response.ok && body.data) {
-        onCreated({
-          organizationName: body.data.organization?.name ?? organizationName,
-          apiKey: body.data.apiKey,
-          webhookSecret: body.data.webhookSecret,
-          emailVerification: body.data.emailVerification,
-        });
-
-        /**
-         * Deliberately no `router.refresh()` here.
-         *
-         * Signup sets the session cookies, and the middleware sends a signed-in
-         * visitor away from this page — so re-rendering it would redirect to the
-         * console and take the API key, which exists exactly once, with it. The
-         * credentials panel is client-side and needs no server round trip; the
-         * person leaves by clicking Continue, once they have copied what they
-         * need.
-         */
+      /**
+       * Deliberately no `router.refresh()` here.
+       *
+       * Signup sets the session cookies, and the middleware sends a signed-in
+       * visitor away from this page — so re-rendering it would redirect to the
+       * console and take the API key, which exists exactly once, with it. The
+       * credentials panel is client-side and needs no server round trip; the
+       * person leaves by clicking Continue, once they have copied what they
+       * need.
+       */
+    } catch (error) {
+      if (!(error instanceof ApiError)) {
+        setFailure({ message: "The console could not reach the sign-up service." });
         return;
       }
 
       setFailure({
-        message: body.error?.message ?? "The account could not be created.",
-        detail: body.error?.detail,
-        suggestSignIn: body.error?.code === "email_taken",
+        message: error.isRateLimited ? "Too many attempts from this address." : error.message,
+        detail: error.isRateLimited ? "Wait a minute before trying again." : error.detail,
+        suggestSignIn: error.code === "email_taken",
       });
-    } catch {
-      setFailure({ message: "The console could not reach the sign-up service." });
     } finally {
       setPending(false);
     }

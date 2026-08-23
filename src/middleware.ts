@@ -36,6 +36,14 @@ const PUBLIC_PATHS = new Set<string>([
   // Followed from a link, possibly on a device that has never signed in — the
   // token in the URL is the credential, so a session must not be required.
   "/verify-email",
+  // Where the OAuth round trip lands. It arrives holding a session in the URL
+  // fragment and has not established one yet, so gating it on a cookie would
+  // bounce the very request that is about to create one.
+  "/login/callback",
+  // Both halves of password recovery: the person asking has, by definition, no
+  // way to sign in.
+  "/forgot-password",
+  "/reset-password",
 ]);
 
 /**
@@ -55,6 +63,11 @@ const PUBLIC_PREFIXES = [
   "/api/auth/verify-email",
   "/api/auth/refresh",
   "/api/auth/logout",
+  // Exchanges tokens the API already issued for cookies. It is how a session
+  // begins, so it cannot require one.
+  "/api/auth/session",
+  "/api/auth/forgot-password",
+  "/api/auth/reset-password",
   "/api/proxy",
 ];
 
@@ -167,7 +180,8 @@ function hasCredentialQuery(request: NextRequest): boolean {
 
 function hasExpiredAccessToken(token: string | undefined): boolean {
   if (!token) return false;
-  return decodeAccessToken(token) !== null;
+  const claims = decodeAccessToken(token);
+  return claims !== null && claims.exp * 1000 <= Date.now();
 }
 
 function normalizePath(pathname: string): string {

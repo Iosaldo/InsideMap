@@ -276,7 +276,7 @@ function NotificationsButton() {
   const { data: notifications } = useNotifications();
   const { now } = useAppState();
   const markAllRead = useMarkAllNotificationsRead();
-  const unread = notifications?.filter((n) => !n.read).length ?? 0;
+  const unread = notifications?.filter((n) => n.readAt === null).length ?? 0;
 
   return (
     <Popover>
@@ -325,7 +325,7 @@ function NotificationsButton() {
                       href={notification.href}
                       className={cn(
                         "flex gap-2.5 px-3 py-2.5 transition-colors hover:bg-accent/60",
-                        !notification.read && "bg-primary-muted/25",
+                        notification.readAt === null && "bg-primary-muted/25",
                       )}
                     >
                       <Icon className={cn("mt-0.5 size-3.5 shrink-0", NOTIFICATION_TONE[notification.kind])} />
@@ -336,10 +336,10 @@ function NotificationsButton() {
                         </p>
                         <p className="mt-1 text-2xs text-faint-foreground">
                           {formatRelative(notification.createdAt, now)}
-                          {notification.processName && ` · ${notification.processName}`}
+                          
                         </p>
                       </div>
-                      {!notification.read && (
+                      {notification.readAt === null && (
                         <span aria-label="Unread" className="mt-1 size-1.5 shrink-0 rounded-full bg-primary" />
                       )}
                     </Link>

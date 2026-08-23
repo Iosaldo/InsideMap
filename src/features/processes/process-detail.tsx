@@ -223,9 +223,16 @@ function OverviewTab({ process }: { process: NonNullable<ReturnType<typeof usePr
             </CardHeader>
             <CardContent className="p-3">
               <MetricChart
-                series={[{ key: chart.title, label: chart.title, data: chart.series, color: chart.color }]}
+                series={[
+                  { key: chart.title, label: chart.title, data: chart.series ?? [], color: chart.color },
+                ]}
                 unit={chart.unit}
-                threshold={chart.threshold}
+                // Only drawn when the target it marks is actually declared.
+                threshold={
+                  chart.threshold && chart.threshold.value != null
+                    ? { value: chart.threshold.value, label: chart.threshold.label }
+                    : undefined
+                }
                 height={168}
               />
             </CardContent>
@@ -253,14 +260,14 @@ function OverviewTab({ process }: { process: NonNullable<ReturnType<typeof usePr
                         ? "bg-warn"
                         : "bg-chart-1",
                   )}
-                  style={{ width: `${Math.max(1, stage.sharePct)}%` }}
+                  style={{ width: `${Math.max(1, stage.sharePct ?? 0)}%` }}
                 />
               </div>
               <span data-numeric className="w-12 shrink-0 text-right text-xs text-muted-foreground">
                 {stage.sharePct}%
               </span>
               <span data-numeric className="w-16 shrink-0 text-right text-xs font-medium">
-                {stage.avgMs > 0 ? formatDuration(stage.avgMs) : "—"}
+                {(stage.avgMs ?? 0) > 0 ? formatDuration(stage.avgMs) : "—"}
               </span>
             </div>
           ))}
@@ -347,7 +354,7 @@ function DependenciesTab({ process }: { process: NonNullable<ReturnType<typeof u
                 </span>
               </DefinitionRow>
               <DefinitionRow label="Observed latency">
-                {dependency.latencyMs > 0 ? formatDuration(dependency.latencyMs) : "—"}
+                {(dependency.latencyMs ?? 0) > 0 ? formatDuration(dependency.latencyMs) : "—"}
               </DefinitionRow>
             </dl>
           </CardContent>

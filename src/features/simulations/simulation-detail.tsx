@@ -27,7 +27,7 @@ export function SimulationDetail({ simulationId }: { simulationId: string }) {
     <div className="space-y-4">
       <PageHeader
         title={simulation.name}
-        subtitle={simulation.description}
+        subtitle={simulation.description ?? undefined}
         meta={
           <>
             <Badge variant="outline" className="capitalize">
@@ -45,7 +45,7 @@ export function SimulationDetail({ simulationId }: { simulationId: string }) {
             </span>
             <span className="flex items-center gap-1 font-mono text-2xs text-faint-foreground">
               <User className="size-3" />
-              {simulation.createdBy}
+              {simulation.createdByName}
             </span>
           </>
         }
@@ -118,7 +118,7 @@ export function SimulationDetail({ simulationId }: { simulationId: string }) {
                 )}
                 <DefinitionRow label="Runtime">{simulation.runtimeSeconds}s</DefinitionRow>
                 <DefinitionRow label="Created by">
-                  <span className="font-mono text-2xs">{simulation.createdBy}</span>
+                  <span className="font-mono text-2xs">{simulation.createdByName}</span>
                 </DefinitionRow>
               </dl>
             </CardContent>

@@ -2,11 +2,14 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
+import Link from "next/link";
 import { AlertTriangle, Loader2, LogIn } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { authButtonClass, authFieldClass, authLabelClass } from "@/features/auth/auth-shell";
+import { refreshSession, signIn } from "@/lib/api/auth.api";
+import { ApiError } from "@/lib/api/client";
 import { safeRedirect } from "@/lib/auth/session";
 
 /**
@@ -54,12 +57,10 @@ export function SignInForm() {
 
     void (async () => {
       try {
-        const response = await fetch("/api/auth/refresh", { method: "POST" });
-        if (response.ok) {
-          router.replace(next);
-          router.refresh();
-          return;
-        }
+        await refreshSession();
+        router.replace(next);
+        router.refresh();
+        return;
       } catch {
         // Fall through to the form; the visitor can still sign in by hand.
       }
@@ -73,41 +74,33 @@ export function SignInForm() {
     setFailure(null);
 
     try {
-      const response = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email,
-          password,
-          organizationId: organizationId.trim() || undefined,
-        }),
+      await signIn({
+        email,
+        password,
+        organizationId: organizationId.trim() || undefined,
       });
 
-      if (response.ok) {
-        router.replace(next);
-        router.refresh();
+      router.replace(next);
+      router.refresh();
+    } catch (error) {
+      if (!(error instanceof ApiError)) {
+        setFailure({ message: "The console could not reach the sign-in service." });
         return;
       }
-
-      const body = (await response.json().catch(() => ({}))) as {
-        error?: { code?: string; message?: string; detail?: string };
-      };
 
       // The API asks for an organization when the account belongs to several.
       // That is a prompt, not a failure, so the field appears rather than an
       // error the visitor cannot act on.
-      if (body.error?.code === "validation_failed" && /organization/i.test(body.error.detail ?? "")) {
+      if (error.code === "validation_failed" && /organization/i.test(error.detail ?? "")) {
         setNeedsOrganization(true);
-        setFailure({ message: "Choose which organization to sign in to.", detail: body.error.detail });
+        setFailure({ message: "Choose which organization to sign in to.", detail: error.detail });
         return;
       }
 
       setFailure({
-        message: body.error?.message ?? "Sign-in failed.",
-        detail: body.error?.detail,
+        message: error.isRateLimited ? "Too many sign-in attempts." : error.message,
+        detail: error.isRateLimited ? "Wait a minute before trying again." : error.detail,
       });
-    } catch {
-      setFailure({ message: "The console could not reach the sign-in service." });
     } finally {
       setPending(false);
     }
@@ -143,9 +136,17 @@ export function SignInForm() {
       </div>
 
       <div className="space-y-2">
-        <label htmlFor="password" className={authLabelClass}>
-          Password
-        </label>
+        <div className="flex items-baseline justify-between gap-3">
+          <label htmlFor="password" className={authLabelClass}>
+            Password
+          </label>
+          <Link
+            href="/forgot-password"
+            className="text-2xs text-muted-foreground hover:text-primary hover:underline"
+          >
+            Forgot password?
+          </Link>
+        </div>
         <Input
           id="password"
           name="password"

@@ -15,14 +15,32 @@ const compactNumber = new Intl.NumberFormat(LOCALE, {
   maximumFractionDigits: 1,
 });
 
+/**
+ * What an unavailable measurement looks like.
+ *
+ * The numeric formatters accept null and undefined and render this, so a value
+ * the platform could not observe reaches the screen as visibly absent. The
+ * alternative — coercing to 0 at the call site — is how "we have no data" turns
+ * into "the value is zero", which for an error rate or a health score is a
+ * different and confident claim.
+ */
+export const UNKNOWN_DISPLAY = "—";
+
+/** Numeric input that may legitimately be unavailable. */
+export type Measurable = number | null | undefined;
+
+function isUnavailable(value: Measurable): value is null | undefined {
+  return value === null || value === undefined;
+}
+
 const plainNumber = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 0 });
 const preciseNumber = new Intl.NumberFormat(LOCALE, {
   minimumFractionDigits: 1,
   maximumFractionDigits: 1,
 });
 
-export function formatNumber(value: number, opts?: { compact?: boolean; decimals?: number }) {
-  if (!Number.isFinite(value)) return "—";
+export function formatNumber(value: Measurable, opts?: { compact?: boolean; decimals?: number }) {
+  if (isUnavailable(value) || !Number.isFinite(value)) return UNKNOWN_DISPLAY;
   if (opts?.compact && Math.abs(value) >= 10_000) return compactNumber.format(value);
   if (opts?.decimals != null) {
     return new Intl.NumberFormat(LOCALE, {
@@ -44,7 +62,8 @@ export function formatCurrency(money: Money, opts?: { compact?: boolean }) {
   }).format(money.amount);
 }
 
-export function formatPercent(value: number, opts?: { decimals?: number; signed?: boolean }) {
+export function formatPercent(value: Measurable, opts?: { decimals?: number; signed?: boolean }) {
+  if (isUnavailable(value) || !Number.isFinite(value)) return UNKNOWN_DISPLAY;
   const decimals = opts?.decimals ?? 1;
   const formatted = new Intl.NumberFormat(LOCALE, {
     minimumFractionDigits: decimals,
@@ -54,8 +73,8 @@ export function formatPercent(value: number, opts?: { decimals?: number; signed?
   return `${formatted}%`;
 }
 
-export function formatDuration(ms: number) {
-  if (!Number.isFinite(ms)) return "—";
+export function formatDuration(ms: Measurable) {
+  if (isUnavailable(ms) || !Number.isFinite(ms)) return UNKNOWN_DISPLAY;
   if (ms < 1) return `${(ms * 1000).toFixed(0)}µs`;
   if (ms < 1000) return `${Math.round(ms)}ms`;
   if (ms < 60_000) return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)}s`;
@@ -69,11 +88,13 @@ export function formatDuration(ms: number) {
   return m ? `${h}h ${m}m` : `${h}h`;
 }
 
-export function formatMinutes(minutes: number) {
+export function formatMinutes(minutes: Measurable) {
+  if (isUnavailable(minutes)) return UNKNOWN_DISPLAY;
   return formatDuration(minutes * 60_000);
 }
 
-export function formatMetric(value: number, unit: MetricUnit, currency: Money["currency"] = "EUR") {
+export function formatMetric(value: Measurable, unit: MetricUnit, currency: Money["currency"] = "EUR") {
+  if (isUnavailable(value)) return UNKNOWN_DISPLAY;
   switch (unit) {
     case "ms":
       return formatDuration(value);
@@ -95,7 +116,8 @@ export function formatMetric(value: number, unit: MetricUnit, currency: Money["c
   }
 }
 
-export function formatBytes(bytes: number) {
+export function formatBytes(bytes: Measurable) {
+  if (isUnavailable(bytes)) return UNKNOWN_DISPLAY;
   const units = ["B", "KB", "MB", "GB", "TB"];
   let v = bytes;
   let i = 0;
@@ -172,7 +194,8 @@ export function formatRelative(ts: number, now: number) {
   return formatDate(ts);
 }
 
-export function formatSignedPercent(fraction: number, decimals = 1) {
+export function formatSignedPercent(fraction: Measurable, decimals = 1) {
+  if (isUnavailable(fraction)) return UNKNOWN_DISPLAY;
   return formatPercent(fraction * 100, { decimals, signed: true });
 }
 

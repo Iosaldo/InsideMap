@@ -4,6 +4,9 @@ import { useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { AlertTriangle, CheckCircle2, Loader2 } from "lucide-react";
 
+import { verifyEmail } from "@/lib/api/auth.api";
+import { ApiError } from "@/lib/api/client";
+
 /**
  * Redeems a verification token.
  *
@@ -30,25 +33,15 @@ export function VerifyEmail() {
 
     void (async () => {
       try {
-        const response = await fetch("/api/auth/verify-email", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ token }),
-        });
-
-        if (response.ok) {
-          setState("verified");
-          return;
-        }
-
-        const body = (await response.json().catch(() => ({}))) as {
-          error?: { detail?: string; message?: string };
-        };
+        await verifyEmail(token);
+        setState("verified");
+      } catch (error) {
         setState("failed");
-        setDetail(body.error?.detail ?? body.error?.message ?? null);
-      } catch {
-        setState("failed");
-        setDetail("The console could not reach the verification service.");
+        setDetail(
+          error instanceof ApiError
+            ? (error.detail ?? error.message)
+            : "The console could not reach the verification service.",
+        );
       }
     })();
   }, [token]);

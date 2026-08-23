@@ -2,20 +2,22 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import { toast } from "sonner";
 import {
   AlertTriangle,
   ArrowUpRight,
   Copy,
   KeyRound,
+  Loader2,
   ShieldCheck,
   Trash2,
   Webhook,
 } from "lucide-react";
-import { toast } from "sonner";
 
 import { CopyableCode } from "@/components/common/json-viewer";
 import { DefinitionRow, SectionHeader } from "@/components/common/page-header";
-import { ErrorState, RowSkeleton } from "@/components/common/states";
+import { CardSkeleton, ErrorState, RowSkeleton } from "@/components/common/states";
+import { Can } from "@/components/common/can";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -29,7 +31,14 @@ import {
   SelectValue,
 } from "@/components/ui/overlays";
 import { useAppState } from "@/hooks/use-app-state";
-import { useApiKeys, useOrganizations, useWebhooks } from "@/hooks/use-insight-queries";
+import {
+  useApiKeys,
+  useOrganizations,
+  useSettings,
+  useUpdateSettings,
+  useWebhooks,
+} from "@/hooks/use-insight-queries";
+import { ApiError } from "@/lib/api/client";
 import { formatDate, formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
@@ -80,10 +89,10 @@ export function GeneralSettings() {
           </div>
         </CardContent>
         <div className="flex justify-end gap-2 border-t border-border px-4 py-2.5">
-          <Button variant="ghost" size="sm">
+          <Button variant="ghost" size="sm" disabled>
             Discard
           </Button>
-          <Button size="sm" onClick={() => toast.success("Organization settings saved")}>
+          <Button size="sm" disabled title="Organization settings are not available in the API yet">
             Save changes
           </Button>
         </div>
@@ -163,33 +172,34 @@ function DataRetentionCard() {
 export function SecuritySettings() {
   return (
     <div className="space-y-4">
+      <SessionTimeoutCard />
+
       <Card>
         <CardHeader>
           <div className="flex items-center gap-2">
-            <ShieldCheck className="size-3.5 text-ok" />
-            <CardTitle>Authentication</CardTitle>
+            <ShieldCheck className="size-3.5 text-faint-foreground" />
+            <CardTitle>Not yet available</CardTitle>
           </div>
+          <span className="text-2xs text-faint-foreground">Shown for transparency</span>
         </CardHeader>
         <CardContent className="divide-y divide-border p-0">
+          {/*
+            Listed and visibly inert rather than omitted. An administrator
+            evaluating InsideMap needs to know these controls do not exist yet;
+            a screen that simply hid them would let somebody assume the platform
+            enforces things it does not.
+          */}
           <ToggleRow
             title="Enforce SSO"
-            description="Require every member to authenticate through the configured SAML provider. Password sign-in is disabled."
-            defaultChecked
-            meta="SAML · Okta"
+            description="Would require every member to authenticate through a SAML provider. No SAML integration exists yet."
           />
           <ToggleRow
             title="Require multi-factor authentication"
-            description="Members without a second factor are blocked at sign-in until they enrol."
-            defaultChecked
+            description="Would block members without a second factor. There is no enrolment flow yet, so switching this on would lock everybody out."
           />
           <ToggleRow
             title="Restrict access by IP range"
-            description="Only allow sessions originating from the configured corporate ranges."
-          />
-          <ToggleRow
-            title="Automatic session expiry"
-            description="End inactive sessions after 8 hours."
-            defaultChecked
+            description="Would refuse sessions from outside the configured ranges. Not implemented."
           />
         </CardContent>
       </Card>
@@ -197,6 +207,100 @@ export function SecuritySettings() {
       <ApiKeysCard />
       <WebhooksCard />
     </div>
+  );
+}
+
+/**
+ * The one security setting that currently does something.
+ *
+ * The API returns an `enforced` list with every settings response, and this
+ * card renders only from that — so if the backend stops enforcing the timeout,
+ * or starts enforcing something else, the console follows without a change
+ * here.
+ */
+function SessionTimeoutCard() {
+  const { data, isLoading, error, refetch } = useSettings();
+  const update = useUpdateSettings();
+  const [draft, setDraft] = useState<string>("");
+
+  const enforced = data?.enforced.includes("sessionIdleMinutes") ?? false;
+  const current = data?.sessionIdleMinutes;
+  const value = draft === "" ? String(current ?? "") : draft;
+  const parsed = Number(value);
+  const invalid = !Number.isFinite(parsed) || parsed < 5 || parsed > 60 * 24 * 30;
+  const changed = current !== undefined && parsed !== current;
+
+  if (isLoading) return <CardSkeleton height={160} />;
+  if (error) return <ErrorState error={error} onRetry={() => refetch()} compact />;
+  if (!data) return null;
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center gap-2">
+          <ShieldCheck className="size-3.5 text-ok" />
+          <CardTitle>Session timeout</CardTitle>
+        </div>
+        <span className="text-2xs text-ok">Enforced</span>
+      </CardHeader>
+
+      <CardContent className="space-y-3 p-4">
+        <p className="max-w-prose text-2xs leading-relaxed text-muted-foreground">
+          A session unused for longer than this is refused at its next refresh
+          and revoked. Somebody who leaves a tab open over a weekend signs in
+          again on Monday.
+        </p>
+
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="session-idle">Idle minutes</Label>
+            <Input
+              id="session-idle"
+              type="number"
+              min={5}
+              max={60 * 24 * 30}
+              value={value}
+              onChange={(event) => setDraft(event.target.value)}
+              aria-invalid={invalid}
+              className="w-32"
+              disabled={!enforced}
+            />
+          </div>
+
+          <Can permission="members.manage">
+            <Button
+              size="sm"
+              disabled={!changed || invalid || update.isPending}
+              onClick={() =>
+                update.mutate(
+                  { sessionIdleMinutes: parsed },
+                  {
+                    onSuccess: () => {
+                      setDraft("");
+                      toast.success("Session timeout updated");
+                    },
+                    onError: (mutationError) =>
+                      toast.error("Not saved", {
+                        description:
+                          mutationError instanceof ApiError
+                            ? (mutationError.detail ?? mutationError.message)
+                            : undefined,
+                      }),
+                  },
+                )
+              }
+            >
+              {update.isPending && <Loader2 className="animate-spin" />}
+              {update.isPending ? "Saving…" : "Save"}
+            </Button>
+          </Can>
+        </div>
+
+        {invalid && (
+          <p className="text-2xs text-critical">Between 5 minutes and 30 days.</p>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 
@@ -211,7 +315,7 @@ function ToggleRow({
   defaultChecked?: boolean;
   meta?: string;
 }) {
-  const [checked, setChecked] = useState(Boolean(defaultChecked));
+  const checked = Boolean(defaultChecked);
 
   return (
     <div className="flex items-start gap-4 px-4 py-3">
@@ -224,15 +328,11 @@ function ToggleRow({
       </div>
       <Switch
         checked={checked}
-        onCheckedChange={(value) => {
-          setChecked(value);
-          toast.success(`${title} ${value ? "enabled" : "disabled"}`, {
-            description: "This change is recorded in the audit log.",
-          });
-        }}
+        disabled
         aria-label={title}
         className="mt-0.5"
       />
+      <span className="sr-only">This setting is not available in the API yet.</span>
     </div>
   );
 }
@@ -250,11 +350,8 @@ function ApiKeysCard() {
         </div>
         <Button
           size="xs"
-          onClick={() =>
-            toast.info("Create API key", {
-              description: "The secret is shown once at creation and never again.",
-            })
-          }
+          disabled
+          title="API key creation is not available in the API yet"
         >
           Create key
         </Button>
@@ -280,7 +377,7 @@ function ApiKeysCard() {
                   <div className="mt-1 flex flex-wrap items-center gap-2">
                     <CopyableCode value={`${key.prefix}••••••••••••`} />
                     <span className="text-2xs text-faint-foreground">
-                      created {formatDate(key.createdAt)} by {key.createdBy}
+                      created {formatDate(key.createdAt)} by {key.prefix}
                     </span>
                   </div>
                 </div>
@@ -305,13 +402,10 @@ function ApiKeysCard() {
                 <Button
                   variant="ghost"
                   size="icon-sm"
+                  disabled
                   aria-label={`Revoke ${key.name}`}
                   className="text-muted-foreground hover:text-critical"
-                  onClick={() =>
-                    toast.warning(`${key.name} would be revoked`, {
-                      description: "Any integration using this key stops working immediately.",
-                    })
-                  }
+                  title="API key revocation is not available in the API yet"
                 >
                   <Trash2 />
                 </Button>
@@ -335,7 +429,12 @@ function WebhooksCard() {
           <Webhook className="size-3.5 text-muted-foreground" />
           <CardTitle>Webhooks</CardTitle>
         </div>
-        <Button size="xs" variant="secondary" onClick={() => toast.info("Add webhook endpoint")}>
+        <Button
+          size="xs"
+          variant="secondary"
+          disabled
+          title="Webhook creation is not available in the API yet"
+        >
           Add endpoint
         </Button>
       </CardHeader>
@@ -361,21 +460,28 @@ function WebhooksCard() {
 
               <div className="text-right">
                 <p className="eyebrow">Success rate</p>
-                <p
-                  data-numeric
-                  className={cn(
-                    "text-xs font-medium",
-                    webhook.successRatePct < 95 ? "text-critical" : "text-ok",
-                  )}
-                >
-                  {webhook.successRatePct.toFixed(1)}%
-                </p>
+                {/* Derived from the two counters, and withheld entirely when the
+                    webhook has never fired — 0% success for something that has
+                    never been tried is a claim, not a measurement. */}
+                {webhook.deliverySuccess + webhook.deliveryFailure === 0 ? (
+                  <p className="text-xs font-medium text-faint-foreground">—</p>
+                ) : (
+                  <p
+                    data-numeric
+                    className={cn(
+                      "text-xs font-medium",
+                      successRateOf(webhook) < 95 ? "text-critical" : "text-ok",
+                    )}
+                  >
+                    {successRateOf(webhook).toFixed(1)}%
+                  </p>
+                )}
               </div>
 
               <div className="text-right">
                 <p className="eyebrow">Last delivery</p>
                 <p className="text-2xs text-muted-foreground">
-                  {formatRelative(webhook.lastDeliveryAt, now)}
+                  {webhook.lastDeliveryAt === null ? "—" : formatRelative(webhook.lastDeliveryAt, now)}
                 </p>
               </div>
 
@@ -459,11 +565,8 @@ export function DangerZone() {
             <Button
               variant="danger"
               size="sm"
-              onClick={() =>
-                toast.error("Workspace deletion requires owner confirmation", {
-                  description: "Only an owner can start this, and it requires typing the workspace name.",
-                })
-              }
+              disabled
+              title="Workspace deletion is not available in the API yet"
             >
               <Trash2 />
               Delete workspace
@@ -476,7 +579,12 @@ export function DangerZone() {
           title="Export all data"
           description="A complete archive of events, processes, signals, recommendations and audit records."
           actions={
-            <Button variant="outline" size="sm" onClick={() => toast.success("Full export queued")}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled
+              title="Data export is not available in the API yet"
+            >
               <Copy />
               Request export
             </Button>
@@ -485,4 +593,16 @@ export function DangerZone() {
       </CardContent>
     </Card>
   );
+}
+
+
+/**
+ * Delivery success as a percentage of attempts.
+ *
+ * Computed here rather than stored: the API keeps two counters because a stored
+ * percentage cannot be updated concurrently without losing writes.
+ */
+function successRateOf(webhook: { deliverySuccess: number; deliveryFailure: number }): number {
+  const attempts = webhook.deliverySuccess + webhook.deliveryFailure;
+  return attempts === 0 ? 0 : (webhook.deliverySuccess / attempts) * 100;
 }

@@ -1,19 +1,18 @@
-import { REFERENCE_NOW } from "@/lib/constants";
 import type { DataEnvelope } from "@/types/common";
 
 /**
  * The single transport boundary.
  *
- * Two paths live here, and which one an `*.api.ts` module uses is how you tell,
- * without running anything, whether a screen is real yet:
+ * Every `*.api.ts` module now goes through `http()`, which calls the real API
+ * via the console's own proxy. There is deliberately no fallback path: an
+ * endpoint the API does not serve yet fails loudly as a 404 rather than
+ * resolving to plausible-looking data, because a screen that renders invented
+ * numbers is indistinguishable from one that works — and this product exists to
+ * point out exactly that class of mistake.
  *
- *  - `http()` calls the API through the console's own proxy. Signals use it.
- *  - `request()` resolves the in-memory mock dataset. Everything else uses it.
- *
- * The split is deliberate and temporary. Hiding it behind one function that
- * silently falls back to mocks would make an empty screen and a broken API
- * indistinguishable, which is the failure this product is supposed to be good at
- * pointing out.
+ * The console's own `/api/auth/*` routes are the one exception and live in
+ * `auth.api.ts`: they exist precisely to keep tokens on the server and set
+ * httpOnly cookies, so routing them through the proxy would defeat them.
  */
 
 /**
@@ -25,15 +24,29 @@ import type { DataEnvelope } from "@/types/common";
  */
 export const API_BASE_URL = "/api/proxy";
 
+/**
+ * Every failure the console can surface, in one shape.
+ *
+ * `code` is the API's own stable identifier and is what callers branch on; the
+ * message is for people and may be reworded. `requestId` is carried so a person
+ * looking at an error on screen can quote something an operator can find in the
+ * logs — without which "it failed" is unactionable for both of them.
+ */
 export class ApiError extends Error {
   constructor(
     message: string,
     readonly status: number,
     readonly code: string,
     readonly detail?: string,
+    readonly requestId?: string,
   ) {
     super(message);
     this.name = "ApiError";
+  }
+
+  /** The session is gone or expired. Recoverable by signing in again. */
+  get isUnauthenticated() {
+    return this.status === 401;
   }
 
   get isPermissionDenied() {
@@ -43,54 +56,25 @@ export class ApiError extends Error {
   get isNotFound() {
     return this.status === 404;
   }
-}
 
-export function notFound(resource: string): never {
-  throw new ApiError(`${resource} not found`, 404, "not_found", `No ${resource} matched the request.`);
-}
-
-export function permissionDenied(action: string): never {
-  throw new ApiError(
-    "You do not have permission to perform this action",
-    403,
-    "permission_denied",
-    `Your role does not include ${action}. An owner or admin can grant it.`,
-  );
-}
-
-/** Simulated round-trip so loading and skeleton states are exercised in development. */
-const MOCK_LATENCY_MS = process.env.NODE_ENV === "development" ? 220 : 60;
-
-function delay(ms: number) {
-  if (ms <= 0) return Promise.resolve();
-  return new Promise<void>((resolve) => setTimeout(resolve, ms));
-}
-
-/**
- * Resolve a value as if it came from the network.
- *
- * `latencyFactor` lets heavier endpoints (event search, simulation runs) feel
- * heavier, which is what makes the loading states worth designing.
- */
-export async function request<T>(
-  resolver: () => T | Promise<T>,
-  options: { latencyFactor?: number; signal?: AbortSignal } = {},
-): Promise<T> {
-  const { latencyFactor = 1, signal } = options;
-  await delay(MOCK_LATENCY_MS * latencyFactor);
-
-  if (signal?.aborted) {
-    throw new ApiError("Request aborted", 499, "aborted");
+  /** The resource moved under the caller — reload and try again. */
+  get isConflict() {
+    return this.status === 409;
   }
 
-  return resolver();
-}
+  get isRateLimited() {
+    return this.status === 429;
+  }
 
-export function envelope<T>(
-  data: T,
-  partial?: DataEnvelope<T>["partial"],
-): DataEnvelope<T> {
-  return { data, partial, generatedAt: REFERENCE_NOW };
+  /** Nothing is broken; a capability is unconfigured or temporarily down. */
+  get isDependencyUnavailable() {
+    return this.status === 503;
+  }
+
+  /** True when retrying the identical request could plausibly succeed. */
+  get isRetryable() {
+    return this.status === 0 || this.status === 429 || this.status >= 500;
+  }
 }
 
 /** The API's success shape. Every endpoint returns it; see backend envelope.ts. */
@@ -105,7 +89,7 @@ interface SuccessEnvelope<T> {
 }
 
 interface ErrorEnvelope {
-  error?: { code?: string; message?: string; detail?: string };
+  error?: { code?: string; message?: string; detail?: string; requestId?: string };
 }
 
 /**
@@ -141,17 +125,19 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
     let code = "request_failed";
     let message = response.statusText || "Request failed";
     let detail: string | undefined;
+    let requestId: string | undefined;
 
     try {
       const body = (await response.json()) as ErrorEnvelope;
       code = body.error?.code ?? code;
       message = body.error?.message ?? message;
       detail = body.error?.detail;
+      requestId = body.error?.requestId;
     } catch {
       // Non-JSON error body; the status alone has to carry the meaning.
     }
 
-    throw new ApiError(message, response.status, code, detail);
+    throw new ApiError(message, response.status, code, detail, requestId);
   }
 
   if (response.status === 204) return undefined as T;

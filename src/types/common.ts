@@ -13,6 +13,19 @@ export type Assertion = "observed" | "detected" | "projected";
 
 export type HealthStatus = "normal" | "warning" | "critical" | "unknown";
 
+/**
+ * Why the platform declines to report a measurement.
+ *
+ * Lives here because every domain needs it and they must all mean the same
+ * thing by it. The two cases are never merged: a source that has never reported
+ * is being set up, while one that reported and stopped has something broken
+ * now, and an operator acts differently on each.
+ *
+ * A value of `null` alongside one of these is the shape the whole API uses to
+ * say "unknown". Zero is never used for that — a real zero is a measurement.
+ */
+export type UnknownReason = "no_events_observed" | "collector_stopped_reporting";
+
 export type Severity = "low" | "medium" | "high" | "critical";
 
 export type Trend = "up" | "down" | "flat";

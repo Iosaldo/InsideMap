@@ -26,12 +26,18 @@ export interface DecisionInput {
   id: string;
   action: DecisionRecord["action"];
   note?: string;
-  actor: string;
 }
 
-export function recordDecision({ id, action, note, actor }: DecisionInput): Promise<Recommendation> {
+/**
+ * Files a decision.
+ *
+ * Deliberately sends no actor. The API derives it from the session and refuses
+ * to read one from the body — an audit trail whose author the caller can choose
+ * is worse than none, because it is believed.
+ */
+export function recordDecision({ id, action, note }: DecisionInput): Promise<Recommendation> {
   return http<Recommendation>(`/recommendations/${encodeURIComponent(id)}/decision`, {
     method: "POST",
-    body: JSON.stringify({ action, note, actor }),
+    body: JSON.stringify({ action, note }),
   });
 }

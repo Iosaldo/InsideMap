@@ -46,6 +46,8 @@ import {
   useRecordDecision,
 } from "@/hooks/use-insight-queries";
 import { formatCurrency, formatDateTime, formatMetric, formatRange } from "@/lib/format";
+import { hasPermission } from "@/lib/auth/permissions";
+import { ApiError } from "@/lib/api/client";
 import { cn } from "@/lib/utils";
 import type { DecisionRecord } from "@/types/recommendation";
 
@@ -70,12 +72,16 @@ export function RecommendationDetail({ recommendationId }: { recommendationId: s
             <Badge variant={status.variant}>{status.label}</Badge>
             <ImpactIndicator impact={recommendation.impact} />
             <Badge variant="outline">{recommendation.category}</Badge>
-            <Link
-              href={`/processes/${recommendation.processId}`}
-              className="text-2xs text-muted-foreground hover:text-primary hover:underline"
-            >
-              {recommendation.processName}
-            </Link>
+            {recommendation.processId ? (
+              <Link
+                href={`/processes/${recommendation.processId}`}
+                className="text-2xs text-muted-foreground hover:text-primary hover:underline"
+              >
+                {recommendation.processName}
+              </Link>
+            ) : (
+              <span className="text-2xs text-faint-foreground">{recommendation.processName}</span>
+            )}
             <span className="text-2xs text-faint-foreground">
               Generated {formatDateTime(recommendation.createdAt)} UTC
             </span>
@@ -91,7 +97,13 @@ export function RecommendationDetail({ recommendationId }: { recommendationId: s
             </Button>
           ) : (
             <Button variant="secondary" size="sm" asChild>
-              <Link href={`/simulations?process=${recommendation.processId}`}>
+              <Link
+                href={
+                  recommendation.processId
+                    ? `/simulations?process=${recommendation.processId}`
+                    : "/simulations"
+                }
+              >
                 <FlaskConical />
                 Run a simulation
               </Link>
@@ -392,11 +404,15 @@ function DecisionActions({
   const recordDecision = useRecordDecision();
   const [pendingAction, setPendingAction] = useState<DecisionRecord["action"] | null>(null);
   const [note, setNote] = useState("");
+  const canDecide = hasPermission(user, "recommendations.approve");
 
   const submit = () => {
     if (!pendingAction) return;
     recordDecision.mutate(
-      { id: recommendationId, action: pendingAction, note: note.trim() || undefined, actor: user?.email ?? "unknown" },
+      // No `actor`: the API takes the acting identity from the session and
+      // ignores anything sent here, because a decision filed under a name the
+      // client chose is an audit trail that can be forged.
+      { id: recommendationId, action: pendingAction, note: note.trim() || undefined },
       {
         onSuccess: () => {
           toast.success(`Recommendation ${ACTION_LABEL[pendingAction!].toLowerCase()}`, {
@@ -405,44 +421,62 @@ function DecisionActions({
           setPendingAction(null);
           setNote("");
         },
-        onError: () =>
-          toast.error("Could not record the decision", {
-            description: "Nothing was changed. Try again, or check your permissions.",
-          }),
+        onError: (error: unknown) => {
+          // The API's own reason, where it gave one. A 409 here means somebody
+          // else decided first, and "try again" would be exactly the wrong
+          // advice — the person needs to reload and see what happened.
+          const conflict = error instanceof ApiError && error.isConflict;
+
+          toast.error(
+            conflict ? "Somebody else decided this first" : "Could not record the decision",
+            {
+              description:
+                error instanceof ApiError
+                  ? (error.detail ?? error.message)
+                  : "Nothing was changed.",
+            },
+          );
+        },
       },
     );
   };
 
   return (
     <>
-      <div className="grid grid-cols-2 gap-2">
-        <Button
-          size="sm"
-          disabled={disabled || recordDecision.isPending}
-          onClick={() => setPendingAction("approved")}
-        >
-          <Check />
-          Approve
-        </Button>
-        <Button
-          variant="danger"
-          size="sm"
-          disabled={disabled || recordDecision.isPending}
-          onClick={() => setPendingAction("rejected")}
-        >
-          <X />
-          Reject
-        </Button>
-        <Button
-          variant="outline"
-          size="sm"
-          className="col-span-2"
-          disabled={disabled || recordDecision.isPending}
-          onClick={() => setPendingAction("review-requested")}
-        >
-          Request review
-        </Button>
-      </div>
+      {canDecide ? (
+        <div className="grid grid-cols-2 gap-2">
+          <Button
+            size="sm"
+            disabled={disabled || recordDecision.isPending}
+            onClick={() => setPendingAction("approved")}
+          >
+            <Check />
+            Approve
+          </Button>
+          <Button
+            variant="danger"
+            size="sm"
+            disabled={disabled || recordDecision.isPending}
+            onClick={() => setPendingAction("rejected")}
+          >
+            <X />
+            Reject
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            className="col-span-2"
+            disabled={disabled || recordDecision.isPending}
+            onClick={() => setPendingAction("review-requested")}
+          >
+            Request review
+          </Button>
+        </div>
+      ) : (
+        <p className="rounded-md border border-border bg-surface px-3 py-2 text-xs text-muted-foreground">
+          Your role can view this recommendation but cannot record decisions.
+        </p>
+      )}
 
       <Dialog open={pendingAction !== null} onOpenChange={(open) => !open && setPendingAction(null)}>
         <DialogContent className="max-w-md">

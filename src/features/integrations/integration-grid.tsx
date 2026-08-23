@@ -107,7 +107,8 @@ export function IntegrationGrid() {
 function IntegrationCard({ integration }: { integration: Integration }) {
   const { now } = useAppState();
   const state = STATE_BADGE[integration.state];
-  const lagging = integration.ingestLagSeconds > 60;
+  // An unmeasured lag is not a slow one, so it never lights the warning.
+  const lagging = (integration.ingestLagSeconds ?? 0) > 60;
 
   return (
     <Card className="flex flex-col transition-colors hover:border-border-strong">
@@ -144,7 +145,7 @@ function IntegrationCard({ integration }: { integration: Integration }) {
       <dl className="grid grid-cols-2 gap-x-4 border-t border-border px-4 py-3">
         <DefinitionRow label="Last event" align="stack">
           <span className="text-xs">
-            {integration.eventsProcessed24h === 0
+            {integration.lastEventAt === null
               ? "—"
               : formatRelative(integration.lastEventAt, now)}
           </span>
@@ -157,7 +158,7 @@ function IntegrationCard({ integration }: { integration: Integration }) {
         <DefinitionRow label="Error rate" align="stack">
           <span
             data-numeric
-            className={cn("text-xs", integration.errorRatePct > 1 && "text-warn")}
+            className={cn("text-xs", (integration.errorRatePct ?? 0) > 1 && "text-warn")}
           >
             {formatPercent(integration.errorRatePct, { decimals: 1 })}
           </span>
@@ -165,7 +166,9 @@ function IntegrationCard({ integration }: { integration: Integration }) {
         <DefinitionRow label="Ingest lag" align="stack">
           <InfoTooltip content="Delay between an event happening in the source system and it being available in InsideMap.">
             <span data-numeric className={cn("cursor-help text-xs", lagging && "text-warn")}>
-              {formatDuration(integration.ingestLagSeconds * 1000)}
+              {integration.ingestLagSeconds === null
+                ? "—"
+                : formatDuration(integration.ingestLagSeconds * 1000)}
             </span>
           </InfoTooltip>
         </DefinitionRow>

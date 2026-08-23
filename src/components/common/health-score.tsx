@@ -23,7 +23,8 @@ export function HealthScore({
   showLabel = false,
   hideValue = false,
 }: {
-  score: number;
+  /** Null when the platform could not measure it. Renders as a dashed ring. */
+  score: number | null;
   status?: HealthStatus;
   size?: keyof typeof SIZE;
   className?: string;
@@ -36,7 +37,7 @@ export function HealthScore({
   const { box, stroke, text } = SIZE[size];
   const radius = (box - stroke) / 2;
   const circumference = 2 * Math.PI * radius;
-  const progress = unknown ? 0 : Math.max(0, Math.min(100, score)) / 100;
+  const progress = unknown || score === null ? 0 : Math.max(0, Math.min(100, score)) / 100;
 
   return (
     <div className={cn("inline-flex items-center gap-2.5", className)}>
@@ -75,7 +76,7 @@ export function HealthScore({
               unknown ? "text-faint-foreground" : STATUS_STYLE[resolved].text,
             )}
           >
-            {unknown ? "—" : Math.round(score)}
+            {unknown || score === null ? "—" : Math.round(score)}
           </span>
         )}
       </div>
@@ -83,7 +84,7 @@ export function HealthScore({
         <div className="min-w-0">
           <div className="eyebrow">Health</div>
           <div className={cn("text-xs font-medium", unknown ? "text-faint-foreground" : STATUS_STYLE[resolved].text)}>
-            {unknown ? "Not measurable" : `${Math.round(score)} / 100`}
+            {unknown || score === null ? "Not measurable" : `${Math.round(score)} / 100`}
           </div>
         </div>
       )}
@@ -92,9 +93,9 @@ export function HealthScore({
 }
 
 /** Compact horizontal variant for table cells, where a ring is too heavy. */
-export function HealthBar({ score, status }: { score: number; status?: HealthStatus }) {
+export function HealthBar({ score, status }: { score: number | null; status?: HealthStatus }) {
   const resolved = status ?? healthToStatus(score);
-  if (resolved === "unknown") {
+  if (resolved === "unknown" || score === null) {
     return (
       <div className="flex items-center gap-2">
         <div className="h-1 w-14 rounded-full border border-dashed border-border-strong" />
