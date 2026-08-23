@@ -24,6 +24,8 @@ export type ErrorCode =
   | "invalid_verification_token"
   | "rate_limited"
   | "clock_skew"
+  | "invalid_state"
+  | "dependency_unavailable"
   | "internal_error";
 
 export class AppError extends Error {
@@ -127,6 +129,36 @@ export class AppError extends Error {
     const code: ErrorCode =
       resource === "signal" ? "signal_not_found" : resource === "event" ? "event_not_found" : "not_found";
     return new AppError(code, `${capitalize(resource)} not found`, 404, `No ${resource} matched the request.`);
+  }
+
+  /**
+   * The request is well-formed and permitted, but the resource is not in a state
+   * that allows it.
+   *
+   * 409 rather than 400: nothing about the request needs fixing, and a client
+   * that retries after re-reading the resource may well succeed. It is also the
+   * answer a caller gets when it loses a race — two operators approving the same
+   * recommendation at once — so the message says what the state actually is
+   * rather than implying the caller did something wrong.
+   */
+  static invalidState(resource: string, currentState: string, attempted: string): AppError {
+    return new AppError(
+      "invalid_state",
+      `This ${resource} cannot be ${attempted}`,
+      409,
+      `It is already ${currentState}.`,
+    );
+  }
+
+  /**
+   * Something this request depends on is not available.
+   *
+   * 503 rather than 500: nothing is broken and nothing about the request needs
+   * changing — a capability simply is not configured or is temporarily down, and
+   * the same request may succeed later or on another deployment.
+   */
+  static dependencyUnavailable(detail: string): AppError {
+    return new AppError("dependency_unavailable", "This capability is unavailable", 503, detail);
   }
 
   static rateLimited(retryAfterSeconds: number): AppError {

@@ -3,6 +3,7 @@ import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { z } from "zod";
 
 import { AuthService, type RequestOrigin } from "./auth.service";
+import { PasswordResetService, type ForgotPasswordResult } from "./password-reset.service";
 import { AllowPrincipals, Public } from "./decorators";
 import { PublicRateLimitGuard } from "../../common/guards/public-rate-limit.guard";
 import { MIN_PASSWORD_LENGTH } from "./password.service";
@@ -51,10 +52,25 @@ const verifyEmailSchema = z.object({
   token: z.string().min(1).max(512),
 });
 
+const forgotPasswordSchema = z.object({
+  email: z.string().trim().toLowerCase().email().max(320),
+});
+
+const resetPasswordSchema = z.object({
+  token: z.string().min(1).max(512),
+  // The floor applies here, where a password is being set. Sign-in does not
+  // check it, because a length rule enforced at sign-in tells the caller
+  // something about the stored password.
+  password: z.string().min(MIN_PASSWORD_LENGTH).max(512),
+});
+
 @ApiTags("auth")
 @Controller("auth")
 export class AuthController {
-  constructor(private readonly auth: AuthService) {}
+  constructor(
+    private readonly auth: AuthService,
+    private readonly passwordResets: PasswordResetService,
+  ) {}
 
   @Post("signup")
   @Public()
@@ -123,6 +139,57 @@ export class AuthController {
   ) {
     const result = await this.auth.reissueVerification(tenant.userId!);
     return success(result, meta(request));
+  }
+
+  @Post("forgot-password")
+  @Public()
+  @UseGuards(PublicRateLimitGuard)
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Ask for a password reset link",
+    description:
+      "Always answers 200 with the same shape, whether or not the address has " +
+      "an account. Anything else would turn this endpoint into a customer list. " +
+      "While no email provider is configured the token comes back in the " +
+      "response with `delivered: false` — the same compromise signup already " +
+      "makes for verification links, and a visible reminder that delivery is " +
+      "unimplemented.",
+  })
+  @ApiResponse({ status: 200, description: "Request accepted. Reveals nothing about the address." })
+  @ApiResponse({ status: 429, description: "Too many requests from this address." })
+  async forgotPassword(@Body() body: unknown, @Req() request: AuthenticatedRequest) {
+    const parsed = forgotPasswordSchema.safeParse(body);
+    // Even a malformed address gets the uniform answer rather than a validation
+    // error, which would distinguish "not an address" from "no such account".
+    if (!parsed.success) return success({ delivered: false } as ForgotPasswordResult, meta(request));
+
+    const result = await this.passwordResets.request(parsed.data.email, origin(request));
+    return success(result, meta(request));
+  }
+
+  @Post("reset-password")
+  @Public()
+  @UseGuards(PublicRateLimitGuard)
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Redeem a reset link and set a new password",
+    description:
+      "Every rejection — unknown token, expired, already used, or issued for an " +
+      "address since changed — answers identically; the distinctions are useful " +
+      "only to someone guessing. On success every session for the account is " +
+      "revoked, because whoever forced the reset may be signed in right now.",
+  })
+  @ApiResponse({ status: 200, description: "Password set; all sessions revoked." })
+  @ApiResponse({ status: 400, description: "The token is not usable." })
+  @ApiResponse({ status: 422, description: "The password does not meet the minimum length." })
+  async resetPassword(@Body() body: unknown, @Req() request: AuthenticatedRequest) {
+    const parsed = resetPasswordSchema.safeParse(body);
+    if (!parsed.success) {
+      throw AppError.invalidPayload("Invalid reset payload", issues(parsed.error));
+    }
+
+    await this.passwordResets.reset(parsed.data.token, parsed.data.password, origin(request));
+    return success({ reset: true }, meta(request));
   }
 
   @Post("login")

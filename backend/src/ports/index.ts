@@ -90,6 +90,19 @@ export interface EventRepository {
   ): Promise<void>;
 
   countByOrganization(organizationId: string): Promise<number>;
+
+  /**
+   * Most recent event timestamp per process, keyed by `processId`.
+   *
+   * Exists to separate "never reported" from "stopped reporting" without a
+   * query per process. A process absent from the result has never produced an
+   * event; one present with an old timestamp had a collector that stopped, and
+   * the two must not be shown to an operator as the same thing.
+   */
+  lastEventAtByProcess(
+    organizationId: string,
+    processIds: readonly string[],
+  ): Promise<Map<string, number>>;
 }
 
 export interface SignalRepository {
@@ -144,6 +157,127 @@ export interface ProcessConfigRepository {
   findByScopeKey(organizationId: string, scopeKey: string): Promise<ProcessConfigRecord | null>;
 }
 
+export const PROCESS_REPOSITORY = Symbol("ProcessRepository");
+
+export type ProcessEnvironment = "production" | "staging" | "development";
+
+export type ProcessStage =
+  | "ingest"
+  | "validate"
+  | "authorize"
+  | "execute"
+  | "settle"
+  | "notify"
+  | "complete";
+
+export type DependencyKind =
+  | "database"
+  | "external-api"
+  | "internal-service"
+  | "queue"
+  | "cache";
+
+/**
+ * A process as the organization declared it.
+ *
+ * Everything here is authored. Nothing measured lives on this record — health,
+ * latency and throughput are computed from events at read time, which is why
+ * `ProcessConfig` has no columns for them. A stored metric is a cache with no
+ * invalidation story, and in an operations product a stale number is worse than
+ * an absent one.
+ */
+export interface ProcessRecord {
+  id: string;
+  organizationId: string;
+  /** Series key, e.g. `process:checkout`. Joins this row to its events. */
+  scopeKey: string;
+  displayName: string;
+  slug: string;
+  description: string | null;
+  domain: string | null;
+  ownerUserId: string | null;
+  ownerTeam: string | null;
+  environment: ProcessEnvironment;
+  businessImpact: number;
+  slaTargetMs: number | null;
+  costPerFailure: number | null;
+  currency: CurrencyCode;
+  /** Soft retirement. An archived process keeps its events and signals. */
+  archivedAt: number | null;
+  createdAt: number;
+}
+
+/** A step in the authored process map. Position is stored because the layout is drawn, not computed. */
+export interface ProcessNodeRecord {
+  nodeKey: string;
+  label: string;
+  stage: ProcessStage;
+  /** Series key this node's events are matched against. Null while unmapped. */
+  scopeKey: string | null;
+  positionX: number;
+  positionY: number;
+  width: number;
+  height: number;
+  external: boolean;
+}
+
+export interface ProcessEdgeRecord {
+  edgeKey: string;
+  sourceNodeKey: string;
+  targetNodeKey: string;
+  label: string | null;
+  /** Fraction of items taking this branch at a conditional split, 0..1. */
+  branchShare: number | null;
+}
+
+export interface ProcessDependencyRecord {
+  id: string;
+  name: string;
+  kind: DependencyKind;
+  reference: string | null;
+}
+
+export interface ProcessRepository {
+  /** Active processes for a tenant. Archived ones are excluded unless asked for. */
+  list(organizationId: string, options?: { includeArchived?: boolean }): Promise<ProcessRecord[]>;
+
+  /**
+   * Resolves by id or by slug, always within the tenant.
+   *
+   * Both are accepted because the console routes on the slug while everything
+   * internal refers to the id. The `organizationId` argument is not optional
+   * anywhere in this interface: an object lookup that can be called without a
+   * tenant is a broken-object-level-authorization bug waiting for a caller to
+   * forget.
+   */
+  find(organizationId: string, idOrSlug: string): Promise<ProcessRecord | null>;
+
+  /** Distinct non-null domains, for the console's filter list. */
+  listDomains(organizationId: string): Promise<string[]>;
+
+  graph(
+    organizationId: string,
+    processConfigId: string,
+  ): Promise<{ nodes: ProcessNodeRecord[]; edges: ProcessEdgeRecord[] }>;
+
+  listDependencies(
+    organizationId: string,
+    processConfigId: string,
+  ): Promise<ProcessDependencyRecord[]>;
+
+  /**
+   * Open recommendation counts, keyed by process id.
+   *
+   * Batched rather than per-process because the list endpoint needs one number
+   * for every row, and asking per row is the N+1 that turns a fifty-process
+   * tenant into fifty-one queries.
+   */
+  countOpenRecommendations(
+    organizationId: string,
+    processConfigIds: readonly string[],
+  ): Promise<Map<string, number>>;
+}
+
 /** A message as delivered by the stream, carrying its redelivery count. */
 export interface StreamMessage<T> {
   id: string;
@@ -192,6 +326,70 @@ export interface ApiKeyRecord {
 export interface ApiKeyRepository {
   findByPrefix(prefix: string): Promise<ApiKeyRecord | null>;
   touchLastUsed(id: string, at: number): Promise<void>;
+
+  /**
+   * Credentials belonging to one organization.
+   *
+   * Implementations must not return `webhookSecret` populated here — the
+   * listing is for a management screen, and the only code that needs the secret
+   * is the webhook guard, which looks a key up by prefix.
+   */
+  listForOrganization(organizationId: string): Promise<ApiKeyRecord[]>;
+}
+
+export const WEBHOOK_REPOSITORY = Symbol("WebhookRepository");
+
+export type WebhookState = "active" | "paused" | "failing";
+
+/** Outbound delivery target. The signing secret is never part of this record. */
+export interface WebhookRecord {
+  id: string;
+  organizationId: string;
+  url: string;
+  events: string[];
+  state: WebhookState;
+  lastDeliveryAt: number | null;
+  deliverySuccess: number;
+  deliveryFailure: number;
+  createdAt: number;
+}
+
+export interface WebhookRepository {
+  listForOrganization(organizationId: string): Promise<WebhookRecord[]>;
+}
+
+export const NOTIFICATION_REPOSITORY = Symbol("NotificationRepository");
+
+export type NotificationKind =
+  | "critical-signal"
+  | "recommendation"
+  | "simulation-complete"
+  | "integration-failure"
+  | "sla-risk"
+  | "system-alert";
+
+export interface NotificationRecord {
+  id: string;
+  organizationId: string;
+  /** Null when the notification is addressed to the whole tenant. */
+  userId: string | null;
+  kind: NotificationKind;
+  title: string;
+  body: string;
+  href: string;
+  readAt: number | null;
+  createdAt: number;
+}
+
+export interface NotificationRepository {
+  /** A person's notifications: those addressed to them, plus tenant-wide ones. */
+  listForUser(organizationId: string, userId: string, limit: number): Promise<NotificationRecord[]>;
+
+  /** Returns false when the notification is not visible to this user. */
+  markRead(organizationId: string, userId: string, id: string, at: number): Promise<boolean>;
+
+  /** Marks every unread notification visible to this user. Returns how many changed. */
+  markAllRead(organizationId: string, userId: string, at: number): Promise<number>;
 }
 
 /** An API credential at the moment it is created, before it has ever been used. */
@@ -349,7 +547,65 @@ export interface UserRepository {
   /** Returns null for a membership that is revoked or absent — both are "no access". */
   findMembership(userId: string, organizationId: string): Promise<MembershipRecord | null>;
   listMemberships(userId: string): Promise<MembershipRecord[]>;
+
+  /**
+   * Everyone with a live membership in one organization, with their user record.
+   *
+   * Returned together rather than as ids to be resolved one by one: the team
+   * page needs a name and an email for every row, and fetching them per member
+   * is the N+1 that makes a fifty-person tenant fifty-one queries.
+   */
+  listOrganizationMembers(
+    organizationId: string,
+  ): Promise<Array<{ user: UserRecord; membership: MembershipRecord }>>;
   upsertMembership(membership: MembershipRecord): Promise<MembershipRecord>;
+
+  /**
+   * Adds somebody to an organization.
+   *
+   * Two cases, one operation. An address nobody has yet gets a user row in the
+   * `invited` state — no password, so the account cannot be signed into until
+   * one is set. An address that already has an account gets only a membership,
+   * because a person may legitimately belong to several organizations and
+   * creating a second user for them would split their identity in half.
+   *
+   * Returns null when the person already holds a live membership here; that is
+   * not an error the caller should retry, it is a conflict to report.
+   */
+  inviteMember(input: {
+    organizationId: string;
+    email: string;
+    name: string;
+    role: string;
+    team: string | null;
+    userId: string;
+    membershipId: string;
+    at: number;
+  }): Promise<{ user: UserRecord; membership: MembershipRecord } | null>;
+
+  /** Changes a role. Null when there is no live membership to change. */
+  updateMembershipRole(
+    organizationId: string,
+    userId: string,
+    role: string,
+  ): Promise<MembershipRecord | null>;
+
+  /**
+   * Revokes access, softly.
+   *
+   * The row stays so the audit trail still resolves who held what. False when
+   * there was no live membership to revoke.
+   */
+  revokeMembership(organizationId: string, userId: string, at: number): Promise<boolean>;
+
+  /**
+   * How many live owners the organization has.
+   *
+   * Exists for one rule: an organization must never be left without an owner,
+   * because nobody would then be able to manage members, billing or
+   * integrations — a state no support call can fix from outside.
+   */
+  countActiveOwners(organizationId: string): Promise<number>;
 }
 
 export interface SessionRecord {
@@ -405,7 +661,497 @@ export interface AuditEntry {
  * them. Denied attempts are recorded as well as successful ones — the log is
  * most useful for the requests that did not go through.
  */
+export interface AuditFilters {
+  search?: string;
+  actions?: string[];
+  statuses?: Array<AuditEntry["status"]>;
+  actorUserId?: string;
+  from?: number;
+  to?: number;
+}
+
+export interface AuditPage {
+  items: AuditEntry[];
+  /** Total matching the filters, so the console can say "of 4,182". */
+  total: number;
+  nextCursor: string | null;
+  hasMore: boolean;
+}
+
 export interface AuditLog {
   record(entry: AuditEntry): Promise<void>;
   list(organizationId: string, limit: number): Promise<AuditEntry[]>;
+
+  /**
+   * A filtered page of the trail.
+   *
+   * There is deliberately no update or delete on this interface. The log is
+   * append-only, and the way to keep it that way is for no code path to exist
+   * that could edit it — not a permission check that someone can later relax.
+   */
+  page(
+    organizationId: string,
+    filters: AuditFilters,
+    limit: number,
+    cursor?: string,
+  ): Promise<AuditPage>;
+}
+
+export const RECOMMENDATION_REPOSITORY = Symbol("RecommendationRepository");
+
+export type RecommendationStatus =
+  | "proposed"
+  | "under-review"
+  | "approved"
+  | "rejected"
+  | "implemented";
+
+export type DecisionAction = "approved" | "rejected" | "review-requested" | "commented";
+
+export type Level = "low" | "medium" | "high";
+export type RiskLevel = "low" | "medium" | "high" | "critical";
+
+export interface ProjectedMetricRecord {
+  key: string;
+  label: string;
+  unit: string;
+  current: number;
+  /**
+   * The forecast, and the band around it.
+   *
+   * `uncertainty` is not optional. A projection rendered as a single number is
+   * read as a measurement, and the difference between "latency will be 412ms"
+   * and "latency will be 360–480ms" is the difference between a claim this
+   * product can support and one it cannot.
+   */
+  projected: number;
+  uncertainty: number;
+  polarity: "higher-is-better" | "lower-is-better" | "neutral";
+}
+
+export interface RecommendationStepRecord {
+  order: number;
+  title: string;
+  detail: string;
+  owner: string | null;
+  estimate: string | null;
+}
+
+export interface RecommendationRiskRecord {
+  id: string;
+  statement: string;
+  likelihood: RiskLevel;
+  mitigation: string;
+}
+
+export interface DecisionRecord {
+  at: number;
+  by: string;
+  action: DecisionAction;
+  note: string | null;
+}
+
+export interface RecommendationRecord {
+  id: string;
+  organizationId: string;
+  processConfigId: string | null;
+  processName: string;
+  title: string;
+  category: string;
+  status: RecommendationStatus;
+  impact: Level;
+  effort: Level;
+  risk: RiskLevel;
+  confidence: number;
+  /** Expected relative improvement as a range, because it is a forecast. */
+  improvementRange: [number, number];
+  problem: string;
+  reasoning: string;
+  proposedSolution: string;
+  evidenceStatements: string[];
+  evidenceSignalIds: string[];
+  estimatedSavings: { amount: number; currency: CurrencyCode };
+  linkedSimulationId: string | null;
+  steps: RecommendationStepRecord[];
+  risks: RecommendationRiskRecord[];
+  projectedMetrics: ProjectedMetricRecord[];
+  /** Append-only. A rejection followed by an approval is two entries. */
+  decisions: DecisionRecord[];
+  createdAt: number;
+}
+
+export interface RecommendationFilters {
+  search?: string;
+  statuses?: RecommendationStatus[];
+  impacts?: Level[];
+  efforts?: Level[];
+  processIds?: string[];
+}
+
+export interface DecisionInput {
+  organizationId: string;
+  recommendationId: string;
+  action: DecisionAction;
+  actorUserId: string | null;
+  actorName: string;
+  note: string | null;
+  /** States the recommendation may legally be in for this action to apply. */
+  allowedFrom: readonly RecommendationStatus[];
+  /** Status to move to. Null for actions that comment without transitioning. */
+  nextStatus: RecommendationStatus | null;
+  at: number;
+}
+
+export type DecisionOutcome =
+  | { applied: true; recommendation: RecommendationRecord }
+  /** The transition was refused; `currentStatus` is what the row actually holds. */
+  | { applied: false; currentStatus: RecommendationStatus };
+
+export interface RecommendationRepository {
+  list(
+    organizationId: string,
+    filters: RecommendationFilters,
+    limit: number,
+  ): Promise<RecommendationRecord[]>;
+
+  find(organizationId: string, id: string): Promise<RecommendationRecord | null>;
+
+  /**
+   * Records a decision and moves the recommendation, atomically.
+   *
+   * The whole operation is one transaction and the status change is conditional
+   * on the row still being in one of `allowedFrom`. That condition is what makes
+   * two simultaneous approvals safe: the first moves the row, the second finds
+   * nothing left to move and comes back `applied: false`. Reading the status and
+   * then writing it would let both callers pass the check and file two
+   * decisions for one approval.
+   *
+   * Implementations must not write the decision row unless the transition won.
+   */
+  recordDecision(input: DecisionInput): Promise<DecisionOutcome>;
+}
+
+export const SIMULATION_REPOSITORY = Symbol("SimulationRepository");
+
+export type SimulationStatus = "draft" | "queued" | "running" | "complete" | "failed";
+
+export type ScenarioLeverKind =
+  | "traffic-multiplier"
+  | "disable-dependency"
+  | "capacity-change"
+  | "sla-target"
+  | "remove-step"
+  | "async-queue"
+  | "retry-policy";
+
+export interface ScenarioLeverRecord {
+  id: string;
+  kind: ScenarioLeverKind;
+  label: string;
+  description: string;
+  /** Numeric levers carry a value; structural levers are on/off and leave it null. */
+  value: number | null;
+  minValue: number | null;
+  maxValue: number | null;
+  step: number | null;
+  unit: string | null;
+  target: string | null;
+  enabled: boolean;
+}
+
+export interface SimulationMetricRecord {
+  key: string;
+  label: string;
+  unit: string;
+  /** Observed. */
+  baseline: number;
+  /** Projected. */
+  simulated: number;
+  /** Mandatory band on `simulated`. A projection without one reads as a measurement. */
+  uncertainty: number;
+  polarity: "higher-is-better" | "lower-is-better" | "neutral";
+}
+
+export interface SimulationNodeOutcomeRecord {
+  nodeKey: string;
+  label: string;
+  baselineLatencyMs: number;
+  simulatedLatencyMs: number;
+  /** 0..1, and allowed to exceed 1 — a node at 140% is the finding. */
+  saturation: number;
+  becomesBottleneck: boolean;
+}
+
+export interface SimulationRecord {
+  id: string;
+  organizationId: string;
+  processConfigId: string | null;
+  processName: string;
+  name: string;
+  description: string | null;
+  status: SimulationStatus;
+  createdByUserId: string | null;
+  createdByName: string;
+  completedAt: number | null;
+  runtimeSeconds: number;
+  levers: ScenarioLeverRecord[];
+  metrics: SimulationMetricRecord[];
+  nodeOutcomes: SimulationNodeOutcomeRecord[];
+  baselineSeries: Array<{ t: number; value: number }>;
+  simulatedSeries: Array<{ t: number; value: number }>;
+  verdict: string | null;
+  verdictLevel: "favourable" | "mixed" | "unfavourable" | null;
+  confidence: number | null;
+  /** Travels with the result so a verdict is never read without its caveats. */
+  assumptions: string[];
+  /** Why a run produced nothing. Set when `status` is "failed". */
+  failureReason: string | null;
+  linkedRecommendationId: string | null;
+  createdAt: number;
+}
+
+export interface SimulationRepository {
+  list(organizationId: string, limit: number): Promise<SimulationRecord[]>;
+  find(organizationId: string, id: string): Promise<SimulationRecord | null>;
+  /** Simulations are written whole and never edited; a re-run is a new row. */
+  create(record: SimulationRecord): Promise<SimulationRecord>;
+}
+
+export const INTEGRATION_REPOSITORY = Symbol("IntegrationRepository");
+
+export type IntegrationCategory =
+  | "development"
+  | "communication"
+  | "payments"
+  | "databases"
+  | "cloud"
+  | "productivity";
+
+export type IntegrationState = "connected" | "degraded" | "error" | "disconnected";
+
+export interface IntegrationRecord {
+  id: string;
+  organizationId: string;
+  name: string;
+  vendor: string;
+  category: IntegrationCategory;
+  state: IntegrationState;
+  description: string | null;
+  externalId: string | null;
+  /** The credential inbound deliveries authenticate with. Never returned to a client. */
+  apiKeyId: string | null;
+  /** Non-secret provider configuration only. Secrets live on the ApiKey row. */
+  settings: Record<string, unknown>;
+  connectedAt: number | null;
+  lastEventAt: number | null;
+  disconnectedAt: number | null;
+  mappedProcessIds: string[];
+  createdAt: number;
+}
+
+export interface IntegrationRepository {
+  list(
+    organizationId: string,
+    filters?: { states?: IntegrationState[]; categories?: IntegrationCategory[] },
+  ): Promise<IntegrationRecord[]>;
+
+  find(organizationId: string, id: string): Promise<IntegrationRecord | null>;
+
+  /**
+   * Moves an integration between lifecycle states.
+   *
+   * Returns null when the row does not exist in this organization, so a caller
+   * cannot tell a foreign id from an absent one.
+   */
+  setState(
+    organizationId: string,
+    id: string,
+    state: IntegrationState,
+    at: number,
+  ): Promise<IntegrationRecord | null>;
+
+  /**
+   * Removes an integration.
+   *
+   * The credential it referenced is revoked rather than deleted: audit rows name
+   * it, and a deleted key would leave them pointing at nothing.
+   */
+  remove(organizationId: string, id: string, at: number): Promise<boolean>;
+}
+
+export const SETTINGS_REPOSITORY = Symbol("SettingsRepository");
+
+/**
+ * What an organization has configured about itself.
+ *
+ * Every field here is stored. Only some are *enforced*, and the record says
+ * which: `enforced` lists the settings that currently change the platform's
+ * behaviour. The rest are kept because the schema models them and a future
+ * release will act on them, but a console that let somebody set a retention
+ * period nothing honours would be selling a control that does not exist.
+ */
+export interface OrganizationSettingsRecord {
+  organizationId: string;
+  timezone: string;
+  defaultCurrency: CurrencyCode;
+  eventRetentionDays: number;
+  signalRetentionDays: number;
+  alertMinimumSeverity: string;
+  requireMfa: boolean;
+  /**
+   * Minutes a session may sit unused before it must be re-established.
+   *
+   * Enforced at refresh: a refresh token presented after this long is refused
+   * and the session revoked.
+   */
+  sessionIdleMinutes: number;
+  updatedAt: number;
+}
+
+/** The settings a caller may currently change, because they currently do something. */
+export type WritableSetting = "sessionIdleMinutes";
+
+export interface SettingsRepository {
+  /** Returns the row, creating it with defaults if the organization has none. */
+  find(organizationId: string): Promise<OrganizationSettingsRecord>;
+
+  update(
+    organizationId: string,
+    changes: Partial<Pick<OrganizationSettingsRecord, WritableSetting>>,
+    at: number,
+  ): Promise<OrganizationSettingsRecord>;
+}
+
+export const FEDERATED_ACCOUNT_REPOSITORY = Symbol("FederatedAccountRepository");
+
+export type FederatedProvider = "google" | "github";
+
+/**
+ * An external identity linked to an account.
+ *
+ * `providerAccountId` is the join, never the email. An address can be changed
+ * or reassigned at the provider, and treating it as the identity is how one
+ * person ends up signed in as another.
+ */
+export interface FederatedAccountRecord {
+  id: string;
+  userId: string;
+  provider: FederatedProvider;
+  providerAccountId: string;
+  email: string;
+  /** Whether the provider asserted the address was verified, at link time. */
+  emailVerified: boolean;
+  createdAt: number;
+  lastLoginAt: number | null;
+}
+
+export interface FederatedAccountRepository {
+  findByProviderAccount(
+    provider: FederatedProvider,
+    providerAccountId: string,
+  ): Promise<FederatedAccountRecord | null>;
+
+  listForUser(userId: string): Promise<FederatedAccountRecord[]>;
+
+  link(record: FederatedAccountRecord): Promise<FederatedAccountRecord>;
+
+  touchLastLogin(id: string, at: number): Promise<void>;
+}
+
+export const PASSWORD_RESET_REPOSITORY = Symbol("PasswordResetRepository");
+
+/**
+ * A one-time link for setting a forgotten password.
+ *
+ * Only the digest is held. A leaked table must not hand over working links —
+ * and a password reset link is the single most valuable thing to leak, because
+ * it bypasses the password entirely.
+ */
+export interface PasswordResetRecord {
+  id: string;
+  userId: string;
+  tokenHash: string;
+  /** Captured at issue time: a reset requested before an address change must not work after it. */
+  email: string;
+  createdAt: number;
+  expiresAt: number;
+  consumedAt: number | null;
+  requestedIp: string | null;
+}
+
+export interface PasswordResetRepository {
+  create(record: PasswordResetRecord): Promise<void>;
+  findByTokenHash(tokenHash: string): Promise<PasswordResetRecord | null>;
+
+  /**
+   * Redeems the token, sets the new password and revokes every session, in one
+   * write.
+   *
+   * Together, because the three are one decision. A password changed without
+   * the sessions being cut leaves whoever forced the reset still signed in,
+   * which is the exact scenario a reset is usually a response to.
+   */
+  consume(input: {
+    id: string;
+    userId: string;
+    passwordHash: string;
+    at: number;
+  }): Promise<void>;
+
+  /** Invalidates outstanding links for a user, so only the newest one works. */
+  invalidateOutstanding(userId: string, at: number): Promise<void>;
+}
+
+export const ENCRYPTOR = Symbol("Encryptor");
+export const EMAIL_SENDER = Symbol("EmailSender");
+
+/**
+ * Symmetric encryption for values that must survive a database dump unread.
+ *
+ * Integration credentials are the reason this exists: an OAuth refresh token or
+ * a database password sitting in plaintext turns a read-only leak of one table
+ * into access to the customer's own systems.
+ *
+ * Authenticated encryption specifically — the ciphertext carries a tag, so a
+ * row someone tampered with fails to decrypt instead of decrypting into
+ * something else. `decrypt` therefore throws rather than returning null: a
+ * credential that will not open is a fault to surface, not a value to fall back
+ * from.
+ */
+export interface Encryptor {
+  encrypt(plaintext: string): string;
+  decrypt(ciphertext: string): string;
+}
+
+/**
+ * What a person is told, and how.
+ *
+ * There is no email provider configured in this project yet — see
+ * `NoopEmailSender`. The port exists so that the flows which need delivery
+ * (verification, password reset) are written against an interface now and gain
+ * real delivery by swapping one provider, rather than being written twice.
+ */
+export interface OutboundEmail {
+  to: string;
+  subject: string;
+  /** Plain text. Templating belongs to a provider, not to the domain. */
+  body: string;
+}
+
+export interface EmailSendResult {
+  /**
+   * Whether the message actually left the building.
+   *
+   * False is not an error — it is the honest answer while no provider is
+   * configured, and callers use it to decide whether the token has to be shown
+   * on screen instead. A sender that returned true unconditionally would make a
+   * dead-end flow look like a working one.
+   */
+  delivered: boolean;
+  /** Why delivery did not happen, when it did not. */
+  reason?: string;
+}
+
+export interface EmailSender {
+  send(message: OutboundEmail): Promise<EmailSendResult>;
 }

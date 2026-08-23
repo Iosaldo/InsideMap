@@ -27,9 +27,18 @@ generator client {
   provider = "prisma-client-js"
 }
 
+// `url` is the pooled connection the running application uses. Against a
+// transaction pooler (Supabase's :6543, PgBouncer) it must carry `?pgbouncer=true`,
+// or Prisma's prepared statements collide across reused connections and every
+// query fails with `42P05: prepared statement "s1" already exists`.
+//
+// `directUrl` is a session connection (:5432) used only by the migration engine,
+// which cannot run through a transaction pooler at all. Without it `prisma migrate`
+// fails with that same 42P05 and no migration can be applied.
 datasource db {
-  provider = "postgresql"
-  url      = env("DATABASE_URL")
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
 }
 
 enum Plan {
@@ -193,6 +202,10 @@ model ProcessConfig {
   @@unique([organizationId, scopeKey])
   @@unique([organizationId, slug])
   @@index([organizationId, ownerUserId])
+  /// The console's process list: active processes for one tenant. Without this
+  /// the query falls back to the scopeKey index and filters `archivedAt` after
+  /// the fact, which scans every process the tenant has ever had.
+  @@index([organizationId, archivedAt])
   @@map("process_configs")
 }
 
@@ -399,6 +412,8 @@ model User {
   ownedProcesses     ProcessConfig[]          @relation("ProcessOwner")
   decisions          RecommendationDecision[]
   emailVerifications EmailVerificationToken[]
+  passwordResets     PasswordResetToken[]
+  federatedAccounts  FederatedAccount[]
   simulations        Simulation[]
   preferences        UserPreference?
 
@@ -889,6 +904,9 @@ model Simulation {
 
   @@index([organizationId, status, createdAt])
   @@index([organizationId, processConfigId])
+  /// The simulations list is ordered by recency across all statuses, so the
+  /// status-first index above cannot serve it.
+  @@index([organizationId, createdAt])
   @@map("simulations")
 }
 
@@ -1084,6 +1102,67 @@ model EmailVerificationToken {
   @@index([userId, consumedAt])
   @@index([expiresAt])
   @@map("email_verification_tokens")
+}
+
+/// A one-time link for setting a forgotten password.
+///
+/// Deliberately shaped like `EmailVerificationToken` rather than reusing it with
+/// a purpose column: the two have different lifetimes, different blast radii and
+/// different rules, and a shared table is one `WHERE purpose =` away from a
+/// verification link being redeemable as a password reset.
+model PasswordResetToken {
+  id         String    @id
+  userId     String
+  /// SHA-256 of the token in the link. The token itself is never stored.
+  tokenHash  String    @unique
+  /// The address the link was sent to, captured at issue time: a reset
+  /// requested before an address change must not work after it.
+  email      String
+  createdAt  DateTime  @default(now())
+  expiresAt  DateTime
+  /// Set when redeemed. Kept rather than deleted so a second use is recognisable
+  /// as a replay rather than as an unknown token.
+  consumedAt DateTime?
+  /// Where the request came from, for the audit trail. A reset is the single
+  /// most valuable thing an attacker can trigger, so who asked is worth keeping.
+  requestedIp String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, consumedAt])
+  @@index([expiresAt])
+  @@map("password_reset_tokens")
+}
+
+enum FederatedProvider {
+  GOOGLE
+  GITHUB
+}
+
+/// An external identity linked to an account.
+///
+/// `providerAccountId` is the join, never the email: an address can be changed
+/// or reassigned at the provider, and treating it as the identity is how one
+/// person ends up signed in as another. The email is stored for display and for
+/// the linking decision at first sign-in, not for lookup.
+model FederatedAccount {
+  id                String            @id
+  userId            String
+  provider          FederatedProvider
+  /// The provider's own stable identifier for the account.
+  providerAccountId String
+  email             String
+  /// Whether the provider asserted the address is verified, at link time.
+  /// Linking to an existing password account requires this to have been true.
+  emailVerified     Boolean
+  createdAt         DateTime          @default(now())
+  lastLoginAt       DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+  @@map("federated_accounts")
 }
 
 /// Per-person console preferences. Presentation only — nothing here may affect

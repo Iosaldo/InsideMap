@@ -83,18 +83,24 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     if (exception instanceof HttpException) {
       const status = exception.getStatus();
+      const serverFault = status >= 500;
+
       return {
         status,
         body: {
           error: {
             // Express and Nest raise these for malformed JSON, oversized bodies
             // and unmatched routes; they are client errors, not our failures.
-            code: status === 404 ? "not_found" : status >= 500 ? "internal_error" : "validation_failed",
-            message: exception.message,
+            code: status === 404 ? "not_found" : serverFault ? "internal_error" : "validation_failed",
+            // A 4xx message tells the caller what to fix. A 5xx one describes
+            // something that went wrong inside — a framework message here can
+            // name a provider, a driver or an internal route — so it is logged
+            // and replaced, exactly as an unrecognised exception is.
+            message: serverFault ? "An unexpected error occurred" : exception.message,
             requestId,
           },
         },
-        logAsError: status >= 500,
+        logAsError: serverFault,
       };
     }
 

@@ -21,6 +21,10 @@ import { AuthController } from "./modules/auth/auth.controller";
 import { AuthService } from "./modules/auth/auth.service";
 import { AuthenticationGuard } from "./modules/auth/authentication.guard";
 import { PasswordService } from "./modules/auth/password.service";
+import { PasswordResetService } from "./modules/auth/password-reset.service";
+import { OAuthController } from "./modules/auth/oauth/oauth.controller";
+import { OAuthService } from "./modules/auth/oauth/oauth.service";
+import { OAuthProviderRegistry } from "./modules/auth/oauth/providers";
 import { ProvisioningGuard } from "./modules/auth/provisioning.guard";
 import { TokenService } from "./modules/auth/token.service";
 import { WebhookGuard } from "./modules/auth/webhook.guard";
@@ -31,6 +35,18 @@ import { HealthController } from "./modules/health/health.controller";
 import { IngestionController } from "./modules/ingestion/ingestion.controller";
 import { IngestionService } from "./modules/ingestion/ingestion.service";
 import { OverviewController } from "./modules/overview/overview.controller";
+import { ProcessesController } from "./modules/processes/processes.controller";
+import { ProcessesService } from "./modules/processes/processes.service";
+import { RecommendationsController } from "./modules/recommendations/recommendations.controller";
+import { RecommendationsService } from "./modules/recommendations/recommendations.service";
+import { SimulationsController } from "./modules/simulations/simulations.controller";
+import { SimulationsService } from "./modules/simulations/simulations.service";
+import { IntegrationsController } from "./modules/integrations/integrations.controller";
+import { IntegrationsService } from "./modules/integrations/integrations.service";
+import { OrganizationController } from "./modules/organization/organization.controller";
+import { OrganizationService } from "./modules/organization/organization.service";
+import { NotificationsController } from "./modules/notifications/notifications.controller";
+import { OverviewService } from "./modules/overview/overview.service";
 import { EventWorkerService } from "./modules/processing/event-worker.service";
 import { ProcessingService } from "./modules/processing/processing.service";
 import { EventsController } from "./modules/events/events.controller";
@@ -54,18 +70,27 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
   imports: [AppConfigModule, InfrastructureModule.forRoot()],
   controllers: [
     AuthController,
+    OAuthController,
     HealthController,
     AccountsController,
     IngestionController,
     EventsController,
     SignalsController,
     OverviewController,
+    ProcessesController,
+    RecommendationsController,
+    SimulationsController,
+    IntegrationsController,
+    OrganizationController,
+    NotificationsController,
   ],
   providers: [
     { provide: APP_GUARD, useClass: AuthenticationGuard },
     ApiKeyService,
     ApiKeyAuthenticator,
     PasswordService,
+    PasswordResetService,
+    OAuthService,
     TokenService,
     AuthService,
     WebhookSignatureService,
@@ -78,6 +103,19 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
     IngestionService,
     ProcessingService,
     EventWorkerService,
+    OverviewService,
+    ProcessesService,
+    RecommendationsService,
+    SimulationsService,
+    IntegrationsService,
+    OrganizationService,
+    {
+      // A factory, because the registry takes its provider list as a
+      // constructor argument with a default — which Nest's DI would otherwise
+      // try to resolve as an injectable.
+      provide: OAuthProviderRegistry,
+      useFactory: () => new OAuthProviderRegistry(),
+    },
     {
       provide: SourceAdapterRegistry,
       useFactory: () =>

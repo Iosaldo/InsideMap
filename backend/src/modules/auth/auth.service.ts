@@ -11,12 +11,14 @@ import {
   CLOCK,
   ID_GENERATOR,
   SESSION_REPOSITORY,
+  SETTINGS_REPOSITORY,
   USER_REPOSITORY,
   type AuditLog,
   type Clock,
   type IdGenerator,
   type MembershipRecord,
   type SessionRepository,
+  type SettingsRepository,
   type UserRecord,
   type UserRepository,
 } from "../../ports";
@@ -119,6 +121,7 @@ export class AuthService {
     @Inject(AUDIT_LOG) private readonly audit: AuditLog,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
+    @Inject(SETTINGS_REPOSITORY) private readonly settings: SettingsRepository,
   ) {}
 
   /**
@@ -362,6 +365,42 @@ export class AuthService {
       throw AppError.unauthenticated("The session has expired.");
     }
 
+    /**
+     * The organization's idle timeout.
+     *
+     * `lastUsedAt` is when this session was issued or last rotated, so the gap
+     * since then is how long the client has gone without refreshing — which for
+     * a console that refreshes on a short access-token cycle is a good proxy for
+     * how long the person has been away.
+     *
+     * Revoked rather than merely refused: a session that has aged out must not
+     * still be usable by whoever presents it next.
+     */
+    const settings = await this.settings.find(session.organizationId);
+    const idleFor = now - session.lastUsedAt;
+
+    if (idleFor > settings.sessionIdleMinutes * 60_000) {
+      await this.sessions.revoke(session.id, now);
+
+      await this.recordAudit({
+        organizationId: session.organizationId,
+        actorUserId: session.userId,
+        actorEmail: null,
+        actorName: "unknown",
+        action: "auth.session_idle_timeout",
+        resourceType: "session",
+        resourceId: session.id,
+        status: "denied",
+        origin: input.origin,
+        metadata: { idleMinutes: String(Math.round(idleFor / 60_000)) },
+        occurredAt: now,
+      });
+
+      throw AppError.unauthenticated(
+        `The session was idle for longer than this organization allows (${settings.sessionIdleMinutes} minutes).`,
+      );
+    }
+
     const user = await this.users.findById(session.userId);
     if (!user || user.status !== "active") throw AppError.unauthenticated("The account is not active.");
 
@@ -381,6 +420,43 @@ export class AuthService {
       tokenType: "Bearer",
       profile: await this.profile(user, membership),
     };
+  }
+
+  /**
+   * Issues a session for a user whose identity has already been established.
+   *
+   * Used by sign-in paths that do not involve a password — today, OAuth. It
+   * deliberately takes a user id rather than credentials: the caller has already
+   * proved who this is, and re-checking a password here would be impossible
+   * anyway. Everything after that point is identical to a password sign-in,
+   * including membership resolution and the audit entry, so the two cannot drift
+   * into issuing differently-shaped sessions.
+   */
+  async issueForUser(userId: string, origin: RequestOrigin): Promise<LoginResult> {
+    const now = this.clock.now();
+    const user = await this.users.findById(userId);
+
+    if (!user || user.status !== "active") {
+      throw AppError.unauthenticated("The account is not active.");
+    }
+
+    const membership = await this.resolveMembership(user, undefined);
+    const tokens = await this.issueSession(user, membership, origin, now);
+
+    await this.recordAudit({
+      organizationId: membership.organizationId,
+      actorUserId: user.id,
+      actorEmail: user.email,
+      actorName: user.name,
+      action: "auth.login",
+      resourceType: "session",
+      status: "success",
+      origin,
+      metadata: { role: membership.role, method: "federated" },
+      occurredAt: now,
+    });
+
+    return { ...tokens, profile: await this.profile(user, membership) };
   }
 
   /** Ends one session. Idempotent: logging out twice is not an error. */

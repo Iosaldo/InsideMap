@@ -21,7 +21,26 @@ export const configurationSchema = z
     LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
 
     DATABASE_URL: z.string().url().optional(),
+    /**
+     * Session connection used only by the migration engine.
+     *
+     * Prisma's migrations cannot run through a transaction pooler — they fail
+     * with `42P05: prepared statement "s1" already exists` regardless of the
+     * `pgbouncer=true` flag, which only helps the query engine. Read by Prisma
+     * from the environment rather than by the application, and declared here so
+     * that a deployment missing it is visible in one place with everything else.
+     */
+    DIRECT_URL: z.string().url().optional(),
     REDIS_URL: z.string().url().optional(),
+
+    /**
+     * Key for encrypting integration credentials at rest.
+     *
+     * 32 bytes, base64-encoded, consumed by AES-256-GCM. Required only once a
+     * deployment stores a provider credential; the check lives in the refinement
+     * below so that a memory-driver run needs no key at all.
+     */
+    ENCRYPTION_KEY: z.string().optional(),
 
     /**
      * Selects the adapter set. `memory` runs the full pipeline with in-process
@@ -47,6 +66,28 @@ export const configurationSchema = z
     PROVISIONING_TOKEN: secret(32).optional(),
 
     CORS_ORIGIN: z.string().default("http://localhost:3000"),
+
+    /**
+     * Where the console lives, for the redirect that ends an OAuth round trip.
+     *
+     * Separate from CORS_ORIGIN, which may list several: a redirect has exactly
+     * one destination, and picking the first of a list would silently send
+     * people to whichever entry happened to be written first.
+     */
+    CONSOLE_URL: z.string().url().default("http://localhost:3000"),
+
+    /**
+     * OAuth credentials, per provider.
+     *
+     * Both halves are optional and a provider is enabled only when both are
+     * present. An id without a secret is a half-configured provider that fails
+     * at the token exchange — after the person has already left for Google and
+     * come back — so it is treated as not configured at all.
+     */
+    GOOGLE_CLIENT_ID: z.string().optional(),
+    GOOGLE_CLIENT_SECRET: z.string().optional(),
+    GITHUB_CLIENT_ID: z.string().optional(),
+    GITHUB_CLIENT_SECRET: z.string().optional(),
 
     /** Rejects webhook deliveries whose signed timestamp is outside this window. */
     WEBHOOK_TOLERANCE_SECONDS: z.coerce.number().int().positive().default(300),
@@ -88,7 +129,28 @@ export const configurationSchema = z
         message: "REDIS_URL is required when STREAM_DRIVER=redis",
       });
     }
+    // Checked whenever present, in every environment: a key of the wrong length
+    // fails inside the cipher at the moment a credential is written, which is
+    // the worst possible time to discover it.
+    if (env.ENCRYPTION_KEY !== undefined && decodedKeyLength(env.ENCRYPTION_KEY) !== 32) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["ENCRYPTION_KEY"],
+        message: "must be 32 bytes, base64-encoded (generate with: openssl rand -base64 32)",
+      });
+    }
+
     if (env.NODE_ENV === "production") {
+      // Integration credentials are stored encrypted, so a production deployment
+      // without a key can either refuse to boot or silently keep secrets in
+      // plaintext. It refuses.
+      if (!env.ENCRYPTION_KEY) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["ENCRYPTION_KEY"],
+          message: "ENCRYPTION_KEY is required in production to encrypt stored credentials",
+        });
+      }
       if (!env.JWT_SECRET || !env.JWT_REFRESH_SECRET) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
@@ -105,6 +167,21 @@ export const configurationSchema = z
       }
     }
   });
+
+/**
+ * Byte length of a base64 value, or -1 when it is not base64 at all.
+ *
+ * Node's base64 decoder is lenient — it ignores characters it does not
+ * recognise rather than throwing — so a typo'd key decodes to something shorter
+ * instead of failing. Comparing the decoded length is what catches that.
+ */
+function decodedKeyLength(value: string): number {
+  try {
+    return Buffer.from(value, "base64").length;
+  } catch {
+    return -1;
+  }
+}
 
 export type AppConfig = z.infer<typeof configurationSchema>;
 
