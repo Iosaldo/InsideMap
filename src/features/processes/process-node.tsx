@@ -75,7 +75,7 @@ export const ProcessGraphNode = memo(function ProcessGraphNode({
           <Metric
             label="err"
             value={unknown ? "—" : formatPercent(data.errorRatePct, { decimals: 1 })}
-            tone={data.errorRatePct > 2 ? "critical" : data.errorRatePct > 1 ? "warn" : undefined}
+            tone={(data.errorRatePct ?? 0) > 2 ? "critical" : (data.errorRatePct ?? 0) > 1 ? "warn" : undefined}
           />
           <Metric label="rate" value={unknown ? "—" : formatNumber(data.throughputPerMin, { compact: true })} />
         </dl>

@@ -27,6 +27,12 @@ import { useSearch } from "@/hooks/use-insight-queries";
 import { SEARCH_GROUP_LABEL, type SearchGroup } from "@/lib/api/search.api";
 import { groupBy } from "@/lib/utils";
 
+/**
+ * The order groups appear in, mirroring `search.api.ts`.
+ *
+ * People are deliberately absent: the palette navigates to screens, and a
+ * member is not one. The team page is reachable by its own name.
+ */
 const GROUP_ORDER: SearchGroup[] = [
   "processes",
   "signals",
@@ -34,7 +40,6 @@ const GROUP_ORDER: SearchGroup[] = [
   "simulations",
   "events",
   "integrations",
-  "members",
 ];
 
 export function CommandPalette({
@@ -66,7 +71,7 @@ export function CommandPalette({
       <DialogContent className="top-[18%] max-w-xl translate-y-0 overflow-hidden p-0" hideClose>
         <DialogTitle className="sr-only">Search InsideMap</DialogTitle>
         <DialogDescription className="sr-only">
-          Search across processes, signals, recommendations, events, integrations and people.
+          Search across processes, signals, recommendations, simulations, events and integrations.
         </DialogDescription>
 
         <Command shouldFilter={false} loop>

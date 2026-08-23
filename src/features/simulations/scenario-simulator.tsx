@@ -39,7 +39,7 @@ import {
 import { previewSimulation } from "@/lib/api/simulations.api";
 import { formatDuration, formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
-import type { ScenarioLever } from "@/types/simulation";
+import type { ScenarioLever, SimulationNodeOutcome } from "@/types/simulation";
 
 /**
  * Three-pane simulator: configuration, topology, prediction.
@@ -95,8 +95,9 @@ export function ScenarioSimulator() {
       id: lever.id,
       kind: lever.kind,
       enabled: lever.enabled,
-      value: lever.value,
-      target: lever.target,
+      // The API models an absent value as null; the form schema as undefined.
+      value: lever.value ?? undefined,
+      target: lever.target ?? undefined,
     })));
   }, [levers, setValue]);
 
@@ -215,8 +216,11 @@ export function ScenarioSimulator() {
                     current.map((lever) => ({
                       ...lever,
                       enabled: false,
-                      target: undefined,
-                      value: leverLibrary?.find((l) => l.id === lever.id)?.value,
+                      target: null,
+                      // Back to the library's default, or null if the library
+                      // has not loaded — never `undefined`, which would drop the
+                      // key and leave the slider uncontrolled.
+                      value: leverLibrary?.find((l) => l.id === lever.id)?.value ?? null,
                     })),
                   );
                   reset({ name: "", processId, levers: [] });
@@ -315,10 +319,10 @@ export function ScenarioSimulator() {
 /** Recolour graph nodes by simulated saturation so the topology carries the result. */
 function overlaySimulation(
   graph: NonNullable<ReturnType<typeof useProcessGraph>["data"]>,
-  outcomes: Array<{ nodeId: string; saturationPct: number; becomesBottleneck: boolean; simulatedLatencyMs: number }> | undefined,
+  outcomes: SimulationNodeOutcome[] | undefined,
 ) {
   if (!outcomes) return graph;
-  const byId = new Map(outcomes.map((outcome) => [outcome.nodeId, outcome]));
+  const byId = new Map(outcomes.map((outcome) => [outcome.nodeKey, outcome]));
 
   return {
     ...graph,
@@ -331,7 +335,7 @@ function overlaySimulation(
           ...node.data,
           status: outcome.becomesBottleneck
             ? ("critical" as const)
-            : outcome.saturationPct > 70
+            : outcome.saturation > 0.7
               ? ("warning" as const)
               : node.data.status,
           latencyMs: outcome.simulatedLatencyMs,
@@ -400,25 +404,25 @@ function LeverControl({
             </Select>
           )}
 
-          {lever.value != null && lever.min != null && lever.max != null && (
+          {lever.value != null && lever.minValue != null && lever.maxValue != null && (
             <div className="space-y-1.5">
               <div className="flex items-baseline justify-between">
                 <span className="text-2xs text-faint-foreground">
-                  {lever.min}
+                  {lever.minValue}
                   {lever.unit === "ratio" ? "×" : ""}
                 </span>
                 <span data-numeric className="text-xs font-semibold text-primary">
                   {formatLeverValue(lever)}
                 </span>
                 <span className="text-2xs text-faint-foreground">
-                  {lever.max}
+                  {lever.maxValue}
                   {lever.unit === "ratio" ? "×" : ""}
                 </span>
               </div>
               <Slider
                 value={[lever.value]}
-                min={lever.min}
-                max={lever.max}
+                min={lever.minValue}
+                max={lever.maxValue}
                 step={lever.step ?? 0.1}
                 onValueChange={([value]) => onChange({ value })}
                 aria-label={lever.label}

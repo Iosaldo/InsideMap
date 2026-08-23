@@ -1,11 +1,15 @@
 # Database
 
-PostgreSQL, through Prisma. 32 tables across six areas. This document says what
+PostgreSQL, through Prisma. 35 tables across six areas. This document says what
 each holds and why it is shaped that way; `prisma/schema.prisma` is the
 authority on columns.
 
 Run `npm run prisma:migrate` to apply migrations, `npm run db:seed` to create a
-development organization with an owner account and an API key.
+development organization with an owner account and an API key, and
+`npm run db:seed:demo` to fill it with events pushed through the real pipeline.
+
+Every table below is written and read by running code. That was worth saying
+when half of them were speculative; they are not any more.
 
 ## Conventions
 
@@ -35,9 +39,12 @@ development organization with an owner account and an API key.
 | `sessions` | Refresh-token lineage | Access tokens are stateless JWTs and are not stored; this row is what makes logout and revocation real. Holds a keyed digest, never the token. `rotatedToId` makes a replayed refresh token recognisable as theft. |
 | `api_keys` | Machine credentials | SHA-256 of the key only. `prefix` is a non-secret lookup handle and doubles as the integration handle in webhook URLs. `webhookSecret` verifies inbound signatures. |
 | `organization_settings` | Tenant preferences | One row per tenant, enforced by using `organizationId` as the primary key. |
-| `user_preferences` | Console preferences | Presentation only — nothing here may affect authorization. |
+| `user_preferences` | Console preferences | Presentation only — nothing here may affect authorization, so a compromised preference row cannot widen access. |
+| `email_verification_tokens` | One-time address confirmations | Stores a digest, never the token. |
+| `password_reset_tokens` | One-time reset links | Digest only. `consumedAt` is kept rather than the row deleted, so a second use is recognisable as a *replay* rather than as an unknown token. Captures the address at issue time — a reset requested before an address change must not work after it — and the requesting IP, because a reset is the single most valuable thing an attacker can trigger. |
+| `federated_accounts` | External identities linked to an account | Unique on `(provider, providerAccountId)`. The join is the provider's stable id, **never** the email: an address can be reassigned at the provider, and treating it as the identity is how one person ends up signed in as another. `emailVerified` records what the provider asserted at link time, because linking to an existing password account requires it to have been true. |
 
-## Events and detection — *written by running code*
+## Events and detection
 
 | Table | Holds | Notes |
 |---|---|---|
@@ -102,12 +109,25 @@ no query that needs it.
 |---|---|
 | `00000000000000_init` | Ingestion, detection and credentials — the first vertical slice |
 | `20260818120000_platform_tables` | Identity, sessions, process topology, integrations, recommendations, simulations and governance |
+| `20260819010000_email_verification` | `email_verification_tokens` |
+| `20260822003650_password_reset_and_federated_accounts` | `password_reset_tokens`, `federated_accounts`, and the `FederatedProvider` enum |
+| `20260822111700_list_query_indexes` | Two covering indexes for list queries: `process_configs(organizationId, archivedAt)` and `simulations(organizationId, createdAt)` |
 
 The second migration adds `slug` and `updatedAt` to a table that may already
 hold rows, so it adds them nullable, backfills the slug from `scopeKey`, breaks
 any collision by appending the id, and only then applies `NOT NULL`. Prisma's
 generated one-shot `ADD COLUMN ... NOT NULL` aborts on any non-empty database —
 that is, on every environment that matters.
+
+The last one is index-only and adds no columns, so it applies to a live database
+without a rewrite. Both indexes exist because the corresponding list endpoint
+filters on exactly those two columns, in that order.
+
+Migrations run through `DIRECT_URL`, not `DATABASE_URL`. The migration engine
+cannot run through a transaction pooler with or without `?pgbouncer=true`, so
+behind Supabase or PgBouncer the two must point at different ports — 5432 for
+migrations, 6543 for the running application. The application never reads
+`DIRECT_URL`.
 
 ## Signal fingerprints
 

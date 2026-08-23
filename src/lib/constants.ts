@@ -117,8 +117,15 @@ export const SIGNAL_CATEGORY_ORDER: SignalCategory[] = [
 /** Thresholds that turn a raw health score into a status. */
 export const HEALTH_THRESHOLDS = { critical: 60, warning: 80 } as const;
 
-export function healthToStatus(score: number): HealthStatus {
-  if (!Number.isFinite(score)) return "unknown";
+/**
+ * A score with no value is "unknown", never "critical".
+ *
+ * Falling through to a numeric band would put every unmeasured process in the
+ * red — which reads as "these are failing" rather than "these are not being
+ * watched", and sends an operator to fix the wrong thing.
+ */
+export function healthToStatus(score: number | null | undefined): HealthStatus {
+  if (score === null || score === undefined || !Number.isFinite(score)) return "unknown";
   if (score < HEALTH_THRESHOLDS.critical) return "critical";
   if (score < HEALTH_THRESHOLDS.warning) return "warning";
   return "normal";

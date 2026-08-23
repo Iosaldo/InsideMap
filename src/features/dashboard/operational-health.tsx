@@ -9,12 +9,34 @@ import { InfoTooltip } from "@/components/ui/overlays";
 import { useOperationalHealth } from "@/hooks/use-insight-queries";
 import { formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import type { OperationalHealth } from "@/types/overview";
 
 const STATUS_TONE = {
   healthy: "text-ok",
   "healthy-with-risks": "text-warn",
   degraded: "text-warn",
   critical: "text-critical",
+  unknown: "text-muted-foreground",
+} as const;
+
+/**
+ * What to say when the platform will not score the operation.
+ *
+ * Phrased as a statement about our own visibility, not about the customer's
+ * systems — we do not know that anything is wrong, and saying so would be the
+ * same overreach in the opposite direction.
+ */
+const UNKNOWN_COPY = {
+  no_events_observed: {
+    headline: "No events observed yet",
+    detail:
+      "Nothing has been reported for this organisation, so there is nothing to score. Connect an integration to start collecting.",
+  },
+  collector_stopped_reporting: {
+    headline: "Collectors have stopped reporting",
+    detail:
+      "This organisation has reported events before, but none in the last 24 hours. The score is withheld rather than assumed — check the integration before treating this as calm.",
+  },
 } as const;
 
 export function OperationalHealthPanel() {
@@ -24,8 +46,16 @@ export function OperationalHealthPanel() {
   if (error) return <ErrorState error={error} onRetry={() => refetch()} compact />;
   if (!data) return null;
 
-  const delta = data.score - data.previousScore;
-  const deltaPercent = data.previousScore === 0 ? 0 : delta / data.previousScore;
+  // A missing score is rendered as missing. Substituting a number here — 0, or
+  // last known, or 100 — is exactly the failure this product is built to catch,
+  // and it would be catching it everywhere except on its own dashboard.
+  if (data.score === null) return <UnknownHealth data={data} />;
+
+  const delta = data.previousScore === null ? null : data.score - data.previousScore;
+  const deltaPercent =
+    delta === null || data.previousScore === null || data.previousScore === 0
+      ? null
+      : delta / data.previousScore;
 
   return (
     <Card className="flex h-full min-w-0 flex-col">
@@ -53,11 +83,13 @@ export function OperationalHealthPanel() {
                 <span className="text-sm text-faint-foreground">/ 100</span>
               </div>
               <p className={cn("text-xs font-medium", STATUS_TONE[data.status])}>{data.statusLabel}</p>
-              <DeltaBadge
-                percent={deltaPercent}
-                direction={delta > 0 ? "up" : delta < 0 ? "down" : "flat"}
-                polarity="higher-is-better"
-              />
+              {deltaPercent !== null && delta !== null && (
+                <DeltaBadge
+                  percent={deltaPercent}
+                  direction={delta > 0 ? "up" : delta < 0 ? "down" : "flat"}
+                  polarity="higher-is-better"
+                />
+              )}
             </div>
           </div>
 
@@ -91,13 +123,52 @@ export function OperationalHealthPanel() {
   );
 }
 
+/**
+ * The panel when no score can honestly be given.
+ *
+ * Deliberately not a skeleton or an empty state: nothing is loading and nothing
+ * is missing from the screen. The platform knows something specific — that it
+ * cannot see the operation — and says it.
+ */
+function UnknownHealth({ data }: { data: OperationalHealth }) {
+  const copy = UNKNOWN_COPY[data.unknownReason ?? "no_events_observed"];
+
+  return (
+    <Card className="flex h-full min-w-0 flex-col">
+      <CardHeader>
+        <div className="flex items-center gap-2">
+          <CardTitle>Operational Health</CardTitle>
+          <InfoTooltip content="A score is withheld when there is not enough observed data to compute one. Silence is not treated as health.">
+            <span className="cursor-help text-2xs text-faint-foreground underline decoration-dotted underline-offset-2">
+              composite
+            </span>
+          </InfoTooltip>
+        </div>
+        <span className="text-2xs text-faint-foreground">Awaiting data</span>
+      </CardHeader>
+
+      <CardContent className="flex flex-1 flex-col justify-center gap-2 p-4">
+        <div className="flex items-baseline gap-2">
+          <span data-numeric className="text-2xl font-semibold leading-none tracking-[-0.02em] text-muted-foreground">
+            —
+          </span>
+          <span className="text-sm text-faint-foreground">/ 100</span>
+        </div>
+        <p className="text-xs font-medium text-warn">{copy.headline}</p>
+        <p className="max-w-prose text-xs leading-relaxed text-muted-foreground">{copy.detail}</p>
+      </CardContent>
+    </Card>
+  );
+}
+
 function Reference({
   label,
   value,
   emphasis,
 }: {
   label: string;
-  value: number;
+  /** Null renders as an em dash — the figure is unavailable, not zero. */
+  value: number | null;
   emphasis?: boolean;
 }) {
   return (
@@ -107,7 +178,7 @@ function Reference({
         data-numeric
         className={cn("mt-0.5 text-sm tabular-nums", emphasis ? "font-semibold" : "text-muted-foreground")}
       >
-        {formatNumber(value, { decimals: value % 1 === 0 ? 0 : 1 })}
+        {value === null ? "—" : formatNumber(value, { decimals: value % 1 === 0 ? 0 : 1 })}
       </dd>
     </div>
   );

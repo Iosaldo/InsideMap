@@ -13,6 +13,7 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
   InfoTooltip,
@@ -28,7 +29,10 @@ import {
   TableWrapper,
 } from "@/components/ui/table";
 import { useAppState } from "@/hooks/use-app-state";
-import { useMembers } from "@/hooks/use-insight-queries";
+import { useChangeMemberRole, useMembers, useRemoveMember } from "@/hooks/use-insight-queries";
+import { Can } from "@/components/common/can";
+import { ConfirmDialog } from "@/components/common/confirm-dialog";
+import { ApiError } from "@/lib/api/client";
 import { formatDate, formatRelative } from "@/lib/format";
 import type { Role } from "@/types/common";
 import type { TeamMember } from "@/types/organization";
@@ -62,6 +66,11 @@ export function TeamTable() {
   const [statuses, setStatuses] = useState<TeamMember["status"][]>([]);
 
   const { data, isLoading, error, refetch } = useMembers({ search, roles, statuses });
+  const changeRole = useChangeMemberRole();
+  const removeMember = useRemoveMember();
+
+  /** The member a revocation is being confirmed for, or null. */
+  const [removing, setRemoving] = useState<TeamMember | null>(null);
 
   const hasFilters = search !== "" || roles.length > 0 || statuses.length > 0;
   const reset = () => {
@@ -182,14 +191,21 @@ export function TeamTable() {
                     </TableCell>
 
                     <TableCell className="hidden lg:table-cell text-muted-foreground">
-                      {member.lastActiveAt === 0 ? "—" : formatRelative(member.lastActiveAt, now)}
+                      {member.lastActiveAt === null ? "—" : formatRelative(member.lastActiveAt, now)}
                     </TableCell>
 
                     <TableCell className="hidden xl:table-cell text-muted-foreground">
-                      {formatDate(member.joinedAt)}
+                      {member.joinedAt === null ? "Invited" : formatDate(member.joinedAt)}
                     </TableCell>
 
                     <TableCell>
+                      {/*
+                        Hidden rather than disabled for somebody who cannot use
+                        it. A disabled menu suggests the permission is one click
+                        away; absence says it is not theirs. The API refuses it
+                        either way — this is courtesy, not security.
+                      */}
+                      <Can permission="members.manage">
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                           <Button variant="ghost" size="icon-xs" aria-label={`Actions for ${member.name}`}>
@@ -197,27 +213,44 @@ export function TeamTable() {
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent>
-                          <DropdownMenuItem
-                            onSelect={() => toast.info(`Change role for ${member.name}`)}
-                          >
-                            Change role
-                          </DropdownMenuItem>
-                          <DropdownMenuItem onSelect={() => toast.info(`Reset MFA for ${member.name}`)}>
-                            Reset MFA
-                          </DropdownMenuItem>
+                          {/*
+                            Every role except the one they already hold. Nothing
+                            about MFA appears here: the product has no
+                            enrolment flow, and a "Reset MFA" item that only
+                            raised a toast is a control that does not exist.
+                          */}
+                          <DropdownMenuLabel>Change role</DropdownMenuLabel>
+                          {ROLE_OPTIONS.map((option) => (
+                            <DropdownMenuItem
+                              key={option.value}
+                              disabled={option.value === member.role || changeRole.isPending}
+                              onSelect={() =>
+                                changeRole.mutate(
+                                  { id: member.id, role: option.value },
+                                  {
+                                    onSuccess: () =>
+                                      toast.success(`${member.name} is now ${option.label}`),
+                                    onError: (error) =>
+                                      toast.error("Role not changed", {
+                                        description:
+                                          error instanceof ApiError
+                                            ? (error.detail ?? error.message)
+                                            : undefined,
+                                      }),
+                                  },
+                                )
+                              }
+                            >
+                              {option.label}
+                            </DropdownMenuItem>
+                          ))}
                           <DropdownMenuSeparator />
-                          <DropdownMenuItem
-                            destructive
-                            onSelect={() =>
-                              toast.warning(`${member.name} would be suspended`, {
-                                description: "Suspension is reversible and is recorded in the audit log.",
-                              })
-                            }
-                          >
-                            Suspend member
+                          <DropdownMenuItem destructive onSelect={() => setRemoving(member)}>
+                            Revoke access
                           </DropdownMenuItem>
                         </DropdownMenuContent>
                       </DropdownMenu>
+                      </Can>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -226,6 +259,34 @@ export function TeamTable() {
           </TableWrapper>
         </Card>
       )}
+
+      {/*
+        One dialog for the whole table rather than one per row: a hundred
+        members would otherwise mount a hundred dialogs, and only one can be
+        open at a time anyway.
+      */}
+      <ConfirmDialog
+        open={removing !== null}
+        onOpenChange={(open) => !open && setRemoving(null)}
+        title={`Revoke access for ${removing?.name ?? ""}?`}
+        destructive
+        confirmLabel="Revoke access"
+        consequence={
+          <>
+            They lose access immediately and every session they hold is signed
+            out — they will not keep working until their token expires.
+            <span className="mt-2 block">
+              Their history stays: the audit trail still shows what they did and
+              what role they held. You can invite them back later.
+            </span>
+          </>
+        }
+        onConfirm={async () => {
+          if (!removing) return;
+          await removeMember.mutateAsync(removing.id);
+          toast.success(`${removing.name} no longer has access`);
+        }}
+      />
     </div>
   );
 }

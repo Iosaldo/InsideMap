@@ -70,6 +70,7 @@ export const queryKeys = {
     notifications: () => [...queryKeys.organization.all, "notifications"] as const,
     apiKeys: () => [...queryKeys.organization.all, "api-keys"] as const,
     webhooks: () => [...queryKeys.organization.all, "webhooks"] as const,
+    settings: () => [...queryKeys.organization.all, "settings"] as const,
   },
   search: (query: string) => ["search", query] as const,
 } as const;

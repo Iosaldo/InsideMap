@@ -51,7 +51,6 @@ export async function getCurrentUser(): Promise<SessionProfile> {
           slug: profile.organization.slug,
           // The API's plan vocabulary is lower-case; the console's labels are not.
           plan: capitalisePlan(profile.organization.plan),
-          environments: ["production"],
           memberCount: 1,
           region: profile.organization.region,
         }
@@ -133,4 +132,60 @@ export function listApiKeys(): Promise<ApiKey[]> {
 
 export function listWebhooks(): Promise<Webhook[]> {
   return http<Webhook[]>("/webhooks");
+}
+
+
+export interface InviteInput {
+  email: string;
+  name: string;
+  role: Role;
+  team?: string;
+}
+
+export function inviteMember(input: InviteInput): Promise<TeamMember> {
+  return http<TeamMember>("/members", { method: "POST", body: JSON.stringify(input) });
+}
+
+export function changeMemberRole(id: string, role: Role): Promise<TeamMember> {
+  return http<TeamMember>(`/members/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify({ role }),
+  });
+}
+
+export function removeMember(id: string): Promise<void> {
+  return http<void>(`/members/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/**
+ * What the organization has configured, and which of it applies.
+ *
+ * `enforced` names the settings that currently change behaviour. The console
+ * renders the rest as stored-but-not-applied rather than as working switches —
+ * a control that persists a value nothing honours is a control that lies.
+ */
+export interface OrganizationSettings {
+  organizationId: string;
+  timezone: string;
+  defaultCurrency: string;
+  eventRetentionDays: number;
+  signalRetentionDays: number;
+  alertMinimumSeverity: string;
+  requireMfa: boolean;
+  sessionIdleMinutes: number;
+  updatedAt: number;
+  enforced: readonly string[];
+}
+
+export function getSettings(): Promise<OrganizationSettings> {
+  return http<OrganizationSettings>("/settings");
+}
+
+export function updateSettings(
+  changes: Partial<Pick<OrganizationSettings, "sessionIdleMinutes">>,
+): Promise<OrganizationSettings> {
+  return http<OrganizationSettings>("/settings", {
+    method: "PATCH",
+    body: JSON.stringify(changes),
+  });
 }

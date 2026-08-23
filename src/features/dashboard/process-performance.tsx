@@ -177,7 +177,7 @@ function SortableHead({
 
 function ProcessRow({ process }: { process: ProcessSummary }) {
   const unknown = process.status === "unknown";
-  const errorBreach = process.errorRatePct > 1;
+  const errorBreach = (process.errorRatePct ?? 0) > 1;
 
   return (
     <TableRow interactive>

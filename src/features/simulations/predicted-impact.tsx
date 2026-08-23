@@ -40,14 +40,16 @@ export function PredictedImpact({
 }: {
   metrics: SimulatedMetric[];
   nodeOutcomes: SimulationNodeOutcome[];
-  verdict: string;
+  verdict?: string | null;
   verdictLevel: Simulation["verdictLevel"];
-  confidence?: number;
+  confidence?: number | null;
   assumptions?: string[];
   simulation?: Simulation;
   pending?: boolean;
 }) {
-  const style = VERDICT_STYLE[verdictLevel];
+  // A failed run has no verdict; it falls back to the neutral style rather
+  // than indexing with null, and the failure reason is what the screen shows.
+  const style = VERDICT_STYLE[verdictLevel ?? "mixed"];
   const VerdictIcon = style.icon;
   const bottlenecks = nodeOutcomes.filter((node) => node.becomesBottleneck);
 
@@ -118,7 +120,7 @@ export function PredictedImpact({
           </CardHeader>
           <ul className="divide-y divide-border">
             {bottlenecks.map((node) => (
-              <li key={node.nodeId} className="flex items-center gap-3 px-4 py-2.5">
+              <li key={node.nodeKey} className="flex items-center gap-3 px-4 py-2.5">
                 <span className="min-w-0 flex-1 truncate text-xs font-medium">{node.label}</span>
                 <span data-numeric className="shrink-0 text-2xs text-muted-foreground">
                   {formatDuration(node.baselineLatencyMs)} → {formatDuration(node.simulatedLatencyMs)}
@@ -128,13 +130,13 @@ export function PredictedImpact({
                     <span
                       className={cn(
                         "block h-full rounded-full",
-                        node.saturationPct > 90 ? "bg-critical" : "bg-warn",
+                        node.saturation > 0.9 ? "bg-critical" : "bg-warn",
                       )}
-                      style={{ width: `${node.saturationPct}%` }}
+                      style={{ width: `${Math.min(100, Math.round(node.saturation * 100))}%` }}
                     />
                   </span>
                   <span data-numeric className="w-8 text-right text-2xs">
-                    {node.saturationPct}%
+                    {Math.round(node.saturation * 100)}%
                   </span>
                 </span>
               </li>

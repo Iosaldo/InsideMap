@@ -119,7 +119,6 @@ export function AuditLog() {
                   <TableHead className="min-w-44">Action</TableHead>
                   <TableHead className="min-w-52">Resource</TableHead>
                   <TableHead className="hidden lg:table-cell">IP</TableHead>
-                  <TableHead className="hidden xl:table-cell">Location</TableHead>
                   <TableHead>Status</TableHead>
                 </TableRow>
               </TableHeader>
@@ -128,12 +127,12 @@ export function AuditLog() {
                   <TableRow key={entry.id}>
                     <TableCell className="whitespace-nowrap">
                       <time
-                        dateTime={new Date(entry.timestamp).toISOString()}
+                        dateTime={new Date(entry.occurredAt).toISOString()}
                         className="text-muted-foreground"
                       >
-                        {formatDate(entry.timestamp)}
+                        {formatDate(entry.occurredAt)}
                         <span className="ml-1.5 font-mono text-2xs text-faint-foreground">
-                          {formatTime(entry.timestamp)}
+                          {formatTime(entry.occurredAt)}
                         </span>
                       </time>
                     </TableCell>
@@ -166,26 +165,22 @@ export function AuditLog() {
                     <TableCell>{entry.action}</TableCell>
 
                     <TableCell>
-                      <span className="block truncate">{entry.resource}</span>
+                      <span className="block truncate">{entry.resourceId ?? "—"}</span>
                       <Badge variant="outline" className="mt-0.5">
                         {entry.resourceType}
                       </Badge>
                     </TableCell>
 
                     <TableCell className="hidden lg:table-cell">
-                      {entry.ip === "—" ? (
+                      {entry.ip === null ? (
                         <span className="text-faint-foreground">—</span>
                       ) : (
                         <CopyableCode value={entry.ip} />
                       )}
                     </TableCell>
 
-                    <TableCell className="hidden xl:table-cell text-muted-foreground">
-                      {entry.location}
-                    </TableCell>
-
                     <TableCell>
-                      <InfoTooltip content={`Request ${entry.metadata.request_id} · ${entry.userAgent}`}>
+                      <InfoTooltip content={`Request ${entry.requestId ?? "unknown"} · ${entry.userAgent ?? "unknown agent"}`}>
                         <Badge
                           variant={
                             entry.status === "success"

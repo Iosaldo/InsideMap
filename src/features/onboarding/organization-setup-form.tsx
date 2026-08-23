@@ -3,7 +3,6 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { ArrowRight, ChevronDown, Loader2 } from "lucide-react";
-import { toast } from "sonner";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -34,15 +33,20 @@ const OPERATIONAL_AREAS = [
   "Financial Close",
 ];
 
-/** Where each org's setup answers live until there is a backend field for them. */
-function storageKey(organizationId: string) {
-  return `insidemap:onboarding:${organizationId}`;
-}
-
 /**
  * Four fields, three of them pre-selected — the brief's own instruction not to
  * ask unnecessary questions. Company is read-only: it was named at signup, and
  * asking again would just be re-collecting an answer already given.
+ *
+ * These answers are **not stored yet**. The API has no field for department or
+ * operational area, and this screen used to paper over that by writing them to
+ * `localStorage` and reporting "Operational map initialised" — a success message
+ * for something that had not happened on any server, and which would vanish the
+ * moment the person opened the console on another machine.
+ *
+ * The screen now says so. It is a worse first impression and a truthful one, and
+ * it stops being necessary the moment the settings endpoint accepts these
+ * fields.
  */
 export function OrganizationSetupForm() {
   const router = useRouter();
@@ -57,16 +61,8 @@ export function OrganizationSetupForm() {
     event.preventDefault();
     setPending(true);
 
-    if (user?.organizationId && typeof window !== "undefined") {
-      window.localStorage.setItem(
-        storageKey(user.organizationId),
-        JSON.stringify({ department, region, operationalArea, completedAt: Date.now() }),
-      );
-    }
-
-    toast.success("Operational map initialised", {
-      description: `${department} · ${operationalArea} · ${region}`,
-    });
+    // Nothing is persisted, and nothing claims to be. The console goes to the
+    // dashboard, which is where this person was heading anyway.
     router.push("/dashboard");
   }
 
@@ -106,9 +102,21 @@ export function OrganizationSetupForm() {
         />
       </Field>
 
+      {/*
+        Stated on the screen rather than only in a comment. A person who fills
+        this in and finds it blank tomorrow would reasonably conclude the
+        product lost their data; knowing up front that it is not stored yet is
+        a smaller disappointment and an honest one.
+      */}
+      <p className="rounded-md border border-border bg-surface-sunken px-3 py-2.5 text-2xs leading-relaxed text-muted-foreground">
+        These answers are not saved yet — InsideMap has no field for them. They
+        shape nothing in the console today, and you can change them once
+        organisation settings accept them.
+      </p>
+
       <Button type="submit" size="lg" className="h-11 w-full text-sm" disabled={pending || isLoading}>
         {pending ? <Loader2 className="animate-spin" /> : null}
-        {pending ? "Setting up…" : "Continue"}
+        {pending ? "Opening…" : "Continue to the console"}
         {!pending && <ArrowRight />}
       </Button>
     </form>

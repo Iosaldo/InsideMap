@@ -16,9 +16,38 @@ import type {
   ApiKeyRepository,
   AuditEntry,
   AuditLog,
+  DecisionInput,
+  AuditFilters,
+  AuditPage,
+  DecisionOutcome,
+  FederatedAccountRecord,
+  FederatedAccountRepository,
+  FederatedProvider,
+  IntegrationCategory,
+  IntegrationRecord,
+  IntegrationRepository,
+  IntegrationState,
   MembershipRecord,
+  RecommendationFilters,
+  RecommendationRecord,
+  NotificationRecord,
+  NotificationRepository,
+  OrganizationSettingsRecord,
+  SettingsRepository,
+  PasswordResetRecord,
+  PasswordResetRepository,
+  RecommendationRepository,
+  SimulationRecord,
+  SimulationRepository,
+  WebhookRecord,
+  WebhookRepository,
   ProcessConfigRecord,
   ProcessConfigRepository,
+  ProcessDependencyRecord,
+  ProcessEdgeRecord,
+  ProcessNodeRecord,
+  ProcessRecord,
+  ProcessRepository,
   SessionRecord,
   SessionRepository,
   UserRecord,
@@ -144,6 +173,26 @@ export class MemoryEventRepository implements EventRepository {
       if (event.organizationId === organizationId) count += 1;
     }
     return count;
+  }
+
+  async lastEventAtByProcess(
+    organizationId: string,
+    processIds: readonly string[],
+  ): Promise<Map<string, number>> {
+    const wanted = new Set(processIds);
+    const latest = new Map<string, number>();
+
+    for (const event of this.byId.values()) {
+      if (event.organizationId !== organizationId) continue;
+      if (event.processId === null || !wanted.has(event.processId)) continue;
+
+      const current = latest.get(event.processId);
+      if (current === undefined || event.timestamp > current) {
+        latest.set(event.processId, event.timestamp);
+      }
+    }
+
+    return latest;
   }
 }
 
@@ -420,6 +469,16 @@ export class MemoryApiKeyRepository implements ApiKeyRepository {
     return this.byPrefix.get(prefix) ?? null;
   }
 
+  async listForOrganization(organizationId: string): Promise<ApiKeyRecord[]> {
+    // Secret material is blanked rather than merely "not displayed": the record
+    // that leaves this method genuinely does not carry it, so no caller can
+    // leak one by widening a response.
+    return [...this.byPrefix.values()]
+      .filter((key) => key.organizationId === organizationId)
+      .map((key) => ({ ...key, hash: "", webhookSecret: null }))
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
   async touchLastUsed(id: string, at: number): Promise<void> {
     for (const [prefix, record] of this.byPrefix) {
       if (record.id === id) this.byPrefix.set(prefix, { ...record, lastUsedAt: at });
@@ -495,6 +554,119 @@ export class MemoryUserRepository implements UserRepository {
     return membership;
   }
 
+  async inviteMember(input: {
+    organizationId: string;
+    email: string;
+    name: string;
+    role: string;
+    team: string | null;
+    userId: string;
+    membershipId: string;
+    at: number;
+  }): Promise<{ user: UserRecord; membership: MembershipRecord } | null> {
+    const email = input.email.trim().toLowerCase();
+    const existing = await this.findByEmail(email);
+
+    const user =
+      existing ??
+      (await this.create({
+        id: input.userId,
+        email,
+        name: input.name,
+        // No password: the account cannot be signed into until the person sets
+        // one, so an invitation never mints a credential somebody else chose.
+        passwordHash: "",
+        status: "invited",
+        mfaEnabled: false,
+        avatarTone: 3,
+        emailVerifiedAt: null,
+        lastActiveAt: null,
+        createdAt: input.at,
+      }));
+
+    const key = `${input.organizationId}|${user.id}`;
+    const live = this.memberships.get(key);
+
+    // A live membership is a conflict, not something to overwrite: re-inviting
+    // somebody would otherwise be a silent role change.
+    if (live && live.revokedAt === null) return null;
+
+    const membership: MembershipRecord = {
+      id: live?.id ?? input.membershipId,
+      organizationId: input.organizationId,
+      userId: user.id,
+      role: input.role,
+      team: input.team,
+      status: existing ? "active" : "invited",
+      // An existing account is already joined; a fresh invitation has not been
+      // accepted, so `joinedAt` stays null until it is.
+      joinedAt: existing ? (live?.joinedAt ?? input.at) : null,
+      revokedAt: null,
+    };
+
+    this.memberships.set(key, membership);
+    return { user, membership };
+  }
+
+  async updateMembershipRole(
+    organizationId: string,
+    userId: string,
+    role: string,
+  ): Promise<MembershipRecord | null> {
+    const key = `${organizationId}|${userId}`;
+    const membership = this.memberships.get(key);
+    if (!membership || membership.revokedAt !== null) return null;
+
+    const updated = { ...membership, role };
+    this.memberships.set(key, updated);
+    return updated;
+  }
+
+  async revokeMembership(organizationId: string, userId: string, at: number): Promise<boolean> {
+    const key = `${organizationId}|${userId}`;
+    const membership = this.memberships.get(key);
+    if (!membership || membership.revokedAt !== null) return false;
+
+    this.memberships.set(key, { ...membership, revokedAt: at, status: "suspended" });
+
+    // Sessions are revoked by the service, which holds the session repository.
+    // The split is deliberate: this adapter owns memberships and nothing else,
+    // and reaching across would make the two stores' invariants one another's
+    // problem.
+    return true;
+  }
+
+  async countActiveOwners(organizationId: string): Promise<number> {
+    let owners = 0;
+    for (const membership of this.memberships.values()) {
+      if (membership.organizationId !== organizationId) continue;
+      if (membership.revokedAt !== null) continue;
+      if (membership.role === "owner") owners += 1;
+    }
+    return owners;
+  }
+
+  async listOrganizationMembers(
+    organizationId: string,
+  ): Promise<Array<{ user: UserRecord; membership: MembershipRecord }>> {
+    const members: Array<{ user: UserRecord; membership: MembershipRecord }> = [];
+
+    for (const membership of this.memberships.values()) {
+      if (membership.organizationId !== organizationId || membership.revokedAt !== null) continue;
+      const user = this.users.get(membership.userId);
+      // A membership whose user vanished is skipped rather than rendered with a
+      // placeholder name — an invented person on a team page is worse than a
+      // short list.
+      if (user) members.push({ user, membership });
+    }
+
+    // An invited member has not joined yet; they sort last rather than first,
+    // which is where a zero would put them.
+    return members.sort(
+      (a, b) => (a.membership.joinedAt ?? Number.MAX_SAFE_INTEGER) - (b.membership.joinedAt ?? Number.MAX_SAFE_INTEGER),
+    );
+  }
+
   async listMemberships(userId: string): Promise<MembershipRecord[]> {
     return [...this.memberships.values()].filter(
       (membership) => membership.userId === userId && membership.revokedAt === null,
@@ -564,6 +736,55 @@ export class MemoryAuditLog implements AuditLog {
       .filter((entry) => entry.organizationId === organizationId)
       .sort((a, b) => b.occurredAt - a.occurredAt)
       .slice(0, limit);
+  }
+
+  async page(
+    organizationId: string,
+    filters: AuditFilters,
+    limit: number,
+    cursor?: string,
+  ): Promise<AuditPage> {
+    const search = filters.search?.toLowerCase();
+
+    const matching = this.entries
+      .filter((entry) => entry.organizationId === organizationId)
+      .filter((entry) => !filters.actions?.length || filters.actions.includes(entry.action))
+      .filter((entry) => !filters.statuses?.length || filters.statuses.includes(entry.status))
+      .filter((entry) => !filters.actorUserId || entry.actorUserId === filters.actorUserId)
+      .filter((entry) => filters.from === undefined || entry.occurredAt >= filters.from)
+      .filter((entry) => filters.to === undefined || entry.occurredAt <= filters.to)
+      .filter(
+        (entry) =>
+          search === undefined ||
+          entry.action.toLowerCase().includes(search) ||
+          (entry.actorEmail?.toLowerCase().includes(search) ?? false) ||
+          entry.actorName.toLowerCase().includes(search) ||
+          (entry.resourceId?.toLowerCase().includes(search) ?? false),
+      )
+      // Same ordering as Postgres, id breaking ties, so cursor behaviour matches.
+      .sort((a, b) => b.occurredAt - a.occurredAt || (a.id < b.id ? 1 : -1));
+
+    const decoded = cursor ? decodeCursor(cursor) : null;
+    const start = decoded
+      ? matching.findIndex(
+          (entry) =>
+            entry.occurredAt < decoded.timestamp ||
+            (entry.occurredAt === decoded.timestamp && entry.id < decoded.id),
+        )
+      : 0;
+
+    const from = start === -1 ? matching.length : start;
+    const items = matching.slice(from, from + limit);
+    const last = items[items.length - 1];
+    const hasMore = from + limit < matching.length;
+
+    return {
+      items,
+      total: matching.length,
+      hasMore,
+      nextCursor:
+        hasMore && last ? encodeCursor({ timestamp: last.occurredAt, id: last.id }) : null,
+    };
   }
 }
 
@@ -693,5 +914,490 @@ export class MemoryEmailVerificationRepository implements EmailVerificationRepos
         this.byId.set(id, { ...record, consumedAt: at });
       }
     }
+  }
+}
+
+/**
+ * Processes, their topology and their dependencies, in memory.
+ *
+ * `seed` mirrors `MemoryProcessConfigRepository.seed`: there is no application
+ * write path yet, so tests and the in-memory deployment declare the world
+ * directly. The reads below match the Postgres adapter's semantics exactly
+ * where it matters — archived processes are excluded, every lookup is scoped to
+ * one organization, and `find` accepts an id, a slug or a scope key.
+ */
+@Injectable()
+export class MemoryProcessRepository implements ProcessRepository {
+  private readonly processes = new Map<string, ProcessRecord>();
+  private readonly nodes = new Map<string, ProcessNodeRecord[]>();
+  private readonly edges = new Map<string, ProcessEdgeRecord[]>();
+  private readonly dependencies = new Map<string, ProcessDependencyRecord[]>();
+  private readonly openRecommendations = new Map<string, number>();
+
+  seed(record: ProcessRecord): void {
+    this.processes.set(record.id, record);
+  }
+
+  seedGraph(processConfigId: string, nodes: ProcessNodeRecord[], edges: ProcessEdgeRecord[]): void {
+    this.nodes.set(processConfigId, nodes);
+    this.edges.set(processConfigId, edges);
+  }
+
+  seedDependencies(processConfigId: string, dependencies: ProcessDependencyRecord[]): void {
+    this.dependencies.set(processConfigId, dependencies);
+  }
+
+  /** Stands in for the recommendations table until that module owns the count. */
+  seedOpenRecommendations(processConfigId: string, count: number): void {
+    this.openRecommendations.set(processConfigId, count);
+  }
+
+  async list(
+    organizationId: string,
+    options: { includeArchived?: boolean } = {},
+  ): Promise<ProcessRecord[]> {
+    return [...this.processes.values()]
+      .filter((process) => process.organizationId === organizationId)
+      .filter((process) => options.includeArchived === true || process.archivedAt === null)
+      .sort((a, b) => a.displayName.localeCompare(b.displayName));
+  }
+
+  async find(organizationId: string, idOrSlug: string): Promise<ProcessRecord | null> {
+    for (const process of this.processes.values()) {
+      // The tenant check is part of the match, not a filter applied to the
+      // result: an id from another organization must miss, not be found and
+      // then discarded by a caller who might forget to.
+      if (process.organizationId !== organizationId) continue;
+      if (process.id === idOrSlug || process.slug === idOrSlug || process.scopeKey === idOrSlug) {
+        return process;
+      }
+    }
+    return null;
+  }
+
+  async listDomains(organizationId: string): Promise<string[]> {
+    const domains = new Set<string>();
+    for (const process of await this.list(organizationId)) {
+      if (process.domain !== null) domains.add(process.domain);
+    }
+    return [...domains].sort();
+  }
+
+  async graph(
+    organizationId: string,
+    processConfigId: string,
+  ): Promise<{ nodes: ProcessNodeRecord[]; edges: ProcessEdgeRecord[] }> {
+    // Resolved through `find` so a graph cannot be read by guessing a process
+    // id that belongs to someone else.
+    const process = await this.find(organizationId, processConfigId);
+    if (!process) return { nodes: [], edges: [] };
+
+    return {
+      nodes: this.nodes.get(process.id) ?? [],
+      edges: this.edges.get(process.id) ?? [],
+    };
+  }
+
+  async listDependencies(
+    organizationId: string,
+    processConfigId: string,
+  ): Promise<ProcessDependencyRecord[]> {
+    const process = await this.find(organizationId, processConfigId);
+    if (!process) return [];
+    return this.dependencies.get(process.id) ?? [];
+  }
+
+  async countOpenRecommendations(
+    organizationId: string,
+    processConfigIds: readonly string[],
+  ): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+
+    for (const id of processConfigIds) {
+      const process = this.processes.get(id);
+      if (!process || process.organizationId !== organizationId) continue;
+      const count = this.openRecommendations.get(id);
+      if (count !== undefined) counts.set(id, count);
+    }
+
+    return counts;
+  }
+}
+
+/**
+ * Recommendations, in memory.
+ *
+ * `recordDecision` has to give the same guarantee the Postgres adapter gets
+ * from a conditional UPDATE inside a transaction: of two concurrent approvals,
+ * exactly one wins and exactly one decision is written.
+ *
+ * Node's single-threaded event loop does not grant that for free. The method is
+ * `async`, so any `await` inside it is a point where another caller can run —
+ * and a check-then-write straddling an await is a race even here. The guard is
+ * therefore that the check and the write happen with no `await` between them:
+ * one synchronous block, so the interleaving cannot occur. An in-memory adapter
+ * that is accidentally safe under today's code would stop being safe the moment
+ * someone added an await, and the tests would keep passing.
+ */
+@Injectable()
+export class MemoryRecommendationRepository implements RecommendationRepository {
+  private readonly recommendations = new Map<string, RecommendationRecord>();
+
+  seed(record: RecommendationRecord): void {
+    this.recommendations.set(record.id, record);
+  }
+
+  async list(
+    organizationId: string,
+    filters: RecommendationFilters,
+    limit: number,
+  ): Promise<RecommendationRecord[]> {
+    const search = filters.search?.toLowerCase();
+
+    return [...this.recommendations.values()]
+      .filter((rec) => rec.organizationId === organizationId)
+      .filter((rec) => !filters.statuses?.length || filters.statuses.includes(rec.status))
+      .filter((rec) => !filters.impacts?.length || filters.impacts.includes(rec.impact))
+      .filter((rec) => !filters.efforts?.length || filters.efforts.includes(rec.effort))
+      .filter(
+        (rec) =>
+          !filters.processIds?.length ||
+          (rec.processConfigId !== null && filters.processIds.includes(rec.processConfigId)),
+      )
+      .filter(
+        (rec) =>
+          search === undefined ||
+          rec.title.toLowerCase().includes(search) ||
+          rec.problem.toLowerCase().includes(search) ||
+          rec.category.toLowerCase().includes(search),
+      )
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, Math.max(1, Math.min(limit, 200)));
+  }
+
+  async find(organizationId: string, id: string): Promise<RecommendationRecord | null> {
+    const record = this.recommendations.get(id);
+    // The tenant check is part of the lookup: a foreign id misses rather than
+    // being returned for a caller to filter afterwards.
+    if (!record || record.organizationId !== organizationId) return null;
+    return record;
+  }
+
+  async recordDecision(input: DecisionInput): Promise<DecisionOutcome> {
+    // ─── no `await` from here to the end of the write ───────────────────────
+    const record = this.recommendations.get(input.recommendationId);
+    if (!record || record.organizationId !== input.organizationId) {
+      return { applied: false, currentStatus: "proposed" };
+    }
+
+    if (input.nextStatus !== null && !input.allowedFrom.includes(record.status)) {
+      return { applied: false, currentStatus: record.status };
+    }
+
+    const updated: RecommendationRecord = {
+      ...record,
+      status: input.nextStatus ?? record.status,
+      decisions: [
+        ...record.decisions,
+        { at: input.at, by: input.actorName, action: input.action, note: input.note },
+      ],
+    };
+
+    this.recommendations.set(record.id, updated);
+    // ─── end of the critical section ────────────────────────────────────────
+
+    return { applied: true, recommendation: updated };
+  }
+}
+
+/**
+ * Simulations, in memory.
+ *
+ * Write-once like the Postgres adapter: `create` refuses an id it already holds
+ * rather than overwriting, because a silent overwrite would let a re-run replace
+ * the record of what the model said last time.
+ */
+@Injectable()
+export class MemorySimulationRepository implements SimulationRepository {
+  private readonly simulations = new Map<string, SimulationRecord>();
+
+  async list(organizationId: string, limit: number): Promise<SimulationRecord[]> {
+    return [...this.simulations.values()]
+      .filter((simulation) => simulation.organizationId === organizationId)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, Math.max(1, Math.min(limit, 200)));
+  }
+
+  async find(organizationId: string, id: string): Promise<SimulationRecord | null> {
+    const simulation = this.simulations.get(id);
+    if (!simulation || simulation.organizationId !== organizationId) return null;
+    return simulation;
+  }
+
+  async create(record: SimulationRecord): Promise<SimulationRecord> {
+    if (this.simulations.has(record.id)) {
+      throw new Error(`Simulation ${record.id} already exists`);
+    }
+    this.simulations.set(record.id, record);
+    return record;
+  }
+}
+
+/** Integrations, in memory. Same tenant scoping as the Postgres adapter. */
+@Injectable()
+export class MemoryIntegrationRepository implements IntegrationRepository {
+  private readonly integrations = new Map<string, IntegrationRecord>();
+
+  seed(record: IntegrationRecord): void {
+    this.integrations.set(record.id, record);
+  }
+
+  async list(
+    organizationId: string,
+    filters: { states?: IntegrationState[]; categories?: IntegrationCategory[] } = {},
+  ): Promise<IntegrationRecord[]> {
+    return [...this.integrations.values()]
+      .filter((integration) => integration.organizationId === organizationId)
+      .filter((integration) => !filters.states?.length || filters.states.includes(integration.state))
+      .filter(
+        (integration) => !filters.categories?.length || filters.categories.includes(integration.category),
+      )
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async find(organizationId: string, id: string): Promise<IntegrationRecord | null> {
+    const integration = this.integrations.get(id);
+    if (!integration || integration.organizationId !== organizationId) return null;
+    return integration;
+  }
+
+  async setState(
+    organizationId: string,
+    id: string,
+    state: IntegrationState,
+    at: number,
+  ): Promise<IntegrationRecord | null> {
+    const integration = await this.find(organizationId, id);
+    if (!integration) return null;
+
+    const updated: IntegrationRecord = {
+      ...integration,
+      state,
+      ...(state === "connected" ? { connectedAt: at, disconnectedAt: null } : {}),
+      ...(state === "disconnected" ? { disconnectedAt: at } : {}),
+    };
+
+    this.integrations.set(id, updated);
+    return updated;
+  }
+
+  async remove(organizationId: string, id: string): Promise<boolean> {
+    const integration = await this.find(organizationId, id);
+    if (!integration) return false;
+    this.integrations.delete(id);
+    return true;
+  }
+}
+
+
+/** Outbound webhook targets, in memory. The signing secret is never held here. */
+@Injectable()
+export class MemoryWebhookRepository implements WebhookRepository {
+  private readonly webhooks = new Map<string, WebhookRecord>();
+
+  seed(record: WebhookRecord): void {
+    this.webhooks.set(record.id, record);
+  }
+
+  async listForOrganization(organizationId: string): Promise<WebhookRecord[]> {
+    return [...this.webhooks.values()]
+      .filter((webhook) => webhook.organizationId === organizationId)
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+}
+
+/**
+ * Notifications, in memory.
+ *
+ * Visibility is decided by one predicate used on every path, including the
+ * writes — the rule that a person sees their own notifications plus tenant-wide
+ * ones has to hold when marking read, or one member could clear another's.
+ */
+@Injectable()
+export class MemoryNotificationRepository implements NotificationRepository {
+  private readonly notifications = new Map<string, NotificationRecord>();
+
+  seed(record: NotificationRecord): void {
+    this.notifications.set(record.id, record);
+  }
+
+  async listForUser(
+    organizationId: string,
+    userId: string,
+    limit: number,
+  ): Promise<NotificationRecord[]> {
+    return [...this.notifications.values()]
+      .filter((notification) => this.visibleTo(notification, organizationId, userId))
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, Math.max(1, Math.min(limit, 200)));
+  }
+
+  async markRead(
+    organizationId: string,
+    userId: string,
+    id: string,
+    at: number,
+  ): Promise<boolean> {
+    const notification = this.notifications.get(id);
+    if (!notification || !this.visibleTo(notification, organizationId, userId)) return false;
+
+    // Already read is success, not a miss: marking twice is not an error, and
+    // reporting it as one would leave a stale badge on screen.
+    if (notification.readAt === null) {
+      this.notifications.set(id, { ...notification, readAt: at });
+    }
+
+    return true;
+  }
+
+  async markAllRead(organizationId: string, userId: string, at: number): Promise<number> {
+    let changed = 0;
+
+    for (const notification of this.notifications.values()) {
+      if (!this.visibleTo(notification, organizationId, userId)) continue;
+      if (notification.readAt !== null) continue;
+      this.notifications.set(notification.id, { ...notification, readAt: at });
+      changed += 1;
+    }
+
+    return changed;
+  }
+
+  private visibleTo(
+    notification: NotificationRecord,
+    organizationId: string,
+    userId: string,
+  ): boolean {
+    if (notification.organizationId !== organizationId) return false;
+    return notification.userId === null || notification.userId === userId;
+  }
+}
+
+/**
+ * Password reset links, in memory.
+ *
+ * Mirrors the Postgres adapter's atomicity: consuming a token, setting the
+ * password and revoking every session happen with no `await` between them, so
+ * two redemptions of one link cannot interleave.
+ */
+@Injectable()
+export class MemoryPasswordResetRepository implements PasswordResetRepository {
+  private readonly byId = new Map<string, PasswordResetRecord>();
+  private readonly byTokenHash = new Map<string, string>();
+
+  constructor(
+    private readonly users: MemoryUserRepository,
+    private readonly sessions: MemorySessionRepository,
+  ) {}
+
+  async create(record: PasswordResetRecord): Promise<void> {
+    this.byId.set(record.id, record);
+    this.byTokenHash.set(record.tokenHash, record.id);
+  }
+
+  async findByTokenHash(tokenHash: string): Promise<PasswordResetRecord | null> {
+    const id = this.byTokenHash.get(tokenHash);
+    return id ? (this.byId.get(id) ?? null) : null;
+  }
+
+  async consume(input: {
+    id: string;
+    userId: string;
+    passwordHash: string;
+    at: number;
+  }): Promise<void> {
+    const record = this.byId.get(input.id);
+    if (!record || record.consumedAt !== null) return;
+
+    this.byId.set(input.id, { ...record, consumedAt: input.at });
+
+    await this.users.updatePasswordHash(input.userId, input.passwordHash);
+    await this.sessions.revokeAllForUser(input.userId, input.at);
+  }
+
+  async invalidateOutstanding(userId: string, at: number): Promise<void> {
+    for (const [id, record] of this.byId) {
+      if (record.userId !== userId || record.consumedAt !== null) continue;
+      this.byId.set(id, { ...record, consumedAt: at });
+    }
+  }
+}
+
+/** External identities, in memory. Keyed by provider and provider account id. */
+@Injectable()
+export class MemoryFederatedAccountRepository implements FederatedAccountRepository {
+  private readonly byId = new Map<string, FederatedAccountRecord>();
+
+  async findByProviderAccount(
+    provider: FederatedProvider,
+    providerAccountId: string,
+  ): Promise<FederatedAccountRecord | null> {
+    for (const record of this.byId.values()) {
+      if (record.provider === provider && record.providerAccountId === providerAccountId) {
+        return record;
+      }
+    }
+    return null;
+  }
+
+  async listForUser(userId: string): Promise<FederatedAccountRecord[]> {
+    return [...this.byId.values()].filter((record) => record.userId === userId);
+  }
+
+  async link(record: FederatedAccountRecord): Promise<FederatedAccountRecord> {
+    this.byId.set(record.id, record);
+    return record;
+  }
+
+  async touchLastLogin(id: string, at: number): Promise<void> {
+    const record = this.byId.get(id);
+    if (record) this.byId.set(id, { ...record, lastLoginAt: at });
+  }
+}
+
+/** Organization settings, in memory. Defaults mirror the schema's own. */
+@Injectable()
+export class MemorySettingsRepository implements SettingsRepository {
+  private readonly settings = new Map<string, OrganizationSettingsRecord>();
+
+  async find(organizationId: string): Promise<OrganizationSettingsRecord> {
+    const existing = this.settings.get(organizationId);
+    if (existing) return existing;
+
+    const created: OrganizationSettingsRecord = {
+      organizationId,
+      timezone: "UTC",
+      defaultCurrency: "EUR",
+      eventRetentionDays: 90,
+      signalRetentionDays: 365,
+      alertMinimumSeverity: "high",
+      requireMfa: false,
+      sessionIdleMinutes: 720,
+      updatedAt: Date.now(),
+    };
+
+    this.settings.set(organizationId, created);
+    return created;
+  }
+
+  async update(
+    organizationId: string,
+    changes: Partial<Pick<OrganizationSettingsRecord, "sessionIdleMinutes">>,
+    at: number,
+  ): Promise<OrganizationSettingsRecord> {
+    const current = await this.find(organizationId);
+    const updated = { ...current, ...changes, updatedAt: at };
+    this.settings.set(organizationId, updated);
+    return updated;
   }
 }

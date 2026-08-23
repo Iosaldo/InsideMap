@@ -15,34 +15,45 @@ export interface Integration {
   name: string;
   vendor: string;
   category: IntegrationCategory;
+  /** What an operator configured. */
   state: IntegrationState;
+  /**
+   * What is actually happening, computed from observed deliveries.
+   *
+   * Deliberately separate from `state`: an integration marked connected that
+   * has delivered nothing for a day is degraded, and echoing the state column
+   * back as health would hide exactly the silent failure this product exists to
+   * surface.
+   */
   health: HealthStatus;
   description: string;
-  connectedAt: number;
-  lastEventAt: number;
-  eventsProcessed24h: number;
-  eventsProcessedTotal: number;
-  errorRatePct: number;
-  ingestLagSeconds: number;
-  scopes: string[];
+  connectedAt: number | null;
+  lastEventAt: number | null;
+  /** Null when nothing has ever been delivered — not zero deliveries. */
+  eventsProcessed24h: number | null;
+  errorRatePct: number | null;
+  ingestLagSeconds: number | null;
   mappedProcesses: string[];
+  /** Non-secret provider configuration. Credentials are never returned. */
+  settings: Record<string, unknown>;
 }
 
 export interface Organization {
   id: string;
   name: string;
   slug: string;
-  plan: "Enterprise" | "Business" | "Trial";
-  environments: Environment[];
+  plan: string;
   memberCount: number;
   region: string;
 }
 
 export interface TeamMember extends Actor {
   status: "active" | "invited" | "suspended";
-  lastActiveAt: number;
-  joinedAt: number;
-  team: string;
+  /** Null when the person has never signed in — not the epoch, which renders as 1970. */
+  lastActiveAt: number | null;
+  /** Null for an invitation that has not been accepted. */
+  joinedAt: number | null;
+  team: string | null;
   mfaEnabled: boolean;
 }
 
@@ -98,17 +109,28 @@ export type AuditStatus = "success" | "failure" | "denied";
 
 export interface AuditEntry {
   id: string;
-  timestamp: number;
-  actorEmail: string;
+  /** Epoch ms. Named for what it records — when the action happened. */
+  occurredAt: number;
+  /** Null for an attempt that never resolved to an account, e.g. a bad sign-in. */
+  actorEmail: string | null;
   actorName: string;
+  actorUserId: string | null;
   action: string;
   resourceType: string;
-  resource: string;
-  ip: string;
-  location: string;
+  resourceId: string | null;
+  ip: string | null;
+  userAgent: string | null;
+  requestId: string | null;
   status: AuditStatus;
-  userAgent: string;
   metadata: Record<string, string>;
+}
+
+/** A page of the trail, with the total behind it so the console can say "of 4,182". */
+export interface AuditLogPage {
+  items: AuditEntry[];
+  total: number;
+  nextCursor: string | null;
+  hasMore: boolean;
 }
 
 export type NotificationKind =
@@ -125,9 +147,9 @@ export interface AppNotification {
   title: string;
   body: string;
   createdAt: number;
-  read: boolean;
+  /** When it was read, or null. Carries more than a boolean and costs nothing. */
+  readAt: number | null;
   href: string;
-  processName?: string;
 }
 
 export interface ApiKey {
@@ -136,9 +158,10 @@ export interface ApiKey {
   prefix: string;
   createdAt: number;
   lastUsedAt: number | null;
-  createdBy: string;
   scopes: string[];
   expiresAt: number | null;
+  /** Set once the credential is revoked; a revoked key stays listed so audit rows still resolve. */
+  revokedAt: number | null;
 }
 
 export interface Webhook {
@@ -146,6 +169,14 @@ export interface Webhook {
   url: string;
   events: string[];
   state: "active" | "paused" | "failing";
-  lastDeliveryAt: number;
-  successRatePct: number;
+  lastDeliveryAt: number | null;
+  /**
+   * Two counters rather than a rate.
+   *
+   * A percentage cannot be updated concurrently without losing writes; two
+   * counters can. The console divides them, and shows nothing when both are
+   * zero rather than reporting 0% success for a webhook that has never fired.
+   */
+  deliverySuccess: number;
+  deliveryFailure: number;
 }

@@ -51,7 +51,7 @@ The console (`npm run dev` in the repository root) reaches the API through
 | `npm run dev`             | API with reload                             |
 | `npm run dev:worker`      | Worker with reload                          |
 | `npm run prisma:migrate`  | Apply migrations                            |
-| `npm test`                | Full suite — needs no services              |
+| `npm test`                | Full suite — 420 tests, needs no services   |
 | `npm run test:watch`      | Watch mode                                  |
 | `npm run test:coverage`   | Coverage report                             |
 | `npm run typecheck`       | `tsc --noEmit`                              |
@@ -59,6 +59,7 @@ The console (`npm run dev` in the repository root) reaches the API through
 | `npm run build`           | Compile to `dist/`                          |
 | `npm run prisma:generate` | Regenerate the client after a schema change |
 | `npm run db:seed`         | Seed an organization, an owner account and an API key |
+| `npm run db:seed:demo`    | Generate demo events through the real pipeline |
 
 Both dev scripts compile with `tsc` and run the output under `node --watch`
 rather than running the TypeScript directly. That is not a stylistic

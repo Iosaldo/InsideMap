@@ -37,6 +37,7 @@ const ALLOWED_PREFIXES = [
   "notifications",
   "api-keys",
   "webhooks",
+  "settings",
 ];
 
 /**
@@ -103,10 +104,23 @@ async function handle(request: NextRequest, params: Promise<{ path: string[] }>)
     upstream = await forward(request, target, rotated.accessToken, body);
   }
 
-  const response = new NextResponse(await upstream.text(), {
-    status: upstream.status,
-    headers: { "content-type": upstream.headers.get("content-type") ?? "application/json" },
-  });
+  /**
+   * A bodiless status stays bodiless.
+   *
+   * 204 and 304 are defined to carry no body, and constructing a `Response`
+   * with one throws — which turned every successful DELETE behind this proxy
+   * into a 500 even though the API had answered 204 and the deletion had
+   * already happened. The caller saw a server error for an operation that
+   * succeeded, which is the worst possible pairing.
+   */
+  const bodiless = upstream.status === 204 || upstream.status === 304;
+
+  const response = bodiless
+    ? new NextResponse(null, { status: upstream.status })
+    : new NextResponse(await upstream.text(), {
+        status: upstream.status,
+        headers: { "content-type": upstream.headers.get("content-type") ?? "application/json" },
+      });
 
   if (rotated) setSessionCookies(response, rotated);
   return response;

@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { Check, ChevronsUpDown, Loader2, LogOut, Moon, Sun, UserCog } from "lucide-react";
 import { useTheme } from "next-themes";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { NAV_SECTIONS, type NavItem } from "@/components/layout/navigation";
 import { StatusDot } from "@/components/common/status-indicator";
@@ -21,6 +22,7 @@ import {
 } from "@/components/ui/overlays";
 import { Avatar } from "@/components/ui/primitives";
 import { useAppState } from "@/hooks/use-app-state";
+import { signOut as apiSignOut } from "@/lib/api/auth.api";
 import {
   useCurrentUser,
   useRecommendations,
@@ -219,6 +221,7 @@ function UserCard() {
   const { resolvedTheme, setTheme } = useTheme();
   const mounted = useMounted();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const [signingOut, setSigningOut] = useState(false);
   const isDark = mounted ? resolvedTheme === "dark" : true;
 
@@ -228,12 +231,23 @@ function UserCard() {
    * neither of which this component can do on its own. `replace` rather than
    * `push` so the back button cannot return to a console view that is no longer
    * authorized.
+   *
+   * The query cache is cleared too, and that matters: it holds this tenant's
+   * processes, signals and members. Leaving it in place would let the next
+   * person to sign in on this browser see the previous one's data flash on
+   * screen before their own request resolves.
    */
   async function signOut() {
     setSigningOut(true);
     try {
-      await fetch("/api/auth/logout", { method: "POST" });
+      await apiSignOut();
+    } catch {
+      // The cookies are cleared and the caches dropped regardless. A logout
+      // that fails to reach the API must still end the session locally, or a
+      // person on a shared machine is left signed in by an error they cannot
+      // see.
     } finally {
+      queryClient.clear();
       router.replace("/");
       router.refresh();
     }

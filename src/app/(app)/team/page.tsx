@@ -4,6 +4,7 @@ import { PageContainer } from "@/components/layout/app-shell";
 import { PageHeader } from "@/components/common/page-header";
 import { PermissionMatrix } from "@/features/team/permission-matrix";
 import { TeamTable } from "@/features/team/team-table";
+import { InviteMemberDialog } from "@/features/team/invite-member-dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/primitives";
 
 export const metadata: Metadata = {
@@ -17,6 +18,7 @@ export default function TeamPage() {
       <PageHeader
         title="Team"
         subtitle="Who has access, at what level, and when they were last here."
+        actions={<InviteMemberDialog />}
       />
 
       <Tabs defaultValue="members" className="space-y-4">

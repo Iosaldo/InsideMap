@@ -2,6 +2,7 @@ import type {
   HealthStatus,
   Metric,
   TimeSeriesPoint,
+  UnknownReason,
 } from "./common";
 
 export type ProcessStage =
@@ -18,11 +19,19 @@ export interface ProcessDependency {
   name: string;
   kind: "database" | "external-api" | "internal-service" | "queue" | "cache";
   status: HealthStatus;
-  latencyMs: number;
+  /** Null while nothing probes this dependency — not zero latency. */
+  latencyMs: number | null;
   /** How much of this process' latency is attributable to the dependency. */
-  contributionPct: number;
+  contributionPct: number | null;
 }
 
+/**
+ * A process: what the organisation declared, plus what was observed.
+ *
+ * The declared half (`name`, `domain`, `owner`, `slaTargetMs`) is always
+ * present. The observed half is nullable throughout, because a collector can
+ * stop at any time and the console must be able to say so.
+ */
 export interface ProcessSummary {
   id: string;
   name: string;
@@ -31,41 +40,51 @@ export interface ProcessSummary {
   owner: string;
   ownerTeam: string;
   status: HealthStatus;
-  healthScore: number;
-  healthDelta: number;
-  throughputPerMin: number;
-  avgDurationMs: number;
-  p95DurationMs: number;
-  errorRatePct: number;
-  slaCompliancePct: number;
-  slaTargetMs: number;
-  volume24h: number;
+  /** Set only when `status` is "unknown". */
+  unknownReason?: UnknownReason;
+  healthScore: number | null;
+  healthDelta: number | null;
+  throughputPerMin: number | null;
+  avgDurationMs: number | null;
+  p95DurationMs: number | null;
+  errorRatePct: number | null;
+  /** Null when no SLA target is declared — an absent requirement, not a breach. */
+  slaCompliancePct: number | null;
+  slaTargetMs: number | null;
+  volume24h: number | null;
+  /** Counted from the platform's own store, so never unknown. */
   activeSignals: number;
   openRecommendations: number;
   healthSeries: TimeSeriesPoint[];
-  lastEventAt: number;
+  lastEventAt: number | null;
 }
 
+/**
+ * A node's own figures are null until the node is mapped to a scope key and
+ * events carry it. A node does not inherit its process's health: showing every
+ * step of a healthy map as individually verified would imply per-step telemetry
+ * that does not exist.
+ */
 export interface ProcessNodeData extends Record<string, unknown> {
   nodeId: string;
   label: string;
   stage: ProcessStage;
   status: HealthStatus;
-  healthScore: number;
-  latencyMs: number;
-  errorRatePct: number;
-  throughputPerMin: number;
+  healthScore?: number | null;
+  latencyMs?: number | null;
+  errorRatePct?: number | null;
+  throughputPerMin?: number | null;
   /** Nodes that hand off to a system outside the org boundary. */
   external?: boolean;
   signalCount: number;
 }
 
 export interface ProcessEdgeData extends Record<string, unknown> {
-  volumePerMin: number;
-  avgTransitionMs: number;
-  status: HealthStatus;
+  volumePerMin?: number | null;
+  avgTransitionMs?: number | null;
+  status?: HealthStatus;
   /** Fraction of items that take this branch, for conditional splits. */
-  branchShare?: number;
+  branchShare?: number | null;
 }
 
 export interface ProcessGraph {
@@ -91,16 +110,17 @@ export interface ProcessGraph {
 export interface ProcessDetail extends ProcessSummary {
   description: string;
   dependencies: ProcessDependency[];
-  metrics: Metric[];
+  metrics?: Metric[];
   latencySeries: TimeSeriesPoint[];
   throughputSeries: TimeSeriesPoint[];
   errorSeries: TimeSeriesPoint[];
-  slaSeries: TimeSeriesPoint[];
+  slaSeries?: TimeSeriesPoint[];
   stages: Array<{
     stage: ProcessStage;
     label: string;
-    avgMs: number;
-    sharePct: number;
+    /** Null when no event in the stage reported a duration. */
+    avgMs: number | null;
+    sharePct: number | null;
     status: HealthStatus;
   }>;
 }

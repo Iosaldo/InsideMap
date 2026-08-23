@@ -166,6 +166,70 @@ to an empty database.
 
 Remove it once Prisma ships a release depending on `deepmerge-ts >= 8`.
 
+## Encryption at rest
+
+Integration credentials are the one class of secret the platform must be able to
+*read back* — it has to present them to a provider — so hashing is not an option
+and encryption is. AES-256-GCM under `ENCRYPTION_KEY`, an AEAD mode chosen
+because it authenticates as well as encrypts: `final()` verifies the tag, so a
+tampered ciphertext throws rather than decrypting to plausible garbage.
+
+`ENCRYPTION_KEY` must decode to exactly 32 bytes and is **mandatory in
+production** — `configuration.ts` refuses to boot without it rather than falling
+back to plaintext. Outside production a missing key becomes an ephemeral
+per-process one and logs a warning, so stored credentials do not survive a
+restart. The failure is loud rather than hidden.
+
+No response from the integrations controller contains credential material — not
+the key, not its digest, not the webhook signing secret, and not the credential's
+row id either, because it has no use to a client and is one less thing to
+correlate.
+
+## Federated sign-in
+
+The field that carries real weight in an OAuth profile is `emailVerified`. It
+decides whether an external identity may attach to an *existing password
+account*, and getting it wrong is an account-takeover primitive: anyone able to
+create a provider account claiming `victim@company.com` would inherit that
+person's access.
+
+So no adapter defaults it to true, each states where its answer comes from, and
+false is a normal answer that results in a refusal to link rather than a silent
+link. Google's comes from the signed `id_token`, which is the strongest assertion
+available from any of these providers.
+
+The identity is the provider's own stable account id, **never** the email.
+`federated_accounts` is unique on `(provider, providerAccountId)` for that
+reason: an address can be changed or reassigned at the provider, and treating it
+as the identity is how one person ends up signed in as another.
+
+A provider is enabled only when both its client id and secret are configured. An
+id without a secret fails at the token exchange — after the person has already
+left for the provider and come back — so it is treated as not configured at all.
+
+The round trip ends by redirecting to the console with the session in a **URL
+fragment**. A fragment is never transmitted to a server, which is the property
+being used; the console reads it, exchanges it for httpOnly cookies, and wipes it
+with `replaceState` *before* the exchange rather than after, so the tokens are
+not still in the address bar if it fails.
+
+## Password reset
+
+`POST /auth/forgot-password` answers identically whether or not the address is
+registered, which is affordable here in a way it is not at signup: this endpoint
+neither creates nor refuses anything the caller can observe.
+
+Only a SHA-256 digest of the token is stored. `consumedAt` is set rather than the
+row deleted, so a second presentation is recognisable as a *replay* instead of as
+an unknown token. The address is captured at issue time — a reset requested
+before an address change must not work after it — and so is the requesting IP,
+because a reset is the single most valuable thing an attacker can trigger and who
+asked is worth keeping.
+
+Redeeming a token **revokes every session the account holds**. A reset is usually
+a response to a compromise, and leaving the attacker's session alive would defeat
+the point of the reset.
+
 ## Known gaps
 
 Stated plainly rather than left to be discovered:
@@ -176,32 +240,39 @@ Stated plainly rather than left to be discovered:
 - **No MFA.** `users.mfaEnabled` and `organization_settings.requireMfa` are
   modelled and neither is enforced yet; a second factor is not part of the
   sign-in flow.
-- **No password reset.** `POST /auth/signup` creates an account and the
-  verification token machinery is in place, but there is no path to recover a
-  forgotten password — which needs the same delivery channel that does not exist
-  yet.
-- **No invitations.** A tenant's owner cannot yet add a second person; every
-  account today creates its own organization.
+- **No email delivery.** `NoopEmailSender` reports `delivered: false` and callers
+  fall back to returning the verification or reset link in the response for the
+  console to display. Nothing claims a message was sent that was not — but every
+  flow depending on delivery works differently from how it eventually should, and
+  a link in an API response is not a link in an inbox. Replacing the sender is
+  one line in `InfrastructureModule`.
 - **Email verification is not enforced.** An unverified address is recorded, not
   blocked: with no way to deliver a link, gating the console behind one would
   make a new tenant unusable. Enforcement belongs with the mail service.
-- **The audit log is written for authentication only.** The table covers
-  operator decisions and denied attempts, and the sign-in path writes to it, but
-  the rest of the API does not yet.
+- **OAuth is not reachable from the console.** Both legs are implemented and
+  tested, but no sign-in button starts a round trip and the callback URL the API
+  builds is not on the console proxy's allowlist. Nothing is exposed by this —
+  the flow simply does not run.
 - **Public rate limiting is per-process and keyed by client address.**
-  `AUTH_RATE_LIMIT_PER_MINUTE` bounds sign-in, signup and verification, which the
-  tenant-keyed limiter could not: it runs after authentication and has nothing to
-  count before one exists. The key is weak by nature — a NAT shares one and an
-  attacker with addresses to spare evades it — and with N replicas the effective
-  limit is N times the configured one. It makes abuse cost something; it does not
-  make it impossible. Anything stronger belongs at the edge, where the real
-  client address is known.
+  `AUTH_RATE_LIMIT_PER_MINUTE` bounds sign-in, signup, verification and password
+  reset, which the tenant-keyed limiter could not: it runs after authentication
+  and has nothing to count before one exists. The key is weak by nature — a NAT
+  shares one and an attacker with addresses to spare evades it — and with N
+  replicas the effective limit is N times the configured one. It makes abuse cost
+  something; it does not make it impossible. Anything stronger belongs at the
+  edge, where the real client address is known.
 - **Signup discloses whether an address is registered.** Unavoidably: an endpoint
   that creates accounts must either create one or refuse, and a uniform answer
-  would mean silently doing neither. Sign-in stays uniform, which is where the
-  disclosure would actually be worth something to someone probing.
+  would mean silently doing neither. Sign-in and password reset stay uniform,
+  which is where the disclosure would actually be worth something to someone
+  probing.
 - **Webhook secret rotation** has no dual-secret grace period, so rotating one
   requires brief coordination with the provider.
+- **Only one organization setting is enforced.** `PATCH /settings` accepts
+  `sessionIdleMinutes` and strips everything else, deliberately: a value nothing
+  honours must not reach the database, where it would later read as a control
+  that was configured. `requireMfa` is the notable one that looks like a security
+  control and is not one yet.
 - **The Postgres and Redis adapters are not covered by automated tests.** The
   migration and the schema have been applied and exercised against a real
   PostgreSQL 16 — sign-in, session revocation and audit writes were verified

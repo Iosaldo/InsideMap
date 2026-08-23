@@ -4,7 +4,7 @@
 
 ## Context
 
-InsightOS spans ingestion, correlation, detection, recommendation, simulation and
+InsideMap spans ingestion, correlation, detection, recommendation, simulation and
 execution. Written as separate services from the start, that is a dozen
 deployables, a service mesh, distributed tracing as a prerequisite rather than an
 improvement, and cross-service transactions for flows that are naturally atomic.

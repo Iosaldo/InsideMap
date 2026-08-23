@@ -36,6 +36,48 @@ export interface Harness {
     costPerFailure?: number | null;
     currency?: "EUR" | "USD" | "GBP";
     organizationId?: string;
+    description?: string;
+    domain?: string;
+    ownerTeam?: string;
+    archived?: boolean;
+  }) => void;
+  /**
+   * Moves the harness clock forward.
+   *
+   * Time-dependent rules — session idle timeouts, token expiry — cannot be
+   * tested by waiting, and testing them by reaching into a repository would
+   * prove the repository rather than the rule. This advances the clock every
+   * service reads, so the rule is exercised through the real code path.
+   */
+  advanceClock: (milliseconds: number) => void;
+  /** Replaces an OAuth provider with a stand-in, so the flow can be driven without leaving the process. */
+  registerOAuthProvider: (provider: { name: "google" | "github" }) => void;
+  /** Declares a notification, addressed to one person or to the whole tenant. */
+  seedNotification: (input: {
+    id: string;
+    userId?: string | null;
+    title?: string;
+    organizationId?: string;
+    read?: boolean;
+  }) => void;
+  /** Declares a connected source. */
+  seedIntegration: (input: {
+    id: string;
+    name?: string;
+    vendor?: string;
+    state?: "connected" | "degraded" | "error" | "disconnected";
+    organizationId?: string;
+    apiKeyId?: string | null;
+    lastEventAt?: number | null;
+  }) => void;
+  /** Declares a recommendation for the console to read and decide on. */
+  seedRecommendation: (input: {
+    id: string;
+    title?: string;
+    status?: "proposed" | "under-review" | "approved" | "rejected" | "implemented";
+    organizationId?: string;
+    processConfigId?: string | null;
+    evidenceSignalIds?: string[];
   }) => void;
   /** Creates a person with a membership, and signs them in. */
   createUser: (options?: {
@@ -59,6 +101,14 @@ export async function createHarness(
     scopes?: string[];
     /** Pass null to boot with provisioning disabled, as an unconfigured deployment is. */
     provisioningToken?: string | null;
+    /**
+     * Extra environment for this harness.
+     *
+     * Set before `AppModule` is imported, because configuration is read at
+     * module construction. Cleared again on `close` so one test's provider
+     * credentials cannot leak into the next file's expectations.
+     */
+    env?: Record<string, string>;
   } = {},
 ): Promise<Harness> {
   process.env.NODE_ENV = "test";
@@ -77,18 +127,41 @@ export async function createHarness(
   if (provisioningToken === null) delete process.env.PROVISIONING_TOKEN;
   else process.env.PROVISIONING_TOKEN = provisioningToken;
 
+  for (const [key, value] of Object.entries(options.env ?? {})) process.env[key] = value;
+
   const { AppModule } = await import("../src/app.module");
   const { configureApp } = await import("../src/bootstrap");
   const { AppConfigService } = await import("../src/config/config.service");
   const { ApiKeyService } = await import("../src/modules/auth/api-key.service");
-  const { MemoryAccountRepository, MemoryApiKeyRepository, MemoryProcessConfigRepository } =
-    await import("../src/infrastructure/memory/memory.adapters");
+  const {
+    MemoryAccountRepository,
+    MemoryApiKeyRepository,
+    MemoryProcessConfigRepository,
+    MemoryProcessRepository,
+    MemoryRecommendationRepository,
+    MemoryIntegrationRepository,
+    MemoryNotificationRepository,
+  } = await import("../src/infrastructure/memory/memory.adapters");
   const { EventWorkerService } = await import("../src/modules/processing/event-worker.service");
   const { PasswordService } = await import("../src/modules/auth/password.service");
   const { AuthService } = await import("../src/modules/auth/auth.service");
+  const { OAuthProviderRegistry } = await import("../src/modules/auth/oauth/providers");
   const { MemoryUserRepository } = await import("../src/infrastructure/memory/memory.adapters");
 
-  const moduleRef = await Test.createTestingModule({ imports: [AppModule] }).compile();
+  const { CLOCK } = await import("../src/ports");
+
+  /**
+   * A clock the test can move.
+   *
+   * Offset rather than a fixed instant, so everything that has already happened
+   * keeps a sensible ordering and only the *gap* is synthetic.
+   */
+  let clockOffset = 0;
+
+  const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+    .overrideProvider(CLOCK)
+    .useValue({ now: () => Date.now() + clockOffset })
+    .compile();
   const app = moduleRef.createNestApplication({ logger: false });
 
   configureApp(app, app.get(AppConfigService));
@@ -101,6 +174,10 @@ export async function createHarness(
   const auth = app.get(AuthService);
   const users = app.get(MemoryUserRepository);
   const processConfigs = app.get(MemoryProcessConfigRepository);
+  const processes = app.get(MemoryProcessRepository);
+  const recommendations = app.get(MemoryRecommendationRepository);
+  const integrations = app.get(MemoryIntegrationRepository);
+  const notifications = app.get(MemoryNotificationRepository);
   const accounts = app.get(MemoryAccountRepository);
 
   const scopes = options.scopes ?? ["events:write", "signals:read", "signals:write"];
@@ -155,7 +232,15 @@ export async function createHarness(
       return total;
     },
     async close() {
+      for (const key of Object.keys(options.env ?? {})) delete process.env[key];
       await app.close();
+    },
+    advanceClock(milliseconds) {
+      clockOffset += milliseconds;
+    },
+    registerOAuthProvider(provider) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      app.get(OAuthProviderRegistry).register(provider as any);
     },
     async addTenant(otherOrganizationId: string) {
       tenantCounter += 1;
@@ -175,15 +260,121 @@ export async function createHarness(
       });
       return { apiKey: other.plaintext };
     },
+    seedNotification(input) {
+      notifications.seed({
+        id: input.id,
+        organizationId: input.organizationId ?? organizationId,
+        userId: input.userId === undefined ? null : input.userId,
+        kind: "critical-signal",
+        title: input.title ?? "Checkout error rate above baseline",
+        body: "Failures rose from 1% to 9% over twenty minutes.",
+        href: "/signals",
+        readAt: input.read === true ? Date.now() : null,
+        createdAt: Date.now(),
+      });
+    },
+    seedIntegration(input) {
+      integrations.seed({
+        id: input.id,
+        organizationId: input.organizationId ?? organizationId,
+        name: input.name ?? "Checkout service",
+        vendor: input.vendor ?? "checkout-service",
+        category: "development",
+        state: input.state ?? "connected",
+        description: "Payment events from the checkout service.",
+        externalId: null,
+        apiKeyId: input.apiKeyId === undefined ? "key_primary" : input.apiKeyId,
+        settings: { region: "eu-west-1" },
+        connectedAt: Date.now(),
+        lastEventAt: input.lastEventAt === undefined ? null : input.lastEventAt,
+        disconnectedAt: null,
+        mappedProcessIds: [],
+        createdAt: Date.now(),
+      });
+    },
+    seedRecommendation(input) {
+      recommendations.seed({
+        id: input.id,
+        organizationId: input.organizationId ?? organizationId,
+        processConfigId: input.processConfigId ?? null,
+        processName: "Checkout",
+        title: input.title ?? "Raise the checkout connection pool",
+        category: "capacity",
+        status: input.status ?? "proposed",
+        impact: "high",
+        effort: "medium",
+        risk: "medium",
+        confidence: 0.78,
+        improvementRange: [0.12, 0.26],
+        problem: "Connection waits dominate checkout latency at peak.",
+        reasoning: "Latency rises with concurrency while CPU stays flat.",
+        proposedSolution: "Raise the pool ceiling and re-measure.",
+        evidenceStatements: ["Pool saturation observed at 18:40 UTC."],
+        evidenceSignalIds: input.evidenceSignalIds ?? [],
+        estimatedSavings: { amount: 4200, currency: "EUR" },
+        linkedSimulationId: null,
+        steps: [
+          { order: 1, title: "Raise the ceiling", detail: "Set max to 60.", owner: null, estimate: "1h" },
+        ],
+        risks: [
+          {
+            id: "rsk_1",
+            statement: "The database may not absorb the extra connections.",
+            likelihood: "medium",
+            mitigation: "Raise in two steps and watch replica lag.",
+          },
+        ],
+        projectedMetrics: [
+          {
+            key: "p95",
+            label: "p95 latency",
+            unit: "ms",
+            current: 820,
+            projected: 610,
+            // Never absent: a projection without a band reads as a measurement.
+            uncertainty: 70,
+            polarity: "lower-is-better",
+          },
+        ],
+        decisions: [],
+        createdAt: Date.now(),
+      });
+    },
     configureProcess(config) {
+      const owner = config.organizationId ?? organizationId;
+      const displayName = config.displayName ?? config.scopeKey;
+
       processConfigs.seed({
-        organizationId: config.organizationId ?? organizationId,
+        organizationId: owner,
         scopeKey: config.scopeKey,
-        displayName: config.displayName ?? config.scopeKey,
+        displayName,
         businessImpact: config.businessImpact ?? 0.5,
         slaTargetMs: config.slaTargetMs ?? null,
         costPerFailure: config.costPerFailure ?? null,
         currency: config.currency ?? "EUR",
+      });
+
+      // Declaring a process configures it for detection *and* makes it visible
+      // to the console. Seeding only one of the two would let a test pass
+      // against a process the API cannot list.
+      const slug = config.scopeKey.replace(/^process:/, "");
+      processes.seed({
+        id: `pcfg_${owner}_${slug}`,
+        organizationId: owner,
+        scopeKey: config.scopeKey,
+        displayName,
+        slug,
+        description: config.description ?? null,
+        domain: config.domain ?? null,
+        ownerUserId: null,
+        ownerTeam: config.ownerTeam ?? null,
+        environment: "production",
+        businessImpact: config.businessImpact ?? 0.5,
+        slaTargetMs: config.slaTargetMs ?? null,
+        costPerFailure: config.costPerFailure ?? null,
+        currency: config.currency ?? "EUR",
+        archivedAt: config.archived === true ? Date.now() : null,
+        createdAt: Date.now(),
       });
     },
     async createUser(options = {}) {

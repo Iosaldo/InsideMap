@@ -17,6 +17,7 @@ import * as searchApi from "@/lib/api/search.api";
 import * as signalsApi from "@/lib/api/signals.api";
 import * as simulationsApi from "@/lib/api/simulations.api";
 import { queryKeys } from "@/lib/api/query-keys";
+import type { Role } from "@/types/common";
 import type { Recommendation } from "@/types/recommendation";
 import type { Signal } from "@/types/signal";
 
@@ -322,6 +323,75 @@ export function useMembers(query: organizationApi.MemberQuery = {}) {
   return useQuery({
     queryKey: queryKeys.organization.members(query),
     queryFn: () => organizationApi.listMembers(query),
+  });
+}
+
+/**
+ * Team mutations.
+ *
+ * Each invalidates the member list and nothing else. Blowing the whole cache
+ * would re-fetch processes, signals and the audit trail for a role change that
+ * touched none of them.
+ *
+ * None of them is optimistic. A role change that appears to succeed and is then
+ * refused leaves an administrator believing they granted access they did not,
+ * which is a worse failure than a moment of latency.
+ */
+export function useInviteMember() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (input: organizationApi.InviteInput) => organizationApi.inviteMember(input),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.organization.all });
+    },
+  });
+}
+
+export function useChangeMemberRole() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ id, role }: { id: string; role: Role }) =>
+      organizationApi.changeMemberRole(id, role),
+    onSuccess: () => {
+      // One invalidation covers the member list and the caller's own profile,
+      // both of which live under this key. A role change can alter which
+      // controls render, and a stale permission list decides that wrongly.
+      void queryClient.invalidateQueries({ queryKey: queryKeys.organization.all });
+    },
+  });
+}
+
+export function useRemoveMember() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (id: string) => organizationApi.removeMember(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.organization.all });
+    },
+  });
+}
+
+export function useSettings() {
+  return useQuery({
+    queryKey: queryKeys.organization.settings(),
+    queryFn: () => organizationApi.getSettings(),
+  });
+}
+
+export function useUpdateSettings() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (changes: Partial<{ sessionIdleMinutes: number }>) =>
+      organizationApi.updateSettings(changes),
+    onSuccess: (updated) => {
+      // The response is the new state, so it seeds the cache directly rather
+      // than triggering a second round trip for something already in hand.
+      queryClient.setQueryData(queryKeys.organization.settings(), updated);
+    },
   });
 }
 

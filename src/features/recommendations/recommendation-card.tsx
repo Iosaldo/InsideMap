@@ -55,12 +55,19 @@ export function RecommendationCard({
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge variant={status.variant}>{status.label}</Badge>
           <ImpactIndicator impact={recommendation.impact} />
-          <Link
-            href={`/processes/${recommendation.processId}`}
-            className="text-2xs text-muted-foreground hover:text-primary hover:underline"
-          >
-            {recommendation.processName}
-          </Link>
+          {/* The process can have been deleted since the recommendation was
+              raised. Linking anyway would produce `/processes/null`, so the
+              name is shown as plain text instead of a broken link. */}
+          {recommendation.processId ? (
+            <Link
+              href={`/processes/${recommendation.processId}`}
+              className="text-2xs text-muted-foreground hover:text-primary hover:underline"
+            >
+              {recommendation.processName}
+            </Link>
+          ) : (
+            <span className="text-2xs text-faint-foreground">{recommendation.processName}</span>
+          )}
           <span className="ml-auto shrink-0 text-2xs text-faint-foreground">
             {formatRelative(recommendation.createdAt, now)}
           </span>

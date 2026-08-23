@@ -59,7 +59,7 @@ export function SimulationList() {
 
 function SimulationRow({ simulation }: { simulation: Simulation }) {
   const { now } = useAppState();
-  const verdict = VERDICT[simulation.verdictLevel];
+  const verdict = VERDICT[simulation.verdictLevel ?? "mixed"] ?? VERDICT.mixed;
   const VerdictIcon = verdict.icon;
   const headline = simulation.metrics[0];
 
@@ -79,7 +79,7 @@ function SimulationRow({ simulation }: { simulation: Simulation }) {
             {simulation.levers.length} lever{simulation.levers.length === 1 ? "" : "s"}
           </span>
           <span aria-hidden className="text-border-strong">·</span>
-          <span className="font-mono">{simulation.createdBy}</span>
+          <span className="font-mono">{simulation.createdByName}</span>
         </p>
       </div>
 
@@ -97,7 +97,9 @@ function SimulationRow({ simulation }: { simulation: Simulation }) {
       )}
 
       <div className="hidden shrink-0 lg:block">
-        <ConfidenceIndicator confidence={simulation.confidence} variant="compact" />
+        {simulation.confidence !== null && (
+            <ConfidenceIndicator confidence={simulation.confidence} variant="compact" />
+          )}
       </div>
 
       <Badge variant="outline" className={cn("shrink-0", verdict.className)}>

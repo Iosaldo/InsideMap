@@ -10,8 +10,13 @@ simulates changes before they are applied, and recommends actions with the
 evidence behind them.
 
 This repository contains the Next.js console and the NestJS API. The console
-reaches the API through its server-side proxy, while the backend supports both
-real Postgres/Redis adapters and a complete in-memory mode for local work.
+reaches the API through its server-side proxy, and the backend supports both real
+Postgres/Redis adapters and a complete in-memory mode for local work.
+
+**Every console surface reads from the API.** There is no mock dataset and no
+demo fallback; `src/mocks` was deleted once the last screen was migrated. A
+screen that cannot reach the API says so rather than quietly rendering invented
+numbers.
 
 ---
 
@@ -58,44 +63,34 @@ For the real stack, copy `backend/.env.example` to `backend/.env`, start
 Postgres and Redis with `docker compose -f backend/docker-compose.yml up -d`,
 then:
 
-```bash
-cd backend
-npm run prisma:migrate
-npm run db:seed        # an organization, an owner and one API key
-npm run db:seed:demo   # events pushed through the real pipeline
-npm run dev            # API
-npm run dev:worker     # detection, in a second terminal
-```
+Behind a transaction pooler — Supabase's port 6543, or any PgBouncer — the
+`DATABASE_URL` **must** carry `?pgbouncer=true&connection_limit=1`, and
+`DIRECT_URL` must point at the session port for migrations. Without the flag
+every query fails with `42P05: prepared statement "s1" already exists`, which is
+a total outage rather than a degradation. `backend/.env.example` explains both.
 
-`db:seed:demo` generates events through ingestion, the queue and the detectors
-rather than writing rows into `signals`, so what the console shows was detected
-rather than imagined.
-
-| Script (repository root) | Purpose |
+| Script | Purpose |
 | --- | --- |
 | `npm run dev` | Development server |
 | `npm run build` | Production build |
 | `npm run start` | Serve the production build |
 | `npm run typecheck` | `tsc --noEmit` |
 | `npm run lint` | Next.js lint |
+| `npm test` | Console unit tests (Vitest) |
 
 Backend commands are run from `backend/`:
 
 | Script | Purpose |
 | --- | --- |
 | `npm run dev` | API in watch mode |
-| `npm run dev:worker` | Event worker in watch mode |
+| `npm run dev:worker` | Worker in watch mode |
 | `npm run build` | Compile the API |
 | `npm run typecheck` | TypeScript validation |
 | `npm run lint` | ESLint over `src` and `test` |
 | `npm test` | Backend unit and end-to-end tests |
 | `npm run prisma:migrate` | Apply database migrations |
 | `npm run db:seed` | Create a development owner account |
-| `npm run db:seed:demo` | Generate demo events through the pipeline |
-
-The console reads `INSIGHTOS_API_URL` (server-side only) to find the API, and
-falls back to `NEXT_PUBLIC_API_URL` and then `http://localhost:4000/api/v1`.
-The variable keeps its original name; the product's does not.
+| `npm run db:seed:demo` | Generate demo events through the real pipeline |
 
 ---
 
@@ -137,17 +132,11 @@ Dashboard → detect risk → open signal → read evidence → open process
 
 | Route | Purpose |
 | --- | --- |
-| `/` | Landing page. Art-directed and pinned to its own dark palette; redirects to `/dashboard` when a session already exists |
-| `/signup` | Creates the organisation, its owner and its first API key, then hands over the credentials and verification link once, client-side |
-| `/verify-email` | Redeems the one-time link — public, because it may be opened on a device that has never signed in |
-| `/login` | Sign-in, offering a silent refresh when an expired session can still be revived |
-
-### Signed-in surfaces
-
-| Route | Purpose |
-| --- | --- |
-| `/onboarding/organization` | Post-signup setup: department, region and operational area |
-| `/dashboard` | Operational state, emerging risks, priority actions |
+| `/` | Public landing page |
+| `/login`, `/signup` | Sign in and registration |
+| `/verify-email`, `/forgot-password`, `/reset-password` | Account recovery, reachable without a session |
+| `/onboarding/organization` | First-run organisation setup |
+| `/dashboard` | Operational state, KPIs, emerging risks |
 | `/processes` | Every discovered process, ranked by health |
 | `/process-map` | React Flow topology with a step inspector |
 | `/processes/[id]` | Per-process detail across six tabs |
@@ -160,10 +149,10 @@ Dashboard → detect risk → open signal → read evidence → open process
 | `/integrations` | Connected systems and ingestion health |
 | `/team`, `/audit`, `/settings` | Administration, RBAC matrix, audit log |
 
-`⌘K` / `Ctrl+K` opens federated search. It groups results by entity type and
-caps each group, so a common word cannot let one domain push the others off
-screen; it currently queries signals and events — the domains the API serves —
-and picks up the rest as their endpoints land.
+`⌘K` / `Ctrl+K` opens federated search across six domains. It queries the
+server, not the query cache: typing "checkout" finds a process whether or not
+the processes page has been opened in this session, and a domain whose request
+fails is omitted from the results rather than failing the whole palette.
 
 ---
 
@@ -173,25 +162,22 @@ and picks up the rest as their endpoints land.
 src/
 ├── app/                      # App Router. Pages are thin; they compose features.
 │   ├── (app)/                # Authenticated shell (sidebar + topbar)
-│   ├── api/auth/             # Route handlers that mint and clear session cookies
-│   ├── api/proxy/            # The console's only path to the API
-│   ├── onboarding/           # Signed-in setup, outside the console chrome
-│   ├── page.tsx              # Landing page
+│   ├── api/auth/*            # Route handlers that mint and clear session cookies
+│   ├── api/proxy/[...path]/  # The console's only route to the API
 │   └── globals.css           # Design tokens — the single source of colour truth
 ├── components/
 │   ├── ui/                   # shadcn-style primitives on Radix
 │   ├── common/               # Cross-domain: status, metrics, states, filters
 │   ├── charts/               # Recharts wrappers + hand-rolled sparkline
-│   ├── landing/              # Marketing sections and the WebGL prism stage
+│   ├── landing/              # Public marketing surface
 │   └── layout/               # Shell, sidebar, topbar, command palette
 ├── features/                 # Domain UI, one folder per domain
 ├── hooks/                    # TanStack Query wrappers + app state
 ├── lib/
 │   ├── api/                  # The only place that talks to a backend
-│   ├── auth/                 # Session cookies, claims, server-side guards
+│   ├── auth/                 # Cookie names, session helpers, permission checks
 │   ├── format.ts             # All number/date formatting
 │   └── constants.ts          # Status vocabulary, thresholds, time ranges
-├── mocks/                    # Seeded reference dataset (see below)
 └── types/                    # Domain models
 ```
 
@@ -205,10 +191,14 @@ list of protected pages, so a route added later is covered without anyone
 remembering to cover it. The public set is small and enumerated in one place:
 `/`, `/login`, `/signup`, `/verify-email` and the `/api/auth/*` handlers.
 
-None of those checks is the security boundary — they decide what to render, and
-the API refuses the request either way. Session tokens live in httpOnly cookies
-set by the `/api/auth/*` route handlers, so no token is ever readable from
-JavaScript.
+The public set is deliberately small and each entry has a reason: the landing
+page, sign-in and sign-up, and the four flows whose whole point is that the
+person cannot sign in yet — `/verify-email`, `/login/callback`,
+`/forgot-password` and `/reset-password`.
+
+Neither check is the security boundary — both decide what to render, and the API
+refuses the request either way. Session tokens live in httpOnly cookies set by
+the `/api/auth/*` route handlers, so no token is ever readable from JavaScript.
 
 `docs/app-map.md` maps every screen to the endpoint that serves it, the tables
 behind it and the permission it needs.
@@ -217,56 +207,25 @@ behind it and the permission it needs.
 
 Components never call `fetch`. They use hooks in `hooks/use-insight-queries.ts`,
 which call modules in `lib/api/*.api.ts`, which use `http()` in
-`lib/api/client.ts`. `http()` sends every request through `/api/proxy`; the
-proxy attaches the session from an httpOnly cookie, refreshes it once on a 401,
-and forwards to `INSIGHTOS_API_URL`.
+`lib/api/client.ts`. `http()` sends requests through `/api/proxy`; the proxy
+attaches the session from an httpOnly cookie and forwards to
+`INSIGHTOS_API_URL`, defaulting to `http://localhost:4000/api/v1`.
 
 ```text
 component → hook (query keys, cache) → *.api.ts → client.ts → proxy → API
 ```
 
-The proxy carries an explicit allowlist of API prefixes rather than tunnelling
-everything: its only authorization is "holds a session cookie", which is too
-weak a gate to open across an entire API. Adding a surface to the console should
-be a deliberate line in that list.
+The one exception is `lib/api/auth.api.ts`, which calls `/api/auth/*` directly.
+Those handlers exist to *set* the cookies the proxy only reads, so they cannot
+go through it.
 
 Cache keys live in one place (`lib/api/query-keys.ts`) so invalidation can target
 a whole domain or a single entity without any component knowing the layout.
 
-### What the API serves today
-
-Every console screen now calls a real endpoint. The API does not implement all
-of them yet, and that gap is deliberately visible rather than papered over:
-
-| Domain | Endpoint | State |
-| --- | --- | --- |
-| Sign-up, sign-in, verification, `me` | `/auth/*` | Implemented |
-| Signals, evidence, acknowledge, mute | `/signals` | Implemented |
-| Events | `/events` | Implemented |
-| Dashboard | `/overview/*` | Implemented |
-| Ingestion, webhooks, provisioning | `/events`, `/webhooks/*`, `/accounts` | Implemented |
-| Processes, recommendations, simulations, integrations, organisation, members, audit, settings | — | Not yet built; the console renders its error state |
-
-A screen whose endpoint is missing fails loudly. Falling back to demo data would
-make an unfinished feature indistinguishable from an outage, which is the one
-confusion an operations tool cannot afford.
-
-The onboarding form is the exception in the other direction: it has no endpoint
-yet, so it stores its answers in `localStorage` and says nothing about having
-saved them anywhere else.
-
-### The reference dataset
-
-`src/mocks/` holds a deterministic dataset — 10 processes, 138 events, 20
-signals, 15 recommendations, 5 simulations, 8 integrations, 15 members and 22
-audit entries — that no longer backs any screen. It is kept as the reference
-shape for the domain types and for the endpoints still to be built.
-
-Every value in it derives from a seeded PRNG (`mocks/random.ts`) and a fixed
-reference clock (`REFERENCE_NOW`), never `Math.random()` or `Date.now()`, and
-all formatting is pinned to `en-GB` / `UTC`. Server and client must render
-byte-identical output or every timestamp becomes a hydration mismatch, and a
-dataset that reshuffles on each render is impossible to review.
+The proxy carries an explicit allowlist rather than tunnelling everything: its
+only authorization is "holds a session cookie", which is too weak a gate for
+every endpoint the API has. Adding a console surface means adding a line to that
+list.
 
 ### Optimistic updates, deliberately asymmetric
 
@@ -275,13 +234,31 @@ stakes. Approving a recommendation does **not**: it is a consequential, audited
 decision, and showing it as done before the server agrees would be a lie in
 exactly the place where the product's credibility is decided.
 
-### Simulation, stated as a model
+### The simulation model
 
-The simulator is not presented as a prediction. Every projected value carries an
-uncertainty band, every result sits beside an explicit list of the assumptions
-that produced it, and verdict wording is hedged. A verdict is only
-"unfavourable" when a step actually saturates or SLA risk becomes material;
-latency moving on its own is a trade-off to weigh, not a failure.
+The projection model lives in the API, in
+`backend/src/domain/simulation/queueing.ts`, and the console renders what it
+returns. `POST /simulations/preview` projects without saving, which is what makes
+the simulator respond as levers move; `POST /simulations` persists a run.
+
+It is an M/M/1 queue — one server, Poisson arrivals, exponential service times —
+chosen because it is *legible* rather than because it is the most accurate model
+available. Every number traces back to two observed quantities and one formula a
+reader can check. What it says in one line: as utilisation approaches 1, waiting
+time goes to infinity, and that non-linearity is the entire reason to simulate
+rather than extrapolate.
+
+The UI says it is a model everywhere it renders the output — uncertainty bands on
+every projected value, an explicit assumption list beside every result, and
+hedged verdict wording. A verdict is only "unfavourable" when a step actually
+saturates or SLA risk becomes material; latency moving on its own is a trade-off
+to weigh, not a failure.
+
+### Determinism
+
+All formatting is pinned to `en-GB` / `UTC`. Server and client must render
+byte-identical output or every timestamp becomes a hydration mismatch, and a
+locale read from the browser is exactly the kind of value the server cannot know.
 
 ---
 
@@ -329,13 +306,29 @@ chart runtime into five KPI tiles.
 
 ---
 
+## A note on the name
+
+The product was renamed from InsightOS to InsideMap. The rename covers prose and
+user-visible surfaces; it deliberately stops at identifiers that are part of a
+wire contract, because renaming those breaks live deployments for no benefit.
+Still spelled the old way, on purpose:
+
+| Identifier | Where |
+| --- | --- |
+| `insightos_session`, `insightos_refresh` | Session cookie names |
+| `iok_<prefix>_<secret>` | API key format |
+| `x-insightos-signature` | First-party webhook signature header |
+| `insightos:events` | Redis stream key |
+| `INSIGHTOS_API_URL` | Console environment variable |
+
+---
+
 ## Stack
 
 Next.js 15 (App Router) · React 19 · TypeScript · Tailwind CSS v4 ·
 shadcn/ui-style primitives on Radix · Lucide · Recharts · React Flow
 (`@xyflow/react`) · TanStack Query · TanStack Virtual · React Hook Form · Zod ·
-`cmdk` · `date-fns` · `next-themes` · `ogl` (the landing page's WebGL prism) ·
-Sonner
+`next-themes` · Sonner · Vitest
 
 `components.json` follows the standard shadcn registry convention, so components
 from external registries can be added with

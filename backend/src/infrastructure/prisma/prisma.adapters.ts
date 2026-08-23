@@ -1,4 +1,5 @@
-import { Injectable } from "@nestjs/common";
+import { randomBytes } from "node:crypto";
+import { Inject, Injectable, Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
 import { PrismaService } from "./prisma.service";
@@ -18,6 +19,7 @@ import type {
   SignalState,
 } from "../../domain/signals/signal";
 import type { CurrencyCode, Severity } from "../../domain/shared/vocabulary";
+import { ENCRYPTOR } from "../../ports";
 import type {
   AccountCreation,
   AccountDraft,
@@ -29,9 +31,51 @@ import type {
   AuditLog,
   EmailVerificationRecord,
   EmailVerificationRepository,
+  DecisionAction,
+  DecisionInput,
+  Encryptor,
+  DecisionOutcome,
+  AuditFilters,
+  AuditPage,
+  DependencyKind,
+  FederatedAccountRecord,
+  FederatedAccountRepository,
+  FederatedProvider,
+  IntegrationCategory,
+  IntegrationRecord,
+  IntegrationRepository,
+  IntegrationState,
+  Level,
   MembershipRecord,
+  ProjectedMetricRecord,
+  RecommendationFilters,
+  RecommendationRecord,
+  RecommendationRepository,
+  RecommendationStatus,
+  NotificationKind,
+  NotificationRecord,
+  PasswordResetRecord,
+  PasswordResetRepository,
+  NotificationRepository,
+  OrganizationSettingsRecord,
+  RiskLevel,
+  ScenarioLeverKind,
+  SettingsRepository,
+  SimulationRecord,
+  SimulationRepository,
+  SimulationStatus,
+  WebhookRecord,
+  WebhookRepository,
+  WebhookState,
   ProcessConfigRecord,
   ProcessConfigRepository,
+  ProcessDependencyRecord,
+  ProcessEdgeRecord,
+  ProcessEnvironment,
+  ProcessNodeRecord,
+  ProcessRecord,
+  ProcessRepository,
+  ProcessStage,
   SessionRecord,
   SessionRepository,
   UserRecord,
@@ -257,6 +301,28 @@ export class PrismaEventRepository implements EventRepository {
   async countByOrganization(organizationId: string): Promise<number> {
     return this.prisma.event.count({ where: { organizationId } });
   }
+
+  async lastEventAtByProcess(
+    organizationId: string,
+    processIds: readonly string[],
+  ): Promise<Map<string, number>> {
+    if (processIds.length === 0) return new Map();
+
+    // One grouped aggregate for every process on the page. Served by the
+    // `(organizationId, processId, timestamp)` index rather than scanning.
+    const groups = await this.prisma.event.groupBy({
+      by: ["processId"],
+      where: { organizationId, processId: { in: [...processIds] } },
+      _max: { timestamp: true },
+    });
+
+    const latest = new Map<string, number>();
+    for (const group of groups) {
+      if (group.processId === null || group._max.timestamp === null) continue;
+      latest.set(group.processId, Number(group._max.timestamp));
+    }
+    return latest;
+  }
 }
 
 type EventRow = Prisma.EventGetPayload<Record<string, never>>;
@@ -392,6 +458,10 @@ export class PrismaSignalRepository implements SignalRepository {
     const rows = await this.prisma.signal.findMany({
       where: { organizationId, scopeKey, state: { not: "RESOLVED" as never } },
       include: { evidence: true, hypotheses: true },
+      // One scope should hold a handful of open signals; a tenant whose
+      // detection is misconfigured could hold thousands, and this runs inside
+      // the ingestion path where a single unbounded read stalls the queue.
+      take: 500,
     });
     return rows.map(fromSignalRow);
   }
@@ -654,7 +724,10 @@ export class PrismaConditionStore implements ConditionStore {
 
 @Injectable()
 export class PrismaApiKeyRepository implements ApiKeyRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(ENCRYPTOR) private readonly encryptor: Encryptor,
+  ) {}
 
   async findByPrefix(prefix: string): Promise<ApiKeyRecord | null> {
     const row = await this.prisma.apiKey.findUnique({ where: { prefix } });
@@ -671,7 +744,7 @@ export class PrismaApiKeyRepository implements ApiKeyRepository {
       lastUsedAt: row.lastUsedAt?.getTime() ?? null,
       expiresAt: row.expiresAt?.getTime() ?? null,
       revokedAt: row.revokedAt?.getTime() ?? null,
-      webhookSecret: row.webhookSecret,
+      webhookSecret: decryptSecret(this.encryptor, row.webhookSecret),
     };
   }
 
@@ -681,11 +754,53 @@ export class PrismaApiKeyRepository implements ApiKeyRepository {
       data: { lastUsedAt: new Date(at) },
     });
   }
+
+  async listForOrganization(organizationId: string): Promise<ApiKeyRecord[]> {
+    const rows = await this.prisma.apiKey.findMany({
+      // `hash` and `webhookSecret` are deliberately absent from the projection:
+      // a management listing has no use for either, and a column that is never
+      // selected cannot escape through a response shape someone widens later.
+      select: {
+        id: true,
+        organizationId: true,
+        name: true,
+        prefix: true,
+        scopes: true,
+        createdAt: true,
+        lastUsedAt: true,
+        expiresAt: true,
+        revokedAt: true,
+      },
+      where: { organizationId },
+      orderBy: { createdAt: "desc" },
+      // Bounded like every other listing. A tenant that has minted thousands of
+      // credentials is exactly the one whose management page must not try to
+      // render them all at once.
+      take: 200,
+    });
+
+    return rows.map((row) => ({
+      id: row.id,
+      organizationId: row.organizationId,
+      name: row.name,
+      prefix: row.prefix,
+      hash: "",
+      scopes: row.scopes,
+      createdAt: row.createdAt.getTime(),
+      lastUsedAt: row.lastUsedAt?.getTime() ?? null,
+      expiresAt: row.expiresAt?.getTime() ?? null,
+      revokedAt: row.revokedAt?.getTime() ?? null,
+      webhookSecret: null,
+    }));
+  }
 }
 
 @Injectable()
 export class PrismaAccountRepository implements AccountRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(ENCRYPTOR) private readonly encryptor: Encryptor,
+  ) {}
 
   async createAccount(draft: AccountDraft): Promise<AccountCreation> {
     const { organization, apiKey, owner } = draft;
@@ -719,7 +834,7 @@ export class PrismaAccountRepository implements AccountRepository {
             prefix: apiKey.prefix,
             hash: apiKey.hash,
             scopes: apiKey.scopes,
-            webhookSecret: apiKey.webhookSecret,
+            webhookSecret: encryptSecret(this.encryptor, apiKey.webhookSecret),
             createdAt: new Date(apiKey.createdAt),
           },
         }),
@@ -865,6 +980,156 @@ export class PrismaUserRepository implements UserRepository {
     return toMembershipRecord(row);
   }
 
+  async inviteMember(input: {
+    organizationId: string;
+    email: string;
+    name: string;
+    role: string;
+    team: string | null;
+    userId: string;
+    membershipId: string;
+    at: number;
+  }): Promise<{ user: UserRecord; membership: MembershipRecord } | null> {
+    const email = normaliseEmail(input.email);
+
+    return this.prisma.$transaction(async (tx) => {
+      const existing = await tx.user.findUnique({ where: { email } });
+
+      if (existing) {
+        const live = await tx.membership.findUnique({
+          where: { organizationId_userId: { organizationId: input.organizationId, userId: existing.id } },
+        });
+
+        // A live membership is a conflict, not something to overwrite —
+        // silently resetting somebody's role by re-inviting them would be a
+        // privilege change disguised as an invitation.
+        if (live && live.revokedAt === null) return null;
+
+        // A previously revoked membership is reinstated rather than duplicated:
+        // the unique index forbids a second row, and the history is worth
+        // keeping on the same one.
+        const membership = live
+          ? await tx.membership.update({
+              where: { id: live.id },
+              data: {
+                role: ROLE_TO_DB[input.role as keyof typeof ROLE_TO_DB] ?? "VIEWER",
+                team: input.team,
+                status: "ACTIVE",
+                revokedAt: null,
+                invitedAt: new Date(input.at),
+              },
+            })
+          : await tx.membership.create({
+              data: {
+                id: input.membershipId,
+                organizationId: input.organizationId,
+                userId: existing.id,
+                role: ROLE_TO_DB[input.role as keyof typeof ROLE_TO_DB] ?? "VIEWER",
+                team: input.team,
+                status: "ACTIVE",
+                invitedAt: new Date(input.at),
+              },
+            });
+
+        return { user: toUserRecord(existing), membership: toMembershipRecord(membership) };
+      }
+
+      const user = await tx.user.create({
+        data: {
+          id: input.userId,
+          email,
+          name: input.name,
+          // No password. The account cannot be signed into until the person
+          // sets one through the reset flow, so an invitation never creates a
+          // credential somebody else chose.
+          passwordHash: "",
+          status: "INVITED",
+          avatarTone: Math.floor(Math.random() * 8),
+          createdAt: new Date(input.at),
+        },
+      });
+
+      const membership = await tx.membership.create({
+        data: {
+          id: input.membershipId,
+          organizationId: input.organizationId,
+          userId: user.id,
+          role: ROLE_TO_DB[input.role as keyof typeof ROLE_TO_DB] ?? "VIEWER",
+          team: input.team,
+          status: "INVITED",
+          invitedAt: new Date(input.at),
+        },
+      });
+
+      return { user: toUserRecord(user), membership: toMembershipRecord(membership) };
+    });
+  }
+
+  async updateMembershipRole(
+    organizationId: string,
+    userId: string,
+    role: string,
+  ): Promise<MembershipRecord | null> {
+    const moved = await this.prisma.membership.updateMany({
+      where: { organizationId, userId, revokedAt: null },
+      data: { role: ROLE_TO_DB[role as keyof typeof ROLE_TO_DB] ?? "VIEWER" },
+    });
+
+    if (moved.count === 0) return null;
+
+    const membership = await this.prisma.membership.findUnique({
+      where: { organizationId_userId: { organizationId, userId } },
+    });
+
+    return membership ? toMembershipRecord(membership) : null;
+  }
+
+  async revokeMembership(organizationId: string, userId: string, at: number): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const revoked = await tx.membership.updateMany({
+        where: { organizationId, userId, revokedAt: null },
+        data: { revokedAt: new Date(at), status: "SUSPENDED" },
+      });
+
+      if (revoked.count === 0) return false;
+
+      // Access ends now, not when the access token happens to expire. Leaving
+      // the sessions alive would give a removed member up to fifteen more
+      // minutes inside the tenant.
+      await tx.session.updateMany({
+        where: { organizationId, userId, revokedAt: null },
+        data: { revokedAt: new Date(at) },
+      });
+
+      return true;
+    });
+  }
+
+  async countActiveOwners(organizationId: string): Promise<number> {
+    return this.prisma.membership.count({
+      where: { organizationId, role: "OWNER", revokedAt: null },
+    });
+  }
+
+  async listOrganizationMembers(
+    organizationId: string,
+  ): Promise<Array<{ user: UserRecord; membership: MembershipRecord }>> {
+    const rows = await this.prisma.membership.findMany({
+      where: { organizationId, revokedAt: null },
+      include: { user: true },
+      orderBy: { joinedAt: "asc" },
+      // Bounded even though a team is usually small: `organizations` counts
+      // members from this result, and an enterprise tenant is exactly the one
+      // where an unbounded join would hurt.
+      take: 1_000,
+    });
+
+    return rows.map((row) => ({
+      user: toUserRecord(row.user),
+      membership: toMembershipRecord(row),
+    }));
+  }
+
   async listMemberships(userId: string): Promise<MembershipRecord[]> {
     const rows = await this.prisma.membership.findMany({
       where: { userId, revokedAt: null },
@@ -981,6 +1246,76 @@ export class PrismaAuditLog implements AuditLog {
     });
   }
 
+  async page(
+    organizationId: string,
+    filters: AuditFilters,
+    limit: number,
+    cursor?: string,
+  ): Promise<AuditPage> {
+    const decoded = cursor ? decodeCursor(cursor) : null;
+    const take = clampLimit(limit);
+
+    const where = {
+      organizationId,
+      ...(filters.actions?.length ? { action: { in: filters.actions } } : {}),
+      ...(filters.statuses?.length
+        ? { status: { in: filters.statuses.map((status) => AUDIT_STATUS_TO_DB[status]) } }
+        : {}),
+      ...(filters.actorUserId ? { actorUserId: filters.actorUserId } : {}),
+      ...(filters.from !== undefined || filters.to !== undefined
+        ? {
+            occurredAt: {
+              ...(filters.from !== undefined ? { gte: BigInt(Math.trunc(filters.from)) } : {}),
+              ...(filters.to !== undefined ? { lte: BigInt(Math.trunc(filters.to)) } : {}),
+            },
+          }
+        : {}),
+      ...(filters.search
+        ? {
+            OR: [
+              { action: { contains: filters.search, mode: "insensitive" as const } },
+              { actorEmail: { contains: filters.search, mode: "insensitive" as const } },
+              { actorName: { contains: filters.search, mode: "insensitive" as const } },
+              { resourceId: { contains: filters.search, mode: "insensitive" as const } },
+            ],
+          }
+        : {}),
+    };
+
+    // Total and page in parallel: the console shows "of 4,182" beside the rows,
+    // and counting after fetching would double the latency of every page.
+    const [total, rows] = await Promise.all([
+      this.prisma.auditLog.count({ where }),
+      this.prisma.auditLog.findMany({
+        where: decoded
+          ? {
+              ...where,
+              OR: [
+                { occurredAt: { lt: BigInt(decoded.timestamp) } },
+                { occurredAt: BigInt(decoded.timestamp), id: { lt: decoded.id } },
+              ],
+            }
+          : where,
+        // Id breaks ties so two rows in the same millisecond are neither
+        // skipped nor repeated across pages.
+        orderBy: [{ occurredAt: "desc" }, { id: "desc" }],
+        take: take + 1,
+      }),
+    ]);
+
+    const hasMore = rows.length > take;
+    const page = hasMore ? rows.slice(0, take) : rows;
+    const last = page[page.length - 1];
+
+    return {
+      items: page.map(toAuditEntry),
+      total,
+      hasMore,
+      nextCursor:
+        hasMore && last ? encodeCursor({ timestamp: Number(last.occurredAt), id: last.id }) : null,
+    };
+  }
+
   async list(organizationId: string, limit: number): Promise<AuditEntry[]> {
     const rows = await this.prisma.auditLog.findMany({
       where: { organizationId },
@@ -988,23 +1323,7 @@ export class PrismaAuditLog implements AuditLog {
       take: clampLimit(limit),
     });
 
-    return rows.map((row) => ({
-      id: row.id,
-      organizationId: row.organizationId,
-      actorUserId: row.actorUserId,
-      actorApiKeyId: row.actorApiKeyId,
-      actorEmail: row.actorEmail,
-      actorName: row.actorName,
-      action: row.action,
-      resourceType: row.resourceType,
-      resourceId: row.resourceId,
-      status: row.status.toLowerCase() as AuditEntry["status"],
-      ip: row.ip,
-      userAgent: row.userAgent,
-      requestId: row.requestId,
-      metadata: (row.metadata ?? {}) as Record<string, string>,
-      occurredAt: Number(row.occurredAt),
-    }));
+    return rows.map(toAuditEntry);
   }
 }
 
@@ -1213,5 +1532,1235 @@ function toMembershipRecord(row: {
     status: ACCOUNT_STATUS_FROM_DB[row.status] ?? "suspended",
     joinedAt: row.joinedAt?.getTime() ?? null,
     revokedAt: row.revokedAt?.getTime() ?? null,
+  };
+}
+
+/**
+ * Processes, their authored topology, and their declared dependencies.
+ *
+ * Read-only on purpose for now: the console renders process maps but does not
+ * yet author them, and an unused write path is a surface with no test behind it.
+ *
+ * Nothing here computes a metric. Every query is scoped by `organizationId` in
+ * the `where` clause rather than filtered after the fact, so a row belonging to
+ * another tenant is never loaded in the first place.
+ */
+@Injectable()
+export class PrismaProcessRepository implements ProcessRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async list(
+    organizationId: string,
+    options: { includeArchived?: boolean } = {},
+  ): Promise<ProcessRecord[]> {
+    const rows = await this.prisma.processConfig.findMany({
+      where: {
+        organizationId,
+        ...(options.includeArchived ? {} : { archivedAt: null }),
+      },
+      orderBy: { displayName: "asc" },
+      take: 500,
+    });
+
+    return rows.map(toProcessRecord);
+  }
+
+  async find(organizationId: string, idOrSlug: string): Promise<ProcessRecord | null> {
+    // One query rather than "try by id, then by slug": two round-trips to answer
+    // one question, and the second only runs for the slug case, which is the
+    // common one from the console.
+    const row = await this.prisma.processConfig.findFirst({
+      where: {
+        organizationId,
+        OR: [{ id: idOrSlug }, { slug: idOrSlug }, { scopeKey: idOrSlug }],
+      },
+    });
+
+    return row ? toProcessRecord(row) : null;
+  }
+
+  async listDomains(organizationId: string): Promise<string[]> {
+    const rows = await this.prisma.processConfig.findMany({
+      where: { organizationId, archivedAt: null, domain: { not: null } },
+      select: { domain: true },
+      distinct: ["domain"],
+      orderBy: { domain: "asc" },
+      take: 200,
+    });
+
+    return rows.flatMap((row) => (row.domain === null ? [] : [row.domain]));
+  }
+
+  async graph(
+    organizationId: string,
+    processConfigId: string,
+  ): Promise<{ nodes: ProcessNodeRecord[]; edges: ProcessEdgeRecord[] }> {
+    const [nodes, edges] = await Promise.all([
+      this.prisma.processNode.findMany({
+        where: { organizationId, processConfigId },
+        orderBy: { nodeKey: "asc" },
+      }),
+      this.prisma.processEdge.findMany({
+        where: { organizationId, processConfigId },
+        orderBy: { edgeKey: "asc" },
+      }),
+    ]);
+
+    return {
+      nodes: nodes.map((row) => ({
+        nodeKey: row.nodeKey,
+        label: row.label,
+        stage: PROCESS_STAGE_FROM_DB[row.stage] ?? "execute",
+        scopeKey: row.scopeKey,
+        positionX: row.positionX,
+        positionY: row.positionY,
+        width: row.width,
+        height: row.height,
+        external: row.external,
+      })),
+      edges: edges.map((row) => ({
+        edgeKey: row.edgeKey,
+        sourceNodeKey: row.sourceNodeKey,
+        targetNodeKey: row.targetNodeKey,
+        label: row.label,
+        branchShare: row.branchShare,
+      })),
+    };
+  }
+
+  async listDependencies(
+    organizationId: string,
+    processConfigId: string,
+  ): Promise<ProcessDependencyRecord[]> {
+    const rows = await this.prisma.processDependency.findMany({
+      where: { organizationId, processConfigId },
+      orderBy: { name: "asc" },
+    });
+
+    return rows.map((row) => ({
+      id: row.id,
+      name: row.name,
+      kind: DEPENDENCY_KIND_FROM_DB[row.kind] ?? "internal-service",
+      reference: row.reference,
+    }));
+  }
+
+  async countOpenRecommendations(
+    organizationId: string,
+    processConfigIds: readonly string[],
+  ): Promise<Map<string, number>> {
+    if (processConfigIds.length === 0) return new Map();
+
+    // One grouped query for the whole page. Counting per process would be the
+    // N+1 that makes a list endpoint scale with the number of rows on it.
+    const groups = await this.prisma.recommendation.groupBy({
+      by: ["processConfigId"],
+      where: {
+        organizationId,
+        processConfigId: { in: [...processConfigIds] },
+        status: { in: ["PROPOSED", "UNDER_REVIEW"] },
+      },
+      _count: { _all: true },
+    });
+
+    const counts = new Map<string, number>();
+    for (const group of groups) {
+      if (group.processConfigId !== null) counts.set(group.processConfigId, group._count._all);
+    }
+    return counts;
+  }
+}
+
+const PROCESS_STAGE_FROM_DB: Readonly<Record<string, ProcessStage>> = {
+  INGEST: "ingest",
+  VALIDATE: "validate",
+  AUTHORIZE: "authorize",
+  EXECUTE: "execute",
+  SETTLE: "settle",
+  NOTIFY: "notify",
+  COMPLETE: "complete",
+};
+
+const DEPENDENCY_KIND_FROM_DB: Readonly<Record<string, DependencyKind>> = {
+  DATABASE: "database",
+  EXTERNAL_API: "external-api",
+  INTERNAL_SERVICE: "internal-service",
+  QUEUE: "queue",
+  CACHE: "cache",
+};
+
+const ENVIRONMENT_FROM_DB: Readonly<Record<string, ProcessEnvironment>> = {
+  PRODUCTION: "production",
+  STAGING: "staging",
+  DEVELOPMENT: "development",
+};
+
+function toProcessRecord(row: {
+  id: string;
+  organizationId: string;
+  scopeKey: string;
+  displayName: string;
+  slug: string;
+  description: string | null;
+  domain: string | null;
+  ownerUserId: string | null;
+  ownerTeam: string | null;
+  environment: string;
+  businessImpact: number;
+  slaTargetMs: number | null;
+  costPerFailure: Prisma.Decimal | null;
+  currency: string;
+  archivedAt: Date | null;
+  createdAt: Date;
+}): ProcessRecord {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    scopeKey: row.scopeKey,
+    displayName: row.displayName,
+    slug: row.slug,
+    description: row.description,
+    domain: row.domain,
+    ownerUserId: row.ownerUserId,
+    ownerTeam: row.ownerTeam,
+    environment: ENVIRONMENT_FROM_DB[row.environment] ?? "production",
+    businessImpact: row.businessImpact,
+    slaTargetMs: row.slaTargetMs,
+    costPerFailure: row.costPerFailure === null ? null : Number(row.costPerFailure),
+    currency: toCurrency(row.currency),
+    archivedAt: row.archivedAt === null ? null : row.archivedAt.getTime(),
+    createdAt: row.createdAt.getTime(),
+  };
+}
+
+/**
+ * Recommendations, and the decision trail they accumulate.
+ *
+ * The interesting method is `recordDecision`; everything else is a read.
+ */
+@Injectable()
+export class PrismaRecommendationRepository implements RecommendationRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async list(
+    organizationId: string,
+    filters: RecommendationFilters,
+    limit: number,
+  ): Promise<RecommendationRecord[]> {
+    const rows = await this.prisma.recommendation.findMany({
+      where: {
+        organizationId,
+        ...(filters.statuses?.length
+          ? { status: { in: filters.statuses.map((status) => REC_STATUS_TO_DB[status]) } }
+          : {}),
+        ...(filters.impacts?.length
+          ? { impact: { in: filters.impacts.map((level) => LEVEL_TO_DB[level]) } }
+          : {}),
+        ...(filters.efforts?.length
+          ? { effort: { in: filters.efforts.map((level) => LEVEL_TO_DB[level]) } }
+          : {}),
+        ...(filters.processIds?.length ? { processConfigId: { in: filters.processIds } } : {}),
+        ...(filters.search
+          ? {
+              // Case-insensitive across the fields an operator would search.
+              // Not a full-text index yet; when the corpus justifies one, this
+              // is the only place that changes.
+              OR: [
+                { title: { contains: filters.search, mode: "insensitive" as const } },
+                { problem: { contains: filters.search, mode: "insensitive" as const } },
+                { category: { contains: filters.search, mode: "insensitive" as const } },
+              ],
+            }
+          : {}),
+      },
+      include: RECOMMENDATION_RELATIONS,
+      orderBy: { createdAt: "desc" },
+      take: clampLimit(limit),
+    });
+
+    return rows.map(toRecommendationRecord);
+  }
+
+  async find(organizationId: string, id: string): Promise<RecommendationRecord | null> {
+    // `findFirst` with the tenant in the predicate rather than `findUnique` by
+    // id followed by a check: a row belonging to another organization is never
+    // loaded in the first place.
+    const row = await this.prisma.recommendation.findFirst({
+      where: { id, organizationId },
+      include: RECOMMENDATION_RELATIONS,
+    });
+
+    return row ? toRecommendationRecord(row) : null;
+  }
+
+  async recordDecision(input: DecisionInput): Promise<DecisionOutcome> {
+    return this.prisma.$transaction(async (tx) => {
+      /**
+       * The concurrency guard.
+       *
+       * A conditional `updateMany` — the `where` carries the states the row is
+       * allowed to be in — is atomic at the row level, so of two simultaneous
+       * approvals exactly one reports `count: 1`. A read-then-write would let
+       * both callers pass the check and file two decisions for one approval,
+       * which is precisely what an audit trail must never contain.
+       *
+       * An action that does not transition has nothing to race over, and the
+       * guard degrades to an existence check.
+       */
+      if (input.nextStatus !== null) {
+        const moved = await tx.recommendation.updateMany({
+          where: {
+            id: input.recommendationId,
+            organizationId: input.organizationId,
+            status: { in: input.allowedFrom.map((status) => REC_STATUS_TO_DB[status]) },
+          },
+          data: { status: REC_STATUS_TO_DB[input.nextStatus] },
+        });
+
+        if (moved.count === 0) {
+          const current = await tx.recommendation.findFirst({
+            where: { id: input.recommendationId, organizationId: input.organizationId },
+            select: { status: true },
+          });
+
+          // The service has already established existence, so a missing row
+          // here means it was deleted mid-request; either way nothing is
+          // written and the caller is told what the state actually is.
+          if (!current) return { applied: false, currentStatus: "proposed" as const };
+          return { applied: false, currentStatus: REC_STATUS_FROM_DB[current.status] ?? "proposed" };
+        }
+      } else {
+        const exists = await tx.recommendation.findFirst({
+          where: { id: input.recommendationId, organizationId: input.organizationId },
+          select: { id: true },
+        });
+        if (!exists) return { applied: false, currentStatus: "proposed" as const };
+      }
+
+      // Reached only by the caller that won the transition, so the trail gets
+      // exactly one row per decision.
+      await tx.recommendationDecision.create({
+        data: {
+          id: newDecisionId(),
+          recommendationId: input.recommendationId,
+          actorUserId: input.actorUserId,
+          actorName: input.actorName,
+          action: DECISION_ACTION_TO_DB[input.action],
+          note: input.note,
+          createdAt: new Date(input.at),
+        },
+      });
+
+      const updated = await tx.recommendation.findFirstOrThrow({
+        where: { id: input.recommendationId, organizationId: input.organizationId },
+        include: RECOMMENDATION_RELATIONS,
+      });
+
+      return { applied: true, recommendation: toRecommendationRecord(updated) };
+    });
+  }
+}
+
+/** Decision ids are opaque; uniqueness is all that is asked of them. */
+function newDecisionId(): string {
+  return `dec_${Date.now().toString(36)}${randomBytes(8).toString("hex")}`;
+}
+
+const RECOMMENDATION_RELATIONS = {
+  steps: { orderBy: { order: "asc" } },
+  risks: true,
+  projectedMetrics: true,
+  decisions: { orderBy: { createdAt: "asc" } },
+  evidenceSignals: { select: { signalId: true } },
+  process: { select: { displayName: true } },
+} as const;
+
+const REC_STATUS_TO_DB = {
+  proposed: "PROPOSED",
+  "under-review": "UNDER_REVIEW",
+  approved: "APPROVED",
+  rejected: "REJECTED",
+  implemented: "IMPLEMENTED",
+} as const;
+
+const REC_STATUS_FROM_DB: Record<string, RecommendationStatus> = invert(REC_STATUS_TO_DB);
+
+const LEVEL_TO_DB = { low: "LOW", medium: "MEDIUM", high: "HIGH" } as const;
+const LEVEL_FROM_DB: Record<string, Level> = invert(LEVEL_TO_DB);
+
+const RISK_TO_DB = { low: "LOW", medium: "MEDIUM", high: "HIGH", critical: "CRITICAL" } as const;
+const RISK_FROM_DB: Record<string, RiskLevel> = invert(RISK_TO_DB);
+
+const DECISION_ACTION_TO_DB = {
+  approved: "APPROVED",
+  rejected: "REJECTED",
+  "review-requested": "REVIEW_REQUESTED",
+  commented: "COMMENTED",
+} as const;
+
+const DECISION_ACTION_FROM_DB: Record<string, DecisionAction> = invert(DECISION_ACTION_TO_DB);
+
+const POLARITY_FROM_DB: Readonly<Record<string, ProjectedMetricRecord["polarity"]>> = {
+  HIGHER_IS_BETTER: "higher-is-better",
+  LOWER_IS_BETTER: "lower-is-better",
+  NEUTRAL: "neutral",
+};
+
+type RecommendationRow = Prisma.RecommendationGetPayload<{ include: typeof RECOMMENDATION_RELATIONS }>;
+
+function toRecommendationRecord(row: RecommendationRow): RecommendationRecord {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    processConfigId: row.processConfigId,
+    // Empty rather than an invented label: the process may have been deleted,
+    // and a placeholder like "Unknown process" reads as a real name.
+    processName: row.process?.displayName ?? "",
+    title: row.title,
+    category: row.category,
+    status: REC_STATUS_FROM_DB[row.status] ?? "proposed",
+    impact: LEVEL_FROM_DB[row.impact] ?? "medium",
+    effort: LEVEL_FROM_DB[row.effort] ?? "medium",
+    risk: RISK_FROM_DB[row.risk] ?? "medium",
+    confidence: row.confidence,
+    improvementRange: [row.improvementLow, row.improvementHigh],
+    problem: row.problem,
+    reasoning: row.reasoning,
+    proposedSolution: row.proposedSolution,
+    evidenceStatements: row.evidenceStatements,
+    evidenceSignalIds: row.evidenceSignals.map((link) => link.signalId),
+    estimatedSavings: {
+      amount: Number(row.estimatedSavings),
+      currency: toCurrency(row.savingsCurrency),
+    },
+    linkedSimulationId: row.linkedSimulationId,
+    steps: row.steps.map((step) => ({
+      order: step.order,
+      title: step.title,
+      detail: step.detail,
+      owner: step.owner,
+      estimate: step.estimate,
+    })),
+    risks: row.risks.map((risk) => ({
+      id: risk.id,
+      statement: risk.statement,
+      likelihood: RISK_FROM_DB[risk.likelihood] ?? "medium",
+      mitigation: risk.mitigation,
+    })),
+    projectedMetrics: row.projectedMetrics.map((metric) => ({
+      key: metric.key,
+      label: metric.label,
+      unit: metric.unit,
+      current: metric.current,
+      projected: metric.projected,
+      uncertainty: metric.uncertainty,
+      polarity: POLARITY_FROM_DB[metric.polarity] ?? "neutral",
+    })),
+    decisions: row.decisions.map((decision) => ({
+      at: decision.createdAt.getTime(),
+      by: decision.actorName,
+      action: DECISION_ACTION_FROM_DB[decision.action] ?? "commented",
+      note: decision.note,
+    })),
+    createdAt: row.createdAt.getTime(),
+  };
+}
+
+/**
+ * Simulations.
+ *
+ * Written whole in one transaction and never edited afterwards: a simulation is
+ * a record of what the model said at a moment, and editing one would make the
+ * verdict on screen stop matching the inputs that produced it. A re-run is a new
+ * row.
+ */
+@Injectable()
+export class PrismaSimulationRepository implements SimulationRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async list(organizationId: string, limit: number): Promise<SimulationRecord[]> {
+    const rows = await this.prisma.simulation.findMany({
+      where: { organizationId },
+      include: SIMULATION_RELATIONS,
+      orderBy: { createdAt: "desc" },
+      take: clampLimit(limit),
+    });
+
+    return rows.map(toSimulationRecord);
+  }
+
+  async find(organizationId: string, id: string): Promise<SimulationRecord | null> {
+    const row = await this.prisma.simulation.findFirst({
+      where: { id, organizationId },
+      include: SIMULATION_RELATIONS,
+    });
+
+    return row ? toSimulationRecord(row) : null;
+  }
+
+  async create(record: SimulationRecord): Promise<SimulationRecord> {
+    const row = await this.prisma.simulation.create({
+      data: {
+        id: record.id,
+        organizationId: record.organizationId,
+        processConfigId: record.processConfigId,
+        name: record.name,
+        description: record.description,
+        status: SIM_STATUS_TO_DB[record.status],
+        createdByUserId: record.createdByUserId,
+        createdByName: record.createdByName,
+        completedAt: record.completedAt === null ? null : BigInt(Math.trunc(record.completedAt)),
+        runtimeSeconds: record.runtimeSeconds,
+        verdict: record.verdict,
+        verdictLevel: record.verdictLevel === null ? null : VERDICT_TO_DB[record.verdictLevel],
+        confidence: record.confidence,
+        assumptions: record.assumptions,
+        baselineSeries: record.baselineSeries,
+        simulatedSeries: record.simulatedSeries,
+        failureReason: record.failureReason,
+        createdAt: new Date(record.createdAt),
+        // Children are created in the same statement, so a simulation never
+        // exists without the levers that produced it.
+        levers: {
+          create: record.levers.map((lever) => ({
+            id: lever.id,
+            kind: LEVER_KIND_TO_DB[lever.kind],
+            label: lever.label,
+            description: lever.description,
+            value: lever.value,
+            minValue: lever.minValue,
+            maxValue: lever.maxValue,
+            step: lever.step,
+            unit: lever.unit,
+            target: lever.target,
+            enabled: lever.enabled,
+          })),
+        },
+        metrics: {
+          create: record.metrics.map((metric, index) => ({
+            id: `${record.id}_m${index}`,
+            key: metric.key,
+            label: metric.label,
+            unit: metric.unit,
+            baseline: metric.baseline,
+            simulated: metric.simulated,
+            uncertainty: metric.uncertainty,
+            polarity: POLARITY_TO_DB[metric.polarity],
+          })),
+        },
+        nodeOutcomes: {
+          create: record.nodeOutcomes.map((outcome, index) => ({
+            id: `${record.id}_n${index}`,
+            nodeKey: outcome.nodeKey,
+            label: outcome.label,
+            baselineLatencyMs: outcome.baselineLatencyMs,
+            simulatedLatencyMs: outcome.simulatedLatencyMs,
+            saturation: outcome.saturation,
+            becomesBottleneck: outcome.becomesBottleneck,
+          })),
+        },
+      },
+      include: SIMULATION_RELATIONS,
+    });
+
+    return toSimulationRecord(row);
+  }
+}
+
+const SIMULATION_RELATIONS = {
+  levers: true,
+  metrics: true,
+  nodeOutcomes: true,
+  process: { select: { displayName: true } },
+  recommendation: { select: { id: true } },
+} as const;
+
+const SIM_STATUS_TO_DB = {
+  draft: "DRAFT",
+  queued: "QUEUED",
+  running: "RUNNING",
+  complete: "COMPLETE",
+  failed: "FAILED",
+} as const;
+
+const SIM_STATUS_FROM_DB: Record<string, SimulationStatus> = invert(SIM_STATUS_TO_DB);
+
+const VERDICT_TO_DB = {
+  favourable: "FAVOURABLE",
+  mixed: "MIXED",
+  unfavourable: "UNFAVOURABLE",
+} as const;
+
+const VERDICT_FROM_DB: Record<string, "favourable" | "mixed" | "unfavourable"> = invert(VERDICT_TO_DB);
+
+const LEVER_KIND_TO_DB = {
+  "traffic-multiplier": "TRAFFIC_MULTIPLIER",
+  "disable-dependency": "DISABLE_DEPENDENCY",
+  "capacity-change": "CAPACITY_CHANGE",
+  "sla-target": "SLA_TARGET",
+  "remove-step": "REMOVE_STEP",
+  "async-queue": "ASYNC_QUEUE",
+  "retry-policy": "RETRY_POLICY",
+} as const;
+
+const LEVER_KIND_FROM_DB: Record<string, ScenarioLeverKind> = invert(LEVER_KIND_TO_DB);
+
+const POLARITY_TO_DB = {
+  "higher-is-better": "HIGHER_IS_BETTER",
+  "lower-is-better": "LOWER_IS_BETTER",
+  neutral: "NEUTRAL",
+} as const;
+
+type SimulationRow = Prisma.SimulationGetPayload<{ include: typeof SIMULATION_RELATIONS }>;
+
+function toSimulationRecord(row: SimulationRow): SimulationRecord {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    processConfigId: row.processConfigId,
+    processName: row.process?.displayName ?? "",
+    name: row.name,
+    description: row.description,
+    status: SIM_STATUS_FROM_DB[row.status] ?? "draft",
+    createdByUserId: row.createdByUserId,
+    createdByName: row.createdByName,
+    completedAt: row.completedAt === null ? null : Number(row.completedAt),
+    runtimeSeconds: row.runtimeSeconds,
+    levers: row.levers.map((lever) => ({
+      id: lever.id,
+      kind: LEVER_KIND_FROM_DB[lever.kind] ?? "traffic-multiplier",
+      label: lever.label,
+      description: lever.description ?? "",
+      value: lever.value,
+      minValue: lever.minValue,
+      maxValue: lever.maxValue,
+      step: lever.step,
+      unit: lever.unit,
+      target: lever.target,
+      enabled: lever.enabled,
+    })),
+    metrics: row.metrics.map((metric) => ({
+      key: metric.key,
+      label: metric.label,
+      unit: metric.unit,
+      baseline: metric.baseline,
+      simulated: metric.simulated,
+      uncertainty: metric.uncertainty,
+      polarity: POLARITY_FROM_DB[metric.polarity] ?? "neutral",
+    })),
+    nodeOutcomes: row.nodeOutcomes.map((outcome) => ({
+      nodeKey: outcome.nodeKey,
+      label: outcome.label,
+      baselineLatencyMs: outcome.baselineLatencyMs,
+      simulatedLatencyMs: outcome.simulatedLatencyMs,
+      saturation: outcome.saturation,
+      becomesBottleneck: outcome.becomesBottleneck,
+    })),
+    baselineSeries: asSeries(row.baselineSeries),
+    simulatedSeries: asSeries(row.simulatedSeries),
+    verdict: row.verdict,
+    verdictLevel: row.verdictLevel === null ? null : VERDICT_FROM_DB[row.verdictLevel] ?? null,
+    confidence: row.confidence,
+    assumptions: row.assumptions,
+    failureReason: row.failureReason,
+    linkedRecommendationId: row.recommendation?.id ?? null,
+    createdAt: row.createdAt.getTime(),
+  };
+}
+
+/**
+ * Series come back from a JSON column, so their shape is not guaranteed by the
+ * type system. Anything that does not look like a point is dropped rather than
+ * passed through — a chart is better short than wrong.
+ */
+function asSeries(value: Prisma.JsonValue): Array<{ t: number; value: number }> {
+  if (!Array.isArray(value)) return [];
+
+  return value.flatMap((point) => {
+    if (point === null || typeof point !== "object" || Array.isArray(point)) return [];
+    const record = point as Record<string, unknown>;
+    return typeof record["t"] === "number" && typeof record["value"] === "number"
+      ? [{ t: record["t"], value: record["value"] }]
+      : [];
+  });
+}
+
+
+/**
+ * Webhook signing secrets, encrypted at rest.
+ *
+ * These are HMAC keys, not passwords: verifying an inbound delivery requires the
+ * original value, so they must be recoverable and therefore encrypted rather
+ * than hashed. Storing them in plaintext means a read-only leak of one table
+ * lets an attacker forge deliveries into a customer's process intelligence —
+ * fabricated events, presented by us as observed fact.
+ */
+const SECRET_LOG = new Logger("WebhookSecretStorage");
+
+function encryptSecret(encryptor: Encryptor, plaintext: string | null): string | null {
+  return plaintext === null ? null : encryptor.encrypt(plaintext);
+}
+
+/**
+ * Reads a secret written before encryption was introduced, or after.
+ *
+ * Values encrypted by `AesEncryptor` carry a `v1.` prefix, so anything without
+ * one is a legacy plaintext row. It is returned as-is rather than failing —
+ * refusing would break every webhook on the deployment that ran the upgrade —
+ * and logged so the remaining rows can be found and rotated.
+ */
+function decryptSecret(encryptor: Encryptor, stored: string | null): string | null {
+  if (stored === null) return null;
+
+  if (!stored.startsWith("v1.")) {
+    SECRET_LOG.warn("Webhook secret is stored in plaintext; rotate it to encrypt at rest.");
+    return stored;
+  }
+
+  return encryptor.decrypt(stored);
+}
+
+/**
+ * Integrations.
+ *
+ * No method here ever selects `apiKey.webhookSecret` or returns credential
+ * material. The integration row references a credential by id; reading the
+ * secret is the webhook guard's job and nobody else's, which keeps the number
+ * of code paths that can leak one down to exactly one.
+ */
+@Injectable()
+export class PrismaIntegrationRepository implements IntegrationRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async list(
+    organizationId: string,
+    filters: { states?: IntegrationState[]; categories?: IntegrationCategory[] } = {},
+  ): Promise<IntegrationRecord[]> {
+    const rows = await this.prisma.integration.findMany({
+      where: {
+        organizationId,
+        ...(filters.states?.length
+          ? { state: { in: filters.states.map((state) => INTEGRATION_STATE_TO_DB[state]) } }
+          : {}),
+        ...(filters.categories?.length
+          ? { category: { in: filters.categories.map((c) => INTEGRATION_CATEGORY_TO_DB[c]) } }
+          : {}),
+      },
+      include: INTEGRATION_RELATIONS,
+      orderBy: { name: "asc" },
+      take: 200,
+    });
+
+    return rows.map(toIntegrationRecord);
+  }
+
+  async find(organizationId: string, id: string): Promise<IntegrationRecord | null> {
+    const row = await this.prisma.integration.findFirst({
+      where: { id, organizationId },
+      include: INTEGRATION_RELATIONS,
+    });
+
+    return row ? toIntegrationRecord(row) : null;
+  }
+
+  async setState(
+    organizationId: string,
+    id: string,
+    state: IntegrationState,
+    at: number,
+  ): Promise<IntegrationRecord | null> {
+    // Scoped in the `where` rather than checked afterwards, so a foreign id
+    // updates nothing at all rather than being loaded and then rejected.
+    const moved = await this.prisma.integration.updateMany({
+      where: { id, organizationId },
+      data: {
+        state: INTEGRATION_STATE_TO_DB[state],
+        // The two timestamps are set from the transition rather than left to
+        // the caller, so they cannot disagree with the state they describe.
+        ...(state === "connected" ? { connectedAt: new Date(at), disconnectedAt: null } : {}),
+        ...(state === "disconnected" ? { disconnectedAt: new Date(at) } : {}),
+      },
+    });
+
+    if (moved.count === 0) return null;
+    return this.find(organizationId, id);
+  }
+
+  async remove(organizationId: string, id: string, at: number): Promise<boolean> {
+    return this.prisma.$transaction(async (tx) => {
+      const integration = await tx.integration.findFirst({
+        where: { id, organizationId },
+        select: { id: true, apiKeyId: true },
+      });
+
+      if (!integration) return false;
+
+      // Revoked, not deleted: audit rows name this credential, and deleting it
+      // would leave them pointing at nothing. Revocation also stops it
+      // authenticating immediately, which is the part that matters.
+      if (integration.apiKeyId !== null) {
+        await tx.apiKey.update({
+          where: { id: integration.apiKeyId },
+          data: { revokedAt: new Date(at) },
+        });
+      }
+
+      await tx.integration.delete({ where: { id: integration.id } });
+      return true;
+    });
+  }
+}
+
+const INTEGRATION_RELATIONS = {
+  processes: { select: { processConfigId: true } },
+} as const;
+
+const INTEGRATION_STATE_TO_DB = {
+  connected: "CONNECTED",
+  degraded: "DEGRADED",
+  error: "ERROR",
+  disconnected: "DISCONNECTED",
+} as const;
+
+const INTEGRATION_STATE_FROM_DB: Record<string, IntegrationState> = invert(INTEGRATION_STATE_TO_DB);
+
+const INTEGRATION_CATEGORY_TO_DB = {
+  development: "DEVELOPMENT",
+  communication: "COMMUNICATION",
+  payments: "PAYMENTS",
+  databases: "DATABASES",
+  cloud: "CLOUD",
+  productivity: "PRODUCTIVITY",
+} as const;
+
+const INTEGRATION_CATEGORY_FROM_DB: Record<string, IntegrationCategory> =
+  invert(INTEGRATION_CATEGORY_TO_DB);
+
+type IntegrationRow = Prisma.IntegrationGetPayload<{ include: typeof INTEGRATION_RELATIONS }>;
+
+function toIntegrationRecord(row: IntegrationRow): IntegrationRecord {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    name: row.name,
+    vendor: row.vendor,
+    category: INTEGRATION_CATEGORY_FROM_DB[row.category] ?? "development",
+    state: INTEGRATION_STATE_FROM_DB[row.state] ?? "disconnected",
+    description: row.description,
+    externalId: row.externalId,
+    apiKeyId: row.apiKeyId,
+    settings: asSettings(row.settings),
+    connectedAt: row.connectedAt?.getTime() ?? null,
+    lastEventAt: row.lastEventAt === null ? null : Number(row.lastEventAt),
+    disconnectedAt: row.disconnectedAt?.getTime() ?? null,
+    mappedProcessIds: row.processes.map((link) => link.processConfigId),
+    createdAt: row.createdAt.getTime(),
+  };
+}
+
+/** `settings` is a JSON column, so its shape is not guaranteed by the type system. */
+function asSettings(value: Prisma.JsonValue): Record<string, unknown> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
+  return value as Record<string, unknown>;
+}
+
+
+/**
+ * One audit row, in domain terms.
+ *
+ * Shared by `list` and `page` so the two can never disagree about what a row
+ * means — a listing that decoded `status` differently from a page of the same
+ * table would be a subtle way to make the trail lie.
+ */
+function toAuditEntry(row: {
+  id: string;
+  organizationId: string | null;
+  actorUserId: string | null;
+  actorApiKeyId: string | null;
+  actorEmail: string | null;
+  actorName: string;
+  action: string;
+  resourceType: string;
+  resourceId: string | null;
+  status: string;
+  ip: string | null;
+  userAgent: string | null;
+  requestId: string | null;
+  metadata: Prisma.JsonValue;
+  occurredAt: bigint;
+}): AuditEntry {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    actorUserId: row.actorUserId,
+    actorApiKeyId: row.actorApiKeyId,
+    actorEmail: row.actorEmail,
+    actorName: row.actorName,
+    action: row.action,
+    resourceType: row.resourceType,
+    resourceId: row.resourceId,
+    status: AUDIT_STATUS_FROM_DB[row.status] ?? "failure",
+    ip: row.ip,
+    userAgent: row.userAgent,
+    requestId: row.requestId,
+    metadata: (row.metadata ?? {}) as Record<string, string>,
+    occurredAt: Number(row.occurredAt),
+  };
+}
+
+const AUDIT_STATUS_FROM_DB: Record<string, AuditEntry["status"]> = invert(AUDIT_STATUS_TO_DB);
+
+/**
+ * Outbound webhook targets.
+ *
+ * `secret` is never selected. It is the HMAC key we sign deliveries with, and
+ * the only code that needs it is the delivery worker — a management listing has
+ * no use for it, and a column that is never read cannot be leaked by a response
+ * shape somebody widens later.
+ */
+@Injectable()
+export class PrismaWebhookRepository implements WebhookRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async listForOrganization(organizationId: string): Promise<WebhookRecord[]> {
+    const rows = await this.prisma.webhookEndpoint.findMany({
+      where: { organizationId },
+      select: {
+        id: true,
+        organizationId: true,
+        url: true,
+        events: true,
+        state: true,
+        lastDeliveryAt: true,
+        deliverySuccess: true,
+        deliveryFailure: true,
+        createdAt: true,
+      },
+      orderBy: { createdAt: "desc" },
+      take: 200,
+    });
+
+    return rows.map((row) => ({
+      id: row.id,
+      organizationId: row.organizationId,
+      url: row.url,
+      events: row.events,
+      state: WEBHOOK_STATE_FROM_DB[row.state] ?? "active",
+      lastDeliveryAt: row.lastDeliveryAt === null ? null : Number(row.lastDeliveryAt),
+      deliverySuccess: row.deliverySuccess,
+      deliveryFailure: row.deliveryFailure,
+      createdAt: row.createdAt.getTime(),
+    }));
+  }
+}
+
+const WEBHOOK_STATE_FROM_DB: Record<string, WebhookState> = {
+  ACTIVE: "active",
+  PAUSED: "paused",
+  FAILING: "failing",
+};
+
+/**
+ * In-app notifications.
+ *
+ * A person sees notifications addressed to them plus those addressed to the
+ * whole tenant, which is why every query carries `OR [userId, null]`. Writing it
+ * as a filter on the row rather than as two queries keeps the "can this person
+ * see it" rule in one place — including on the write paths, where getting it
+ * wrong would let one member mark another's notification read.
+ */
+@Injectable()
+export class PrismaNotificationRepository implements NotificationRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async listForUser(
+    organizationId: string,
+    userId: string,
+    limit: number,
+  ): Promise<NotificationRecord[]> {
+    const rows = await this.prisma.notification.findMany({
+      where: visibleTo(organizationId, userId),
+      orderBy: { createdAt: "desc" },
+      take: clampLimit(limit),
+    });
+
+    return rows.map(toNotificationRecord);
+  }
+
+  async markRead(
+    organizationId: string,
+    userId: string,
+    id: string,
+    at: number,
+  ): Promise<boolean> {
+    // The visibility predicate is part of the update, so a notification
+    // belonging to another member is not found and nothing is written.
+    const updated = await this.prisma.notification.updateMany({
+      where: { id, ...visibleTo(organizationId, userId), readAt: null },
+      data: { readAt: new Date(at) },
+    });
+
+    if (updated.count > 0) return true;
+
+    // Already read counts as success — marking twice is not an error, and
+    // reporting one as a miss would make the console show a stale badge.
+    const existing = await this.prisma.notification.count({
+      where: { id, ...visibleTo(organizationId, userId) },
+    });
+
+    return existing > 0;
+  }
+
+  async markAllRead(organizationId: string, userId: string, at: number): Promise<number> {
+    const updated = await this.prisma.notification.updateMany({
+      where: { ...visibleTo(organizationId, userId), readAt: null },
+      data: { readAt: new Date(at) },
+    });
+
+    return updated.count;
+  }
+}
+
+/** Addressed to this person, or to the whole tenant. */
+function visibleTo(organizationId: string, userId: string) {
+  return { organizationId, OR: [{ userId }, { userId: null }] };
+}
+
+const NOTIFICATION_KIND_FROM_DB: Record<string, NotificationKind> = {
+  CRITICAL_SIGNAL: "critical-signal",
+  RECOMMENDATION: "recommendation",
+  SIMULATION_COMPLETE: "simulation-complete",
+  INTEGRATION_FAILURE: "integration-failure",
+  SLA_RISK: "sla-risk",
+  SYSTEM_ALERT: "system-alert",
+};
+
+function toNotificationRecord(row: {
+  id: string;
+  organizationId: string;
+  userId: string | null;
+  kind: string;
+  title: string;
+  body: string;
+  href: string;
+  readAt: Date | null;
+  createdAt: Date;
+}): NotificationRecord {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    userId: row.userId,
+    kind: NOTIFICATION_KIND_FROM_DB[row.kind] ?? "system-alert",
+    title: row.title,
+    body: row.body,
+    href: row.href,
+    readAt: row.readAt?.getTime() ?? null,
+    createdAt: row.createdAt.getTime(),
+  };
+}
+
+/** Password reset links. Only digests are stored; see the model comment. */
+@Injectable()
+export class PrismaPasswordResetRepository implements PasswordResetRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async create(record: PasswordResetRecord): Promise<void> {
+    await this.prisma.passwordResetToken.create({
+      data: {
+        id: record.id,
+        userId: record.userId,
+        tokenHash: record.tokenHash,
+        email: record.email,
+        createdAt: new Date(record.createdAt),
+        expiresAt: new Date(record.expiresAt),
+        requestedIp: record.requestedIp,
+      },
+    });
+  }
+
+  async findByTokenHash(tokenHash: string): Promise<PasswordResetRecord | null> {
+    const row = await this.prisma.passwordResetToken.findUnique({ where: { tokenHash } });
+    if (!row) return null;
+
+    return {
+      id: row.id,
+      userId: row.userId,
+      tokenHash: row.tokenHash,
+      email: row.email,
+      createdAt: row.createdAt.getTime(),
+      expiresAt: row.expiresAt.getTime(),
+      consumedAt: row.consumedAt?.getTime() ?? null,
+      requestedIp: row.requestedIp,
+    };
+  }
+
+  async consume(input: {
+    id: string;
+    userId: string;
+    passwordHash: string;
+    at: number;
+  }): Promise<void> {
+    await this.prisma.$transaction([
+      // Conditional on still being unconsumed, so two redemptions of the same
+      // link cannot both proceed.
+      this.prisma.passwordResetToken.updateMany({
+        where: { id: input.id, consumedAt: null },
+        data: { consumedAt: new Date(input.at) },
+      }),
+      this.prisma.user.update({
+        where: { id: input.userId },
+        data: { passwordHash: input.passwordHash },
+      }),
+      // Every session, not just other ones. Whoever forced the reset may be
+      // holding a live session right now, and that is usually the reason a
+      // reset is happening at all.
+      this.prisma.session.updateMany({
+        where: { userId: input.userId, revokedAt: null },
+        data: { revokedAt: new Date(input.at) },
+      }),
+    ]);
+  }
+
+  async invalidateOutstanding(userId: string, at: number): Promise<void> {
+    await this.prisma.passwordResetToken.updateMany({
+      where: { userId, consumedAt: null },
+      data: { consumedAt: new Date(at) },
+    });
+  }
+}
+
+/** External identities linked to accounts. The join is the provider's id, never the email. */
+@Injectable()
+export class PrismaFederatedAccountRepository implements FederatedAccountRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async findByProviderAccount(
+    provider: FederatedProvider,
+    providerAccountId: string,
+  ): Promise<FederatedAccountRecord | null> {
+    const row = await this.prisma.federatedAccount.findUnique({
+      where: {
+        provider_providerAccountId: {
+          provider: FEDERATED_PROVIDER_TO_DB[provider],
+          providerAccountId,
+        },
+      },
+    });
+
+    return row ? toFederatedAccountRecord(row) : null;
+  }
+
+  async listForUser(userId: string): Promise<FederatedAccountRecord[]> {
+    const rows = await this.prisma.federatedAccount.findMany({ where: { userId } });
+    return rows.map(toFederatedAccountRecord);
+  }
+
+  async link(record: FederatedAccountRecord): Promise<FederatedAccountRecord> {
+    const row = await this.prisma.federatedAccount.create({
+      data: {
+        id: record.id,
+        userId: record.userId,
+        provider: FEDERATED_PROVIDER_TO_DB[record.provider],
+        providerAccountId: record.providerAccountId,
+        email: record.email,
+        emailVerified: record.emailVerified,
+        createdAt: new Date(record.createdAt),
+        lastLoginAt: record.lastLoginAt === null ? null : new Date(record.lastLoginAt),
+      },
+    });
+
+    return toFederatedAccountRecord(row);
+  }
+
+  async touchLastLogin(id: string, at: number): Promise<void> {
+    await this.prisma.federatedAccount.update({
+      where: { id },
+      data: { lastLoginAt: new Date(at) },
+    });
+  }
+}
+
+const FEDERATED_PROVIDER_TO_DB = { google: "GOOGLE", github: "GITHUB" } as const;
+const FEDERATED_PROVIDER_FROM_DB: Record<string, FederatedProvider> = invert(FEDERATED_PROVIDER_TO_DB);
+
+function toFederatedAccountRecord(row: {
+  id: string;
+  userId: string;
+  provider: string;
+  providerAccountId: string;
+  email: string;
+  emailVerified: boolean;
+  createdAt: Date;
+  lastLoginAt: Date | null;
+}): FederatedAccountRecord {
+  return {
+    id: row.id,
+    userId: row.userId,
+    provider: FEDERATED_PROVIDER_FROM_DB[row.provider] ?? "google",
+    providerAccountId: row.providerAccountId,
+    email: row.email,
+    emailVerified: row.emailVerified,
+    createdAt: row.createdAt.getTime(),
+    lastLoginAt: row.lastLoginAt?.getTime() ?? null,
+  };
+}
+
+/**
+ * Organization settings.
+ *
+ * `find` upserts rather than returning null: every organization has settings
+ * conceptually, and a caller that had to handle "no row yet" would end up
+ * duplicating the defaults the schema already declares.
+ */
+@Injectable()
+export class PrismaSettingsRepository implements SettingsRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async find(organizationId: string): Promise<OrganizationSettingsRecord> {
+    const row = await this.prisma.organizationSettings.upsert({
+      where: { organizationId },
+      update: {},
+      create: { organizationId },
+    });
+
+    return toSettingsRecord(row);
+  }
+
+  async update(
+    organizationId: string,
+    changes: Partial<Pick<OrganizationSettingsRecord, "sessionIdleMinutes">>,
+    at: number,
+  ): Promise<OrganizationSettingsRecord> {
+    const row = await this.prisma.organizationSettings.upsert({
+      where: { organizationId },
+      update: { ...changes, updatedAt: new Date(at) },
+      create: { organizationId, ...changes },
+    });
+
+    return toSettingsRecord(row);
+  }
+}
+
+function toSettingsRecord(row: {
+  organizationId: string;
+  timezone: string;
+  defaultCurrency: string;
+  eventRetentionDays: number;
+  signalRetentionDays: number;
+  alertMinimumSeverity: string;
+  requireMfa: boolean;
+  sessionIdleMinutes: number;
+  updatedAt: Date;
+}): OrganizationSettingsRecord {
+  return {
+    organizationId: row.organizationId,
+    timezone: row.timezone,
+    defaultCurrency: toCurrency(row.defaultCurrency),
+    eventRetentionDays: row.eventRetentionDays,
+    signalRetentionDays: row.signalRetentionDays,
+    alertMinimumSeverity: SIGNAL_SEVERITY_FROM_DB[row.alertMinimumSeverity] ?? "high",
+    requireMfa: row.requireMfa,
+    sessionIdleMinutes: row.sessionIdleMinutes,
+    updatedAt: row.updatedAt.getTime(),
   };
 }

@@ -29,19 +29,28 @@ export interface RecommendationRisk {
   mitigation: string;
 }
 
+/**
+ * The projected effect of a change.
+ *
+ * `uncertainty` is required, not optional. The API never omits it, and a
+ * projection rendered as a single number is read as a measurement — which for a
+ * forecast is a promise the platform cannot keep.
+ */
+
 export interface ImplementationStep {
   order: number;
   title: string;
   detail: string;
-  owner: string;
-  estimate: string;
+  /** Null when nobody has been assigned yet — not an empty person. */
+  owner: string | null;
+  estimate: string | null;
 }
 
 export interface DecisionRecord {
   at: number;
   by: string;
   action: "approved" | "rejected" | "review-requested" | "commented";
-  note?: string;
+  note: string | null;
 }
 
 export interface Recommendation {
@@ -54,7 +63,8 @@ export interface Recommendation {
   confidence: number;
   /** Expected relative improvement, expressed as a range because it is a forecast. */
   improvementRange: [number, number];
-  processId: string;
+  /** Null when the process this was raised against has since been deleted. */
+  processId: string | null;
   processName: string;
   createdAt: number;
   problem: string;
