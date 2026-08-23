@@ -40,11 +40,17 @@ jobs:
         run: npx prisma generate
         env:
           DATABASE_URL: postgresql://placeholder:placeholder@localhost:5432/placeholder
+          DIRECT_URL: postgresql://placeholder:placeholder@localhost:5432/placeholder
 
       - name: Validate database schema
         run: npx prisma validate
         env:
+          # Both, because the schema declares both. Neither is connected to:
+          # `generate` and `validate` only need the variables to resolve, and a
+          # missing one fails the schema outright with P1012 rather than being
+          # skipped as unused.
           DATABASE_URL: postgresql://placeholder:placeholder@localhost:5432/placeholder
+          DIRECT_URL: postgresql://placeholder:placeholder@localhost:5432/placeholder
 
       - name: Typecheck
         run: npm run typecheck

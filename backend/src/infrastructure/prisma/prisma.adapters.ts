@@ -43,6 +43,8 @@ import type {
   FederatedProvider,
   IntegrationCategory,
   IntegrationRecord,
+  IntegrationCreation,
+  IntegrationDraft,
   IntegrationRepository,
   IntegrationState,
   Level,
@@ -2231,6 +2233,55 @@ function decryptSecret(encryptor: Encryptor, stored: string | null): string | nu
 @Injectable()
 export class PrismaIntegrationRepository implements IntegrationRepository {
   constructor(private readonly prisma: PrismaService) {}
+
+  async create(draft: IntegrationDraft): Promise<IntegrationCreation> {
+    const { integration, apiKey } = draft;
+
+    try {
+      const row = await this.prisma.$transaction(async (tx) => {
+        // The credential first: the integration references it, and a failure
+        // between the two must not leave an integration nothing can deliver to.
+        await tx.apiKey.create({
+          data: {
+            id: apiKey.id,
+            organizationId: apiKey.organizationId,
+            name: apiKey.name,
+            prefix: apiKey.prefix,
+            hash: apiKey.hash,
+            scopes: apiKey.scopes,
+            webhookSecret: apiKey.webhookSecret,
+            createdAt: new Date(apiKey.createdAt),
+          },
+        });
+
+        return tx.integration.create({
+          data: {
+            id: integration.id,
+            organizationId: integration.organizationId,
+            name: integration.name,
+            vendor: integration.vendor,
+            category: INTEGRATION_CATEGORY_TO_DB[integration.category],
+            state: INTEGRATION_STATE_TO_DB[integration.state],
+            description: integration.description,
+            externalId: integration.externalId,
+            apiKeyId: apiKey.id,
+            settings: integration.settings as Prisma.InputJsonValue,
+            connectedAt: integration.connectedAt === null ? null : new Date(integration.connectedAt),
+            createdAt: new Date(integration.createdAt),
+          },
+          include: INTEGRATION_RELATIONS,
+        });
+      });
+
+      return { created: true, integration: toIntegrationRecord(row) };
+    } catch (error) {
+      // The unique index is `(organizationId, vendor, externalId)`. Letting the
+      // database decide is what makes this safe when two operators connect the
+      // same vendor at once; a read-then-write would race and create both.
+      if (isUniqueViolationOn(error, "vendor")) return { created: false, conflict: "vendor" };
+      throw error;
+    }
+  }
 
   async list(
     organizationId: string,

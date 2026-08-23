@@ -2,6 +2,7 @@ import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createHarness, type Harness } from "./harness";
+import { WebhookSignatureService } from "../src/modules/auth/webhook-signature.service";
 
 /**
  * Integrations, end to end.
@@ -14,6 +15,7 @@ import { createHarness, type Harness } from "./harness";
  */
 
 const BASE = "/api/v1";
+const signatures = new WebhookSignatureService();
 
 let harness: Harness;
 
@@ -322,5 +324,169 @@ describe("organization isolation", () => {
       .get(`${BASE}/integrations/int_foreign2`)
       .set("Authorization", `Bearer ${insider}`)
       .expect(200);
+  });
+});
+
+describe("catalogue", () => {
+  it("lists connectors and marks the ones this organization already has", async () => {
+    harness.seedIntegration({ id: "int_1", vendor: "stripe" });
+    const token = await tokenFor("admin");
+
+    const response = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/catalogue`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const entries = response.body.data as Array<{
+      vendor: string;
+      connected: boolean;
+      integrationId: string | null;
+    }>;
+
+    expect(entries.length).toBeGreaterThan(0);
+
+    const stripe = entries.find((entry) => entry.vendor === "stripe");
+    expect(stripe).toMatchObject({ connected: true, integrationId: "int_1" });
+
+    // Everything else is offered, so the console does not hide connectors just
+    // because one of them happens to be present.
+    const github = entries.find((entry) => entry.vendor === "github");
+    expect(github).toMatchObject({ connected: false, integrationId: null });
+  });
+
+  it("does not read `catalogue` as an integration id", async () => {
+    const token = await tokenFor("admin");
+
+    // Route order regression: declared after `@Get(":id")` this returns 404,
+    // because `catalogue` matches the id parameter first.
+    await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/catalogue`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+  });
+
+  it("does not leak another organization's integrations through `connected`", async () => {
+    harness.seedIntegration({ id: "int_other", vendor: "stripe", organizationId: "org_other" });
+    const token = await tokenFor("admin");
+
+    const response = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/catalogue`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const stripe = (response.body.data as Array<{ vendor: string; connected: boolean }>).find(
+      (entry) => entry.vendor === "stripe",
+    );
+    expect(stripe?.connected).toBe(false);
+  });
+
+  it("refuses an unauthenticated caller", async () => {
+    await request(harness.app.getHttpServer()).get(`${BASE}/integrations/catalogue`).expect(401);
+  });
+});
+
+describe("connecting a source", () => {
+  function connect(token: string, body: Record<string, unknown> = { vendor: "stripe" }) {
+    return request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations`)
+      .set("Authorization", `Bearer ${token}`)
+      .send(body);
+  }
+
+  it("returns a webhook endpoint and a signing secret", async () => {
+    const token = await tokenFor("admin");
+
+    const response = await connect(token).expect(201);
+    const { integration, webhookUrl, signingSecret } = response.body.data;
+
+    expect(integration).toMatchObject({ vendor: "stripe", state: "connected" });
+    // Nothing has been delivered yet, and claiming otherwise is the failure this
+    // product exists to catch.
+    expect(integration.health).toBe("unknown");
+    expect(integration.eventsProcessed24h).toBeNull();
+
+    expect(signingSecret).toEqual(expect.any(String));
+    expect(webhookUrl).toContain("/webhooks/stripe/");
+  });
+
+  it("mints a credential that actually authenticates a delivery", async () => {
+    const token = await tokenFor("admin");
+    const { webhookUrl, signingSecret } = (await connect(token).expect(201)).body.data;
+
+    // The whole point of the flow: what was handed over has to work at the
+    // provider. A create that returns a plausible URL and a dead secret would
+    // pass every other assertion here.
+    const handle = webhookUrl.split("/").pop() as string;
+    const body = {
+      id: "evt_connect_1",
+      type: "payment_intent.payment_failed",
+      created: Math.floor(Date.now() / 1000),
+      data: { object: { id: "pi_1", object: "payment_intent" } },
+    };
+    const raw = Buffer.from(JSON.stringify(body), "utf8");
+    const signature = signatures.sign(signingSecret, raw, Date.now());
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/webhooks/stripe/${handle}`)
+      .set("Content-Type", "application/json")
+      .set("stripe-signature", signature)
+      .send(JSON.stringify(body))
+      .expect(202);
+  });
+
+  it("never returns the signing secret again", async () => {
+    const token = await tokenFor("admin");
+    const created = (await connect(token).expect(201)).body.data;
+    const secret = created.signingSecret as string;
+
+    const later = await Promise.all([
+      request(harness.app.getHttpServer())
+        .get(`${BASE}/integrations`)
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200),
+      request(harness.app.getHttpServer())
+        .get(`${BASE}/integrations/${created.integration.id}`)
+        .set("Authorization", `Bearer ${token}`)
+        .expect(200),
+    ]);
+
+    for (const response of later) {
+      expect(JSON.stringify(response.body)).not.toContain(secret);
+    }
+  });
+
+  it("refuses a vendor that is not in the catalogue", async () => {
+    const token = await tokenFor("admin");
+
+    const response = await connect(token, { vendor: "definitely-not-a-connector" }).expect(400);
+    expect(response.body.error.code).toBe("validation_failed");
+  });
+
+  it("refuses a second copy of a vendor already connected", async () => {
+    const token = await tokenFor("admin");
+    await connect(token).expect(201);
+
+    const response = await connect(token).expect(409);
+    expect(response.body.error.code).toBe("integration_exists");
+  });
+
+  it("marks the connector as connected in the catalogue afterwards", async () => {
+    const token = await tokenFor("admin");
+    await connect(token).expect(201);
+
+    const response = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/catalogue`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const stripe = (response.body.data as Array<{ vendor: string; connected: boolean }>).find(
+      (entry) => entry.vendor === "stripe",
+    );
+    expect(stripe?.connected).toBe(true);
+  });
+
+  it("refuses a caller without permission", async () => {
+    const token = await tokenFor("viewer");
+    await connect(token).expect(403);
   });
 });

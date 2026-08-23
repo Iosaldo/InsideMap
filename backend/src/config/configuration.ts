@@ -77,6 +77,18 @@ export const configurationSchema = z
     CONSOLE_URL: z.string().url().default("http://localhost:3000"),
 
     /**
+     * Where providers reach this API from the public internet.
+     *
+     * Only used to compose the webhook URL handed over when a source is
+     * connected. It cannot be derived: `PORT` is what the process binds
+     * locally, which behind a load balancer or a tunnel is not the address
+     * Stripe will post to — and handing an operator a URL that resolves to
+     * nothing is worse than asking for one, because it fails at the provider
+     * hours later with no clue pointing back here.
+     */
+    PUBLIC_API_URL: z.string().url().optional(),
+
+    /**
      * OAuth credentials, per provider.
      *
      * Both halves are optional and a provider is enabled only when both are
