@@ -53,9 +53,15 @@ $env:STREAM_DRIVER = "memory"
 npm run dev
 ```
 
+Memory mode holds everything — accounts, events, the queue — in the API
+process, so run the API alone and expect the data to disappear with it. The
+event worker is a separate process (`npm run dev:worker`) with its own memory,
+which means it can only see the queue when both processes share real
+infrastructure.
+
 For the real stack, copy `backend/.env.example` to `backend/.env`, start
 Postgres and Redis with `docker compose -f backend/docker-compose.yml up -d`,
-then run `cd backend; npm run prisma:migrate; npm run db:seed`.
+then:
 
 Behind a transaction pooler — Supabase's port 6543, or any PgBouncer — the
 `DATABASE_URL` **must** carry `?pgbouncer=true&connection_limit=1`, and
@@ -80,6 +86,7 @@ Backend commands are run from `backend/`:
 | `npm run dev:worker` | Worker in watch mode |
 | `npm run build` | Compile the API |
 | `npm run typecheck` | TypeScript validation |
+| `npm run lint` | ESLint over `src` and `test` |
 | `npm test` | Backend unit and end-to-end tests |
 | `npm run prisma:migrate` | Apply database migrations |
 | `npm run db:seed` | Create a development owner account |
@@ -120,6 +127,8 @@ Dashboard → detect risk → open signal → read evidence → open process
    → inspect timeline → run simulation → review recommendation
    → approve or reject → measure result
 ```
+
+### Public surfaces
 
 | Route | Purpose |
 | --- | --- |
@@ -174,11 +183,13 @@ src/
 
 ### Access
 
-Every console route is protected. `src/middleware.ts` redirects an
-unauthenticated visitor to `/login`, and `src/app/(app)/layout.tsx` re-checks on
-the server; the matcher is written as an exclusion of static assets rather than
-a list of protected pages, so a route added later is covered without anyone
-remembering to cover it.
+Every route that is not explicitly public is protected. `src/middleware.ts`
+redirects an unauthenticated visitor to `/login`, and both
+`src/app/(app)/layout.tsx` and `src/app/onboarding/layout.tsx` re-check on the
+server; the matcher is written as an exclusion of static assets rather than a
+list of protected pages, so a route added later is covered without anyone
+remembering to cover it. The public set is small and enumerated in one place:
+`/`, `/login`, `/signup`, `/verify-email` and the `/api/auth/*` handlers.
 
 The public set is deliberately small and each entry has a reason: the landing
 page, sign-in and sign-up, and the four flows whose whole point is that the
@@ -266,7 +277,9 @@ spacing and type weight.
 - Numbers use tabular figures everywhere so they never jitter on update.
 - Deltas are coloured by whether the movement is *good*, not by whether it is
   up. Latency rising is red; throughput rising is green.
-- Both light and dark themes are complete; dark is the default.
+- Both light and dark themes are complete; dark is the default. The landing page
+  opts out of the toggle entirely — it is art-directed, not a workspace the
+  reader configures.
 
 ### Interface states
 
@@ -288,8 +301,8 @@ custom control, a skip link, and `prefers-reduced-motion` honoured globally.
 Server Components by default with client boundaries only where interaction
 requires them; virtualised event rows via `@tanstack/react-virtual`; paginated
 lists (the API offers no unbounded fetch for events); `optimizePackageImports`
-for the three heavy libraries; and a hand-rolled SVG sparkline instead of
-pulling a chart runtime into five KPI tiles.
+for the three heavy libraries; and a hand-rolled SVG sparkline instead of pulling a
+chart runtime into five KPI tiles.
 
 ---
 
@@ -320,3 +333,14 @@ shadcn/ui-style primitives on Radix · Lucide · Recharts · React Flow
 `components.json` follows the standard shadcn registry convention, so components
 from external registries can be added with
 `npx shadcn@latest add "<url>"` and will pick up these tokens automatically.
+
+---
+
+## Documentation
+
+- [`docs/app-map.md`](docs/app-map.md) — every screen, the endpoint behind it,
+  the tables it reads and the permission it needs
+- [`backend/README.md`](backend/README.md) — the API: what is built, what is
+  not, and the decisions behind both
+- [`backend/docs/`](backend/docs) — architecture, detection and scoring,
+  security, the API surface, the database, and five ADRs
