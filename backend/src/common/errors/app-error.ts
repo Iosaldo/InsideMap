@@ -14,6 +14,7 @@ export type ErrorCode =
   | "unauthenticated"
   | "invalid_api_key"
   | "invalid_signature"
+  | "integration_disconnected"
   | "invalid_provisioning_token"
   | "permission_denied"
   | "not_found"
@@ -135,6 +136,24 @@ export class AppError extends Error {
       "You do not have permission to perform this action",
       403,
       `Your credential does not include ${action}.`,
+    );
+  }
+
+  /**
+   * The delivery authenticated, and the integration is switched off.
+   *
+   * Deliberately not `invalid_signature`: the caller proved it holds the signing
+   * secret, so telling it the truth reveals nothing it did not already have, and
+   * a provider staring at repeated 401s would go looking for a credential
+   * problem that does not exist. 403 rather than 404 for the same reason — the
+   * endpoint is real and the credential is valid; the integration is off.
+   */
+  static integrationDisconnected(): AppError {
+    return new AppError(
+      "integration_disconnected",
+      "This integration is disconnected",
+      403,
+      "The credential is valid but the integration is not accepting deliveries. Reconnect it in InsideMap to resume.",
     );
   }
 

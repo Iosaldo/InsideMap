@@ -59,6 +59,32 @@ const settingsSchema = z
 
 const idSchema = z.string().trim().min(1).max(128).regex(/^[A-Za-z0-9_:.-]+$/);
 
+/**
+ * A destination for raised signals.
+ *
+ * `url` is only shape-checked here; whether it is one the platform may actually
+ * call — https, not an internal address — is decided in the service, next to the
+ * reasoning for it.
+ */
+const createWebhookSchema = z.object({
+  name: z.string().trim().min(1).max(80).optional(),
+  url: z.string().trim().url().max(2_048),
+  format: z.enum(["generic", "slack", "teams"]),
+  events: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
+});
+
+const updateWebhookSchema = z
+  .object({
+    name: z.string().trim().min(1).max(80).optional(),
+    url: z.string().trim().url().max(2_048).optional(),
+    format: z.enum(["generic", "slack", "teams"]).optional(),
+    events: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
+    // `failing` is set by the dispatcher, never by a caller: it records what
+    // happened, and letting a client assert it would make it a claim instead.
+    state: z.enum(["active", "paused"]).optional(),
+  })
+  .refine((body) => Object.keys(body).length > 0, "Nothing to update");
+
 const auditQuerySchema = z.object({
   search: z.string().trim().max(200).optional(),
   actions: z
@@ -253,6 +279,75 @@ export class OrganizationController {
     @Req() request: AuthenticatedRequest,
   ): Promise<SuccessEnvelope<WebhookRecord[]>> {
     return success(await this.organization.webhooksFor(tenant.organizationId), meta(request));
+  }
+
+  @Post("webhooks")
+  @HttpCode(201)
+  @AllowPrincipals("user")
+  @RequireScopes("integrations:write")
+  @RequirePermissions("integrations.manage")
+  @ApiOperation({
+    summary: "Register a destination for raised signals",
+    description:
+      "Slack and Teams both issue an incoming-webhook URL that can be posted " +
+      "to directly, so neither needs an OAuth app and InsideMap holds no bot " +
+      "token. For a generic receiver a signing secret is minted and returned " +
+      "once — no read path carries it afterwards.",
+  })
+  @ApiResponse({ status: 201, description: "Registered. Carries the signing secret, once." })
+  @ApiResponse({ status: 400, description: "Not an https URL, or an address the platform must not call." })
+  async createWebhook(
+    @Tenant() tenant: TenantContext,
+    @Body() body: unknown,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<SuccessEnvelope<{ webhook: WebhookRecord; signingSecret: string | null }>> {
+    const parsed = createWebhookSchema.safeParse(body);
+    if (!parsed.success) throw AppError.validation("Invalid destination", issues(parsed.error));
+
+    return success(
+      await this.organization.createWebhook(actor(tenant, request), parsed.data),
+      meta(request),
+    );
+  }
+
+  @Patch("webhooks/:id")
+  @HttpCode(200)
+  @AllowPrincipals("user")
+  @RequireScopes("integrations:write")
+  @RequirePermissions("integrations.manage")
+  @ApiOperation({
+    summary: "Edit a destination, or pause and resume it",
+    description: "Setting the state back to active also clears the failure streak.",
+  })
+  @ApiResponse({ status: 200, description: "The destination, as it now stands." })
+  async updateWebhook(
+    @Tenant() tenant: TenantContext,
+    @Param("id") id: string,
+    @Body() body: unknown,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<SuccessEnvelope<WebhookRecord>> {
+    const parsed = updateWebhookSchema.safeParse(body);
+    if (!parsed.success) throw AppError.validation("Invalid destination", issues(parsed.error));
+
+    return success(
+      await this.organization.updateWebhook(actor(tenant, request), id, parsed.data),
+      meta(request),
+    );
+  }
+
+  @Delete("webhooks/:id")
+  @HttpCode(204)
+  @AllowPrincipals("user")
+  @RequireScopes("integrations:write")
+  @RequirePermissions("integrations.manage")
+  @ApiOperation({ summary: "Remove a destination" })
+  @ApiResponse({ status: 204, description: "Removed." })
+  async removeWebhook(
+    @Tenant() tenant: TenantContext,
+    @Param("id") id: string,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<void> {
+    await this.organization.removeWebhook(actor(tenant, request), id);
   }
 
   @Get("settings")

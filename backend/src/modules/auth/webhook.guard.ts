@@ -70,10 +70,36 @@ export class WebhookGuard implements CanActivate {
       throw AppError.invalidSignature(result.reason);
     }
 
+    /*
+      Lifecycle, checked only now that the signature has proved the caller is the
+      provider.
+
+      Order is the security property here: refusing earlier would let anyone
+      holding a URL learn which handles map to disconnected integrations, which
+      the uniform `invalid_signature` above exists to prevent. And it is a
+      distinct failure from authentication — the credential is good, the
+      integration is switched off — so it carries its own code and a 403.
+
+      Only `disconnected` refuses. `degraded` and `error` describe observed
+      health rather than an operator's decision, and an integration in `error`
+      that could not deliver would have no way to recover.
+    */
+    if (record.integration?.state === "disconnected") {
+      throw AppError.integrationDisconnected();
+    }
+
     request[TENANT_CONTEXT_KEY] = {
       organizationId: record.organizationId,
       kind: "api-key",
       apiKeyId: record.id,
+      // Absent for a first-party key, which belongs to no integration.
+      integration: record.integration
+        ? {
+            id: record.integration.id,
+            vendor: record.integration.vendor,
+            externalId: record.integration.externalId,
+          }
+        : undefined,
       scopes: record.scopes,
     };
 

@@ -8,7 +8,7 @@ import {
   type NormalizedEvent,
 } from "../../domain/events/canonical-event";
 import { deriveIdempotencyKey } from "../../domain/events/idempotency";
-import { deriveProcessId } from "../../domain/processes/correlation";
+import { deriveProcessId, processIdForDelivery } from "../../domain/processes/correlation";
 import {
   SourceAdapterRegistry,
   type RawEventInput,
@@ -18,10 +18,12 @@ import {
   EVENT_REPOSITORY,
   EVENT_STREAM,
   ID_GENERATOR,
+  INTEGRATION_REPOSITORY,
   type Clock,
   type EventRepository,
   type EventStream,
   type IdGenerator,
+  type IntegrationRepository,
 } from "../../ports";
 import type { TenantContext } from "../auth/tenant-context";
 
@@ -59,6 +61,7 @@ export class IngestionService {
     @Inject(EVENT_STREAM) private readonly stream: EventStream,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
     @Inject(CLOCK) private readonly clock: Clock,
+    @Inject(INTEGRATION_REPOSITORY) private readonly integrations: IntegrationRepository,
   ) {}
 
   async ingest(
@@ -83,7 +86,12 @@ export class IngestionService {
     this.assertPlausibleTimestamp(normalized, receivedAt);
 
     const idempotency = deriveIdempotencyKey(tenant.organizationId, normalized);
-    const processId = deriveProcessId(normalized);
+    // An integration knows what it reads from, so its deliveries can be grouped
+    // by that rather than by event name. Falls back to the derived prefix for
+    // first-party events and for deliveries the integration has no rule for.
+    const processId =
+      (tenant.integration ? processIdForDelivery(tenant.integration, normalized) : null) ??
+      deriveProcessId(normalized);
 
     const candidate: CanonicalEvent = {
       ...normalized,
@@ -114,6 +122,31 @@ export class IngestionService {
       return { eventId: event.id, duplicate: true, processId: event.processId };
     }
 
+    await this.recordDelivery(tenant, event);
+
+    /*
+      One structured line per accepted delivery.
+
+      Named fields rather than an interpolated sentence, so an operator can ask
+      "which integration is producing normalization failures" without grepping.
+      What is deliberately absent is as important: no payload, no headers, no
+      credential — the delivery is identified by ids that are already ours, and
+      an access log is exactly the place a secret outlives every other control.
+    */
+    this.logger.log(
+      {
+        deliveryId: event.sourceEventId,
+        eventId: event.id,
+        vendor: event.source,
+        integrationId: tenant.integration?.id ?? null,
+        organizationId: event.organizationId,
+        processId: event.processId,
+        normalizationStatus: "normalized",
+        processingDurationMs: this.clock.now() - receivedAt,
+      },
+      "delivery accepted",
+    );
+
     await this.stream.publish({
       organizationId: event.organizationId,
       eventId: event.id,
@@ -121,6 +154,39 @@ export class IngestionService {
     } satisfies EventQueuedMessage);
 
     return { eventId: event.id, duplicate: false, processId: event.processId };
+  }
+
+  /**
+   * Marks the integration as having delivered.
+   *
+   * This is the only writer of `Integration.lastEventAt`, and it is what lets
+   * health tell "never wired up" apart from "stopped delivering" — without it
+   * the field stays null forever and every integration reads as unknown.
+   *
+   * Three things it deliberately does not do:
+   *
+   *   - it does not run for a duplicate. A provider retrying is not a new event,
+   *     and `created` is already the flag that separates the two;
+   *   - it does not run for a first-party key, which belongs to no integration;
+   *   - it does not fail the ingest. The event is already durably stored and
+   *     published; losing a 202 over a metrics write would trade real data for a
+   *     derived one, and the provider would retry an event we already hold.
+   *
+   * The timestamp is the event's own, not receipt time — it is what `healthOf`
+   * compares against and what the delivery aggregate reports, and two clocks in
+   * one field would be a bug waiting to be read.
+   */
+  private async recordDelivery(tenant: TenantContext, event: CanonicalEvent): Promise<void> {
+    if (tenant.integration === undefined) return;
+
+    try {
+      await this.integrations.touchLastEvent(tenant.integration.id, event.timestamp);
+    } catch (error) {
+      this.logger.warn(
+        { error, integrationId: tenant.integration.id, eventId: event.id },
+        "could not record the delivery against its integration",
+      );
+    }
   }
 
   /**

@@ -1,4 +1,6 @@
-import { Inject, Injectable } from "@nestjs/common";
+import { randomBytes } from "node:crypto";
+
+import { Inject, Injectable, Logger } from "@nestjs/common";
 
 import { AppError } from "../../common/errors/app-error";
 import {
@@ -11,6 +13,8 @@ import {
   SETTINGS_REPOSITORY,
   USER_REPOSITORY,
   WEBHOOK_REPOSITORY,
+  type WebhookFormat,
+  type WebhookState,
   type AccountRepository,
   type ApiKeyRepository,
   type AuditFilters,
@@ -29,6 +33,7 @@ import {
 } from "../../ports";
 import { PERMISSIONS, ROLES, ROLE_PERMISSIONS, isRole, type Permission, type Role } from "../auth/authorization";
 import type { RequestOrigin } from "../auth/auth.service";
+import { SIGNAL_RAISED } from "../processing/signal-dispatcher.service";
 
 /**
  * The administration surface: who is in the organization, what they may do,
@@ -181,6 +186,8 @@ const PERMISSION_COPY: Readonly<Record<Permission, { label: string; group: strin
 
 @Injectable()
 export class OrganizationService {
+  private readonly logger = new Logger(OrganizationService.name);
+
   constructor(
     @Inject(ACCOUNT_REPOSITORY) private readonly accounts: AccountRepository,
     @Inject(USER_REPOSITORY) private readonly users: UserRepository,
@@ -475,6 +482,115 @@ export class OrganizationService {
   }
 
   /**
+   * Registers a destination for raised signals.
+   *
+   * The signing secret is minted here and never returned. For a generic endpoint
+   * it is what the receiver verifies the HMAC with, so it is shown once in this
+   * reply and nowhere after — same rule as an integration's webhook secret.
+   *
+   * Slack and Teams do not use it: their incoming-webhook URL *is* the
+   * credential, which is why that URL is write-only in this API and why losing
+   * it means creating a new one at the provider rather than reading it back.
+   */
+  async createWebhook(
+    context: ActorContext,
+    input: { name?: string; url: string; format: WebhookFormat; events?: string[] },
+  ): Promise<{ webhook: WebhookRecord; signingSecret: string | null }> {
+    const { organizationId } = context;
+
+    assertDeliverableUrl(input.url);
+
+    const secret = randomBytes(32).toString("base64url");
+    const now = this.clock.now();
+
+    const webhook = await this.webhooks.create({
+      id: this.ids.generate("whk"),
+      organizationId,
+      name: input.name?.trim() || hostOf(input.url),
+      url: input.url,
+      format: input.format,
+      events: input.events?.length ? input.events : [SIGNAL_RAISED],
+      secret,
+      createdAt: now,
+    });
+
+    await this.recordWebhookAudit(
+      context,
+      "webhook.created",
+      webhook.id,
+      { name: webhook.name, format: webhook.format, host: hostOf(webhook.url) },
+      now,
+    );
+
+    // Only a generic receiver has anything to do with it.
+    return { webhook, signingSecret: input.format === "generic" ? secret : null };
+  }
+
+  async updateWebhook(
+    context: ActorContext,
+    id: string,
+    patch: { name?: string; url?: string; format?: WebhookFormat; events?: string[]; state?: WebhookState },
+  ): Promise<WebhookRecord> {
+    if (patch.url !== undefined) assertDeliverableUrl(patch.url);
+
+    const updated = await this.webhooks.update(context.organizationId, id, patch);
+    if (!updated) throw AppError.notFound("webhook");
+
+    await this.recordWebhookAudit(
+      context,
+      "webhook.updated",
+      id,
+      { fields: Object.keys(patch).sort().join(",") },
+      this.clock.now(),
+    );
+
+    return updated;
+  }
+
+  async removeWebhook(context: ActorContext, id: string): Promise<void> {
+    const removed = await this.webhooks.remove(context.organizationId, id);
+    if (!removed) throw AppError.notFound("webhook");
+
+    await this.recordWebhookAudit(
+      context,
+      "webhook.deleted",
+      id,
+      {},
+      this.clock.now(),
+    );
+  }
+
+  private async recordWebhookAudit(
+    context: ActorContext,
+    action: string,
+    resourceId: string,
+    metadata: Record<string, string>,
+    at: number,
+  ): Promise<void> {
+    try {
+      await this.audit.record({
+        id: this.ids.generate("aud"),
+        organizationId: context.organizationId,
+        actorUserId: context.actorUserId,
+        actorApiKeyId: null,
+        actorEmail: null,
+        actorName: "unknown",
+        action,
+        resourceType: "webhook",
+        resourceId,
+        status: "success",
+        ip: context.origin.ip,
+        userAgent: context.origin.userAgent,
+        requestId: context.origin.requestId,
+        metadata,
+        occurredAt: at,
+      });
+    } catch (error) {
+      this.logger.warn({ error }, "audit write failed");
+    }
+  }
+
+  /**
    * What the organization has configured, and what of it actually applies.
    *
    * `enforced` is returned alongside the values so the console can render the
@@ -547,4 +663,57 @@ function initialsOf(name: string): string {
   if (parts.length === 0) return "?";
   if (parts.length === 1) return parts[0]!.slice(0, 2).toUpperCase();
   return (parts[0]![0]! + parts[parts.length - 1]![0]!).toUpperCase();
+}
+
+/**
+ * Refuses a destination the platform must not be pointed at.
+ *
+ * An outbound webhook is a URL the server will fetch on a schedule the caller
+ * controls, which is server-side request forgery if the destination is allowed
+ * to be internal. Requiring HTTPS and refusing loopback and link-local hosts
+ * keeps it aimed outward.
+ */
+function assertDeliverableUrl(raw: string): void {
+  let url: URL;
+
+  try {
+    url = new URL(raw);
+  } catch {
+    throw AppError.validation("That is not a valid URL", "Use an absolute https:// URL.");
+  }
+
+  if (url.protocol !== "https:") {
+    throw AppError.validation(
+      "Delivery destinations must use HTTPS",
+      "A signal summary in plaintext over the network is a leak, so http:// is refused.",
+    );
+  }
+
+  const host = url.hostname.toLowerCase();
+  const blocked =
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host === "0.0.0.0" ||
+    host === "::1" ||
+    /^127\./.test(host) ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^169\.254\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host);
+
+  if (blocked) {
+    throw AppError.validation(
+      "That destination is not reachable from InsideMap",
+      "Internal and loopback addresses are refused: the platform would be delivering to itself.",
+    );
+  }
+}
+
+/** The host, for a readable default name and for logging without the secret path. */
+function hostOf(raw: string): string {
+  try {
+    return new URL(raw).hostname;
+  } catch {
+    return "webhook";
+  }
 }

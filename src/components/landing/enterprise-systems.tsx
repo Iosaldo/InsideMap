@@ -15,13 +15,28 @@ import { Section, SectionIntro } from "@/components/landing/section";
  * decorative too.
  */
 
+/**
+ * `examples` are connectors with a registered adapter — the pipeline can
+ * normalize their payloads today. `planned` are catalogued but not yet
+ * receivable, and are labelled as such rather than listed alongside as if they
+ * were the same thing.
+ *
+ * Keep this in step with `backend/src/modules/integrations/catalogue.ts` and the
+ * adapters registered in `app.module.ts`. The console derives availability from
+ * the registry at runtime; this page cannot, so it is the one place the two can
+ * drift — which is exactly why the distinction is drawn here rather than hidden.
+ */
 const CATEGORIES = [
-  { label: "Payments", examples: ["Stripe"] },
-  { label: "Databases", examples: ["PostgreSQL"] },
-  { label: "Development", examples: ["GitHub"] },
-  { label: "Communication", examples: ["Slack", "Microsoft Teams"] },
-  { label: "Productivity", examples: ["Jira", "Notion", "Google Workspace"] },
-  { label: "Cloud", examples: ["Any provider via the generic collector"] },
+  { label: "Payments", examples: ["Stripe"], planned: [] as string[] },
+  { label: "Databases", examples: [], planned: ["PostgreSQL"] },
+  { label: "Development", examples: ["GitHub"], planned: [] as string[] },
+  { label: "Communication", examples: ["Slack"], planned: ["Microsoft Teams"] },
+  { label: "Productivity", examples: [], planned: ["Jira", "Notion", "Google Workspace"] },
+  {
+    label: "Cloud",
+    examples: ["Any provider via the generic collector"],
+    planned: [] as string[],
+  },
 ];
 
 export function EnterpriseSystems() {
@@ -38,17 +53,38 @@ export function EnterpriseSystems() {
           <Reveal key={category.label} delay={i * 70}>
             <div className="h-full rounded-xl border border-border bg-surface p-6">
               <p className="text-base font-semibold tracking-[-0.01em]">{category.label}</p>
-              <p className="eyebrow mt-3">Examples</p>
-              <ul className="mt-2.5 flex flex-wrap gap-1.5">
-                {category.examples.map((example) => (
-                  <li
-                    key={example}
-                    className="rounded border border-border bg-surface-inset px-2 py-1 text-xs text-muted-foreground"
-                  >
-                    {example}
-                  </li>
-                ))}
-              </ul>
+
+              {category.examples.length > 0 && (
+                <>
+                  <p className="eyebrow mt-3">Available today</p>
+                  <ul className="mt-2.5 flex flex-wrap gap-1.5">
+                    {category.examples.map((example) => (
+                      <li
+                        key={example}
+                        className="rounded border border-border bg-surface-inset px-2 py-1 text-xs text-muted-foreground"
+                      >
+                        {example}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+
+              {category.planned.length > 0 && (
+                <>
+                  <p className="eyebrow mt-3">In development</p>
+                  <ul className="mt-2.5 flex flex-wrap gap-1.5">
+                    {category.planned.map((example) => (
+                      <li
+                        key={example}
+                        className="rounded border border-dashed border-border px-2 py-1 text-xs text-faint-foreground"
+                      >
+                        {example}
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
             </div>
           </Reveal>
         ))}
@@ -62,8 +98,11 @@ export function EnterpriseSystems() {
         <p className="max-w-3xl flex-1 text-sm leading-relaxed text-muted-foreground">
           <span className="font-medium text-foreground">Looking for something not listed here? </span>
           InsideMap ingests any system that can emit webhooks or expose a polling API through its
-          generic collector. The categories and examples above reflect the connectors available in
-          the InsideMap catalogue today — not a fixed or exhaustive list.
+          generic collector. Connectors under{" "}
+          <span className="font-medium text-foreground">Available today</span> can be connected and
+          will receive events now; those under{" "}
+          <span className="font-medium text-foreground">In development</span> are catalogued but not
+          yet readable, and InsideMap will not let you connect one until it is.
         </p>
       </Reveal>
     </Section>

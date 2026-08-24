@@ -26,6 +26,11 @@ import type {
   AccountRepository,
   AccountStatus,
   ApiKeyRecord,
+  DeliveryStatsBySource,
+  ProvisionedProcess,
+  DeliverableWebhook,
+  NewWebhook,
+  WebhookFormat,
   ApiKeyRepository,
   AuditEntry,
   AuditLog,
@@ -44,6 +49,9 @@ import type {
   IntegrationCategory,
   IntegrationRecord,
   IntegrationCreation,
+  IntegrationCredentialDraft,
+  IntegrationCredentialRecord,
+  IntegrationCredentialRepository,
   IntegrationDraft,
   IntegrationRepository,
   IntegrationState,
@@ -324,6 +332,54 @@ export class PrismaEventRepository implements EventRepository {
       latest.set(group.processId, Number(group._max.timestamp));
     }
     return latest;
+  }
+
+  /**
+   * Delivery totals per source, counted by Postgres.
+   *
+   * Raw SQL rather than `groupBy` because the lag term averages a difference
+   * between two columns, which Prisma's aggregate API cannot express — and
+   * fetching the rows to subtract them in JavaScript is the exact truncation
+   * this method exists to remove.
+   *
+   * Served by `events_org_time_id`. Tenancy is in the `WHERE` and interpolated
+   * as a parameter, never concatenated. `GREATEST(…, 0)` mirrors
+   * `ingestionLagMs`: a source clock running ahead produces a negative
+   * difference, which is a clock problem, not negative lag.
+   */
+  async deliveryStatsBySource(
+    organizationId: string,
+    from: number,
+    to: number,
+  ): Promise<DeliveryStatsBySource[]> {
+    const rows = await this.prisma.$queryRaw<
+      Array<{
+        source: string;
+        total: bigint;
+        failures: bigint;
+        avgLagMs: number | null;
+        lastEventAt: bigint | null;
+      }>
+    >`
+      SELECT source,
+             COUNT(*)                                                       AS total,
+             COUNT(*) FILTER (WHERE outcome IN ('FAILURE', 'TIMEOUT'))      AS failures,
+             AVG(GREATEST("receivedAt" - "timestamp", 0))::float8           AS "avgLagMs",
+             MAX("timestamp")                                               AS "lastEventAt"
+      FROM events
+      WHERE "organizationId" = ${organizationId}
+        AND "timestamp" >= ${BigInt(from)}
+        AND "timestamp" <= ${BigInt(to)}
+      GROUP BY source
+    `;
+
+    return rows.map((row) => ({
+      source: row.source,
+      total: Number(row.total),
+      failures: Number(row.failures),
+      avgLagMs: row.avgLagMs ?? 0,
+      lastEventAt: row.lastEventAt === null ? 0 : Number(row.lastEventAt),
+    }));
   }
 }
 
@@ -732,7 +788,15 @@ export class PrismaApiKeyRepository implements ApiKeyRepository {
   ) {}
 
   async findByPrefix(prefix: string): Promise<ApiKeyRecord | null> {
-    const row = await this.prisma.apiKey.findUnique({ where: { prefix } });
+    const row = await this.prisma.apiKey.findUnique({
+      where: { prefix },
+      // Joined rather than fetched separately: the webhook guard needs the
+      // integration's lifecycle state on every single delivery, and a second
+      // round trip there would be paid by every provider event we accept.
+      include: {
+        integration: { select: { id: true, state: true, vendor: true, externalId: true } },
+      },
+    });
     if (!row) return null;
 
     return {
@@ -747,6 +811,15 @@ export class PrismaApiKeyRepository implements ApiKeyRepository {
       expiresAt: row.expiresAt?.getTime() ?? null,
       revokedAt: row.revokedAt?.getTime() ?? null,
       webhookSecret: decryptSecret(this.encryptor, row.webhookSecret),
+      integration:
+        row.integration === null
+          ? null
+          : {
+              id: row.integration.id,
+              state: INTEGRATION_STATE_FROM_DB[row.integration.state]!,
+              vendor: row.integration.vendor,
+              externalId: row.integration.externalId,
+            },
     };
   }
 
@@ -793,6 +866,9 @@ export class PrismaApiKeyRepository implements ApiKeyRepository {
       expiresAt: row.expiresAt?.getTime() ?? null,
       revokedAt: row.revokedAt?.getTime() ?? null,
       webhookSecret: null,
+      // Not projected: a management listing has no use for it, and an unselected
+      // column cannot escape through a response shape someone widens later.
+      integration: null,
     }));
   }
 }
@@ -1362,6 +1438,7 @@ export class PrismaProcessConfigRepository implements ProcessConfigRepository {
       slaTargetMs: row.slaTargetMs,
       costPerFailure: row.costPerFailure === null ? null : Number(row.costPerFailure),
       currency: toCurrency(row.currency),
+      detectionWindowMs: row.detectionWindowMs,
     };
   }
 }
@@ -1579,6 +1656,47 @@ export class PrismaProcessRepository implements ProcessRepository {
     });
 
     return row ? toProcessRecord(row) : null;
+  }
+
+  /**
+   * Creates the process a connected source feeds, or returns the existing one.
+   *
+   * `upsert` on the natural key with an empty `update`, so a reconnect is a
+   * no-op rather than a reset: whatever an operator configured on this process
+   * since — an SLA target, a cost, an owner — outranks anything provisioning
+   * would write, and the database arbitrates the race rather than a read-then-write.
+   */
+  async provisionForScope(record: ProvisionedProcess): Promise<ProcessRecord> {
+    const row = await this.prisma.processConfig.upsert({
+      where: {
+        organizationId_scopeKey: {
+          organizationId: record.organizationId,
+          scopeKey: record.scopeKey,
+        },
+      },
+      update: {},
+      create: {
+        id: record.id,
+        organizationId: record.organizationId,
+        scopeKey: record.scopeKey,
+        displayName: record.displayName,
+        slug: record.slug,
+        description: record.description,
+        detectionWindowMs: record.detectionWindowMs,
+        createdAt: new Date(record.createdAt),
+      },
+    });
+
+    return toProcessRecord(row);
+  }
+
+  async linkIntegration(processConfigId: string, integrationId: string): Promise<void> {
+    // The join carries no payload, so a repeat link is genuinely nothing to do.
+    await this.prisma.integrationProcess.upsert({
+      where: { integrationId_processConfigId: { integrationId, processConfigId } },
+      update: {},
+      create: { integrationId, processConfigId },
+    });
   }
 
   async listDomains(organizationId: string): Promise<string[]> {
@@ -2232,7 +2350,12 @@ function decryptSecret(encryptor: Encryptor, stored: string | null): string | nu
  */
 @Injectable()
 export class PrismaIntegrationRepository implements IntegrationRepository {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    // Write-only here: `create` seals the webhook secret and nothing in this
+    // class ever decrypts one. See the class comment.
+    @Inject(ENCRYPTOR) private readonly encryptor: Encryptor,
+  ) {}
 
   async create(draft: IntegrationDraft): Promise<IntegrationCreation> {
     const { integration, apiKey } = draft;
@@ -2249,7 +2372,10 @@ export class PrismaIntegrationRepository implements IntegrationRepository {
             prefix: apiKey.prefix,
             hash: apiKey.hash,
             scopes: apiKey.scopes,
-            webhookSecret: apiKey.webhookSecret,
+            // Encrypted at rest, like every other webhook secret this codebase
+            // writes. Omitting this is what left every integration credential in
+            // plaintext and logged a rotation warning on every delivery.
+            webhookSecret: encryptSecret(this.encryptor, apiKey.webhookSecret),
             createdAt: new Date(apiKey.createdAt),
           },
         });
@@ -2337,6 +2463,49 @@ export class PrismaIntegrationRepository implements IntegrationRepository {
     return this.find(organizationId, id);
   }
 
+  /**
+   * Records that a delivery arrived, without ever moving the mark backwards.
+   *
+   * The monotonic guard is in the predicate rather than a read-then-write, so
+   * two deliveries racing cannot interleave into the older one winning. Not
+   * scoped by organization on purpose: the id comes from the credential the
+   * webhook guard already authenticated, and requiring the caller to re-assert
+   * tenancy it just proved would be ceremony, not safety.
+   */
+  async touchLastEvent(integrationId: string, at: number): Promise<void> {
+    await this.prisma.integration.updateMany({
+      where: {
+        id: integrationId,
+        OR: [{ lastEventAt: null }, { lastEventAt: { lt: BigInt(at) } }],
+      },
+      data: { lastEventAt: BigInt(at) },
+    });
+  }
+
+  async update(
+    organizationId: string,
+    id: string,
+    patch: { name?: string; settings?: Record<string, unknown>; externalId?: string },
+  ): Promise<IntegrationRecord | null> {
+    // Scoped in the `where` for the same reason `setState` is: a foreign id
+    // updates nothing rather than being loaded and then rejected.
+    const changed = await this.prisma.integration.updateMany({
+      where: { id, organizationId },
+      data: {
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.externalId !== undefined ? { externalId: patch.externalId } : {}),
+        // Replaced, not merged — see the port. `state`, `connectedAt` and
+        // `disconnectedAt` are deliberately absent: the lifecycle owns those.
+        ...(patch.settings !== undefined
+          ? { settings: patch.settings as Prisma.InputJsonValue }
+          : {}),
+      },
+    });
+
+    if (changed.count === 0) return null;
+    return this.find(organizationId, id);
+  }
+
   async remove(organizationId: string, id: string, at: number): Promise<boolean> {
     return this.prisma.$transaction(async (tx) => {
       const integration = await tx.integration.findFirst({
@@ -2359,6 +2528,72 @@ export class PrismaIntegrationRepository implements IntegrationRepository {
       await tx.integration.delete({ where: { id: integration.id } });
       return true;
     });
+  }
+}
+
+/**
+ * Provider tokens.
+ *
+ * The one class in this file that both writes and reads secret material, which is
+ * why it is its own class: the surface that can decrypt a provider token is one
+ * file, three methods, and nothing else.
+ */
+@Injectable()
+export class PrismaIntegrationCredentialRepository implements IntegrationCredentialRepository {
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(ENCRYPTOR) private readonly encryptor: Encryptor,
+  ) {}
+
+  async save(integrationId: string, draft: IntegrationCredentialDraft, at: number): Promise<void> {
+    const data = {
+      accessToken: this.encryptor.encrypt(draft.accessToken),
+      refreshToken: encryptSecret(this.encryptor, draft.refreshToken),
+      expiresAt: draft.expiresAt === null ? null : new Date(draft.expiresAt),
+      scopes: draft.scopes,
+    };
+
+    // Upsert rather than create: re-authorizing an integration replaces the
+    // token it holds instead of failing on the unique index.
+    await this.prisma.integrationCredential.upsert({
+      where: { integrationId },
+      create: { id: `icr_${integrationId}`, integrationId, createdAt: new Date(at), ...data },
+      update: data,
+    });
+  }
+
+  async read(integrationId: string): Promise<IntegrationCredentialRecord | null> {
+    const row = await this.prisma.integrationCredential.findUnique({ where: { integrationId } });
+    if (!row) return null;
+
+    return {
+      integrationId: row.integrationId,
+      accessToken: this.encryptor.decrypt(row.accessToken),
+      refreshToken: decryptSecret(this.encryptor, row.refreshToken),
+      expiresAt: row.expiresAt === null ? null : row.expiresAt.getTime(),
+      scopes: row.scopes,
+    };
+  }
+
+  async rotateWebhookSecret(
+    organizationId: string,
+    integrationId: string,
+    secret: string,
+  ): Promise<string | null> {
+    // Scoped by organization in the same query, so a foreign id rotates nothing.
+    const integration = await this.prisma.integration.findFirst({
+      where: { id: integrationId, organizationId },
+      select: { apiKey: { select: { id: true, prefix: true } } },
+    });
+
+    if (!integration?.apiKey) return null;
+
+    await this.prisma.apiKey.update({
+      where: { id: integration.apiKey.id },
+      data: { webhookSecret: this.encryptor.encrypt(secret) },
+    });
+
+    return integration.apiKey.prefix;
   }
 }
 
@@ -2476,17 +2711,7 @@ export class PrismaWebhookRepository implements WebhookRepository {
   async listForOrganization(organizationId: string): Promise<WebhookRecord[]> {
     const rows = await this.prisma.webhookEndpoint.findMany({
       where: { organizationId },
-      select: {
-        id: true,
-        organizationId: true,
-        url: true,
-        events: true,
-        state: true,
-        lastDeliveryAt: true,
-        deliverySuccess: true,
-        deliveryFailure: true,
-        createdAt: true,
-      },
+      select: WEBHOOK_LISTING_FIELDS,
       orderBy: { createdAt: "desc" },
       take: 200,
     });
@@ -2494,6 +2719,8 @@ export class PrismaWebhookRepository implements WebhookRepository {
     return rows.map((row) => ({
       id: row.id,
       organizationId: row.organizationId,
+      name: row.name,
+      format: WEBHOOK_FORMAT_FROM_DB[row.format] ?? "generic",
       url: row.url,
       events: row.events,
       state: WEBHOOK_STATE_FROM_DB[row.state] ?? "active",
@@ -2503,13 +2730,191 @@ export class PrismaWebhookRepository implements WebhookRepository {
       createdAt: row.createdAt.getTime(),
     }));
   }
+
+  async create(webhook: NewWebhook): Promise<WebhookRecord> {
+    const row = await this.prisma.webhookEndpoint.create({
+      data: {
+        id: webhook.id,
+        organizationId: webhook.organizationId,
+        name: webhook.name,
+        url: webhook.url,
+        format: WEBHOOK_FORMAT_TO_DB[webhook.format],
+        events: webhook.events,
+        // The one column written here and never selected back into a listing.
+        secret: webhook.secret,
+        createdAt: new Date(webhook.createdAt),
+      },
+      select: WEBHOOK_LISTING_FIELDS,
+    });
+
+    return toWebhookRecord(row);
+  }
+
+  async update(
+    organizationId: string,
+    id: string,
+    patch: {
+      name?: string;
+      url?: string;
+      format?: WebhookFormat;
+      events?: string[];
+      state?: WebhookState;
+    },
+  ): Promise<WebhookRecord | null> {
+    const changed = await this.prisma.webhookEndpoint.updateMany({
+      where: { id, organizationId },
+      data: {
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.url !== undefined ? { url: patch.url } : {}),
+        ...(patch.format !== undefined ? { format: WEBHOOK_FORMAT_TO_DB[patch.format] } : {}),
+        ...(patch.events !== undefined ? { events: patch.events } : {}),
+        // Re-enabling clears the failure streak, so a fixed endpoint is not one
+        // more failure away from being switched off again.
+        ...(patch.state !== undefined
+          ? { state: WEBHOOK_STATE_TO_DB[patch.state], consecutiveFailures: 0 }
+          : {}),
+      },
+    });
+
+    if (changed.count === 0) return null;
+
+    const row = await this.prisma.webhookEndpoint.findUnique({
+      where: { id },
+      select: WEBHOOK_LISTING_FIELDS,
+    });
+
+    return row ? toWebhookRecord(row) : null;
+  }
+
+  async remove(organizationId: string, id: string): Promise<boolean> {
+    const removed = await this.prisma.webhookEndpoint.deleteMany({ where: { id, organizationId } });
+    return removed.count > 0;
+  }
+
+  async listDeliverable(organizationId: string, eventType: string): Promise<DeliverableWebhook[]> {
+    const rows = await this.prisma.webhookEndpoint.findMany({
+      // A paused or failing destination is not delivered to. `has` rather than a
+      // fetch-and-filter so an endpoint subscribed to nothing costs no bytes.
+      where: { organizationId, state: "ACTIVE", events: { has: eventType } },
+      select: { id: true, url: true, format: true, secret: true },
+      take: 50,
+    });
+
+    return rows.map((row) => ({
+      id: row.id,
+      url: row.url,
+      format: WEBHOOK_FORMAT_FROM_DB[row.format] ?? "generic",
+      secret: row.secret,
+    }));
+  }
+
+  async recordDelivery(id: string, outcome: "success" | "failure", at: number): Promise<void> {
+    if (outcome === "success") {
+      await this.prisma.webhookEndpoint.updateMany({
+        where: { id },
+        data: {
+          deliverySuccess: { increment: 1 },
+          lastDeliveryAt: BigInt(at),
+          consecutiveFailures: 0,
+        },
+      });
+      return;
+    }
+
+    const row = await this.prisma.webhookEndpoint.update({
+      where: { id },
+      data: {
+        deliveryFailure: { increment: 1 },
+        lastDeliveryAt: BigInt(at),
+        consecutiveFailures: { increment: 1 },
+      },
+      select: { consecutiveFailures: true },
+    });
+
+    // Switched off rather than retried forever: an endpoint that has refused
+    // this many times in a row is not coming back on its own, and every further
+    // attempt is latency spent on the worker for nothing.
+    if (row.consecutiveFailures >= WEBHOOK_FAILURE_LIMIT) {
+      await this.prisma.webhookEndpoint.updateMany({
+        where: { id },
+        data: { state: "FAILING" },
+      });
+    }
+  }
 }
 
-const WEBHOOK_STATE_FROM_DB: Record<string, WebhookState> = {
-  ACTIVE: "active",
-  PAUSED: "paused",
-  FAILING: "failing",
-};
+const WEBHOOK_STATE_TO_DB = {
+  active: "ACTIVE",
+  paused: "PAUSED",
+  failing: "FAILING",
+} as const satisfies Record<WebhookState, string>;
+
+const WEBHOOK_STATE_FROM_DB: Record<string, WebhookState> = invert(WEBHOOK_STATE_TO_DB);
+
+const WEBHOOK_FORMAT_TO_DB = {
+  generic: "GENERIC",
+  slack: "SLACK",
+  teams: "TEAMS",
+} as const satisfies Record<WebhookFormat, string>;
+
+const WEBHOOK_FORMAT_FROM_DB: Record<string, WebhookFormat> = invert(WEBHOOK_FORMAT_TO_DB);
+
+/**
+ * Consecutive failures before a destination is switched off.
+ *
+ * Five: enough to ride out a deploy or a brief outage at the far end, few enough
+ * that a genuinely dead endpoint stops costing the worker a request per signal.
+ */
+const WEBHOOK_FAILURE_LIMIT = 5;
+
+/**
+ * What a listing may select.
+ *
+ * `secret` is absent by construction rather than by discipline — a column that
+ * is never in the projection cannot escape through a response shape somebody
+ * widens later. Only `listDeliverable` names it, and only the dispatcher calls that.
+ */
+const WEBHOOK_LISTING_FIELDS = {
+  id: true,
+  organizationId: true,
+  name: true,
+  url: true,
+  format: true,
+  events: true,
+  state: true,
+  lastDeliveryAt: true,
+  deliverySuccess: true,
+  deliveryFailure: true,
+  createdAt: true,
+} as const;
+
+function toWebhookRecord(row: {
+  id: string;
+  organizationId: string;
+  name: string;
+  url: string;
+  format: string;
+  events: string[];
+  state: string;
+  lastDeliveryAt: bigint | null;
+  deliverySuccess: number;
+  deliveryFailure: number;
+  createdAt: Date;
+}): WebhookRecord {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    name: row.name,
+    format: WEBHOOK_FORMAT_FROM_DB[row.format] ?? "generic",
+    url: row.url,
+    events: row.events,
+    state: WEBHOOK_STATE_FROM_DB[row.state] ?? "active",
+    lastDeliveryAt: row.lastDeliveryAt === null ? null : Number(row.lastDeliveryAt),
+    deliverySuccess: row.deliverySuccess,
+    deliveryFailure: row.deliveryFailure,
+    createdAt: row.createdAt.getTime(),
+  };
+}
 
 /**
  * In-app notifications.
@@ -2523,6 +2928,22 @@ const WEBHOOK_STATE_FROM_DB: Record<string, WebhookState> = {
 @Injectable()
 export class PrismaNotificationRepository implements NotificationRepository {
   constructor(private readonly prisma: PrismaService) {}
+
+  async create(record: NotificationRecord): Promise<void> {
+    await this.prisma.notification.create({
+      data: {
+        id: record.id,
+        organizationId: record.organizationId,
+        userId: record.userId,
+        kind: NOTIFICATION_KIND_TO_DB[record.kind],
+        title: record.title,
+        body: record.body,
+        href: record.href,
+        readAt: record.readAt === null ? null : new Date(record.readAt),
+        createdAt: new Date(record.createdAt),
+      },
+    });
+  }
 
   async listForUser(
     organizationId: string,
@@ -2577,14 +2998,16 @@ function visibleTo(organizationId: string, userId: string) {
   return { organizationId, OR: [{ userId }, { userId: null }] };
 }
 
-const NOTIFICATION_KIND_FROM_DB: Record<string, NotificationKind> = {
-  CRITICAL_SIGNAL: "critical-signal",
-  RECOMMENDATION: "recommendation",
-  SIMULATION_COMPLETE: "simulation-complete",
-  INTEGRATION_FAILURE: "integration-failure",
-  SLA_RISK: "sla-risk",
-  SYSTEM_ALERT: "system-alert",
-};
+const NOTIFICATION_KIND_TO_DB = {
+  "critical-signal": "CRITICAL_SIGNAL",
+  recommendation: "RECOMMENDATION",
+  "simulation-complete": "SIMULATION_COMPLETE",
+  "integration-failure": "INTEGRATION_FAILURE",
+  "sla-risk": "SLA_RISK",
+  "system-alert": "SYSTEM_ALERT",
+} as const satisfies Record<NotificationKind, string>;
+
+const NOTIFICATION_KIND_FROM_DB: Record<string, NotificationKind> = invert(NOTIFICATION_KIND_TO_DB);
 
 function toNotificationRecord(row: {
   id: string;

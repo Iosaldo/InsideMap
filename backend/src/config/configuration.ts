@@ -101,6 +101,20 @@ export const configurationSchema = z
     GITHUB_CLIENT_ID: z.string().optional(),
     GITHUB_CLIENT_SECRET: z.string().optional(),
 
+    /**
+     * Connecting a GitHub *source*, which is a different OAuth App from signing
+     * in with GitHub above.
+     *
+     * They cannot share one: GitHub matches a redirect_uri on host and port, and
+     * the two callbacks land in different places — sign-in returns through the
+     * console, a source authorization returns to the API. Deliberately no
+     * fallback to `GITHUB_CLIENT_ID`, because a silent fallback is how the two
+     * would end up sharing an app and failing at the redirect, which is a
+     * confusing failure to debug from the error GitHub shows.
+     */
+    GITHUB_CONNECTOR_CLIENT_ID: z.string().optional(),
+    GITHUB_CONNECTOR_CLIENT_SECRET: z.string().optional(),
+
     /** Rejects webhook deliveries whose signed timestamp is outside this window. */
     WEBHOOK_TOLERANCE_SECONDS: z.coerce.number().int().positive().default(300),
     /** Hard cap on a single ingestion body, enforced before JSON parsing. */

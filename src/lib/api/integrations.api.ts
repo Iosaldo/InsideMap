@@ -14,15 +14,49 @@ export function getIntegration(id: string): Promise<Integration> {
   return http<Integration>(`/integrations/${encodeURIComponent(id)}`);
 }
 
+/**
+ * What connecting this vendor involves, when it is an authorization.
+ *
+ * Present means the operator is sent to the provider to sign in and grant
+ * access, and InsideMap registers the webhook itself. Absent means the older
+ * shape: we mint an endpoint and a signing secret for somebody to wire up by
+ * hand at the provider.
+ */
+export interface CatalogueOAuth {
+  scopes: string;
+  /** What gets picked afterwards, in the operator's words: "repository". */
+  resourceLabel: string;
+  /** What the scopes actually grant, to be said before they leave. */
+  grantSummary: string;
+}
+
 /** One connector the platform can receive from. */
 export interface CatalogueEntry {
   vendor: string;
   name: string;
   category: IntegrationCategory;
   description: string;
-  /** A row already exists for this vendor, in any state. */
+  /**
+   * Whether to stop offering this connector.
+   *
+   * Not the same as "has one": a vendor authorized per resource can be connected
+   * many times, so it stays offerable. See `connectedCount` for the count.
+   */
   connected: boolean;
   integrationId: string | null;
+  oauth?: CatalogueOAuth;
+  /**
+   * Whether the ingestion pipeline can normalize this vendor's payloads.
+   *
+   * Derived on the server from the registered adapters. False means connecting
+   * would create a source that never receives anything, so the console must not
+   * offer it.
+   */
+  available: boolean;
+  /** Why not, in plain words. Null when available. */
+  unavailableReason: string | null;
+  /** How many integrations this organization already has for the vendor. */
+  connectedCount: number;
 }
 
 export function getCatalogue(): Promise<CatalogueEntry[]> {
@@ -50,6 +84,89 @@ export function createIntegration(input: {
   return http<CreatedIntegration>("/integrations", {
     method: "POST",
     body: JSON.stringify(input),
+  });
+}
+
+/**
+ * Moves an integration between lifecycle states.
+ *
+ * One function for both directions because the server treats them as one
+ * transition: reconnecting is connecting something that was disconnected.
+ */
+export function setIntegrationState(
+  id: string,
+  action: "connect" | "disconnect",
+): Promise<Integration> {
+  return http<Integration>(`/integrations/${encodeURIComponent(id)}/${action}`, {
+    method: "POST",
+  });
+}
+
+/**
+ * Edits the display name and the non-secret provider settings.
+ *
+ * `settings` is replaced wholesale, not merged — send the complete map, or a
+ * removed key comes back.
+ */
+export function updateIntegration(
+  id: string,
+  patch: { name?: string; settings?: Record<string, unknown> },
+): Promise<Integration> {
+  return http<Integration>(`/integrations/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+/**
+ * Removes an integration for good.
+ *
+ * Harder to reverse than disconnecting: the row goes, its credential is revoked,
+ * and the signing secret cannot be recovered — reconnecting is a fresh setup.
+ * Ingested events and the audit trail are unaffected.
+ */
+export function deleteIntegration(id: string): Promise<void> {
+  return http<void>(`/integrations/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+/** Where to send the browser to authorize a connector, and what it grants. */
+export interface AuthorizationStart {
+  url: string;
+  grantSummary: string;
+}
+
+/**
+ * Begins an authorization.
+ *
+ * Authenticated, unlike the redirect that follows: the callback arrives back
+ * from the provider with no session of its own, so who is connecting is sealed
+ * into the `state` this call mints. Nothing is created until the operator
+ * actually authorizes.
+ */
+export function beginIntegrationOAuth(vendor: string): Promise<AuthorizationStart> {
+  return http<AuthorizationStart>(
+    `/integrations/oauth/${encodeURIComponent(vendor)}/authorize`,
+    { method: "POST" },
+  );
+}
+
+/** Something an authorized integration can be pointed at — a repository. */
+export interface ConnectorResource {
+  id: string;
+  label: string;
+  description: string;
+  private: boolean;
+}
+
+export function listIntegrationResources(id: string): Promise<ConnectorResource[]> {
+  return http<ConnectorResource[]>(`/integrations/${encodeURIComponent(id)}/resources`);
+}
+
+/** Points the integration at a resource, which is what registers the webhook. */
+export function selectIntegrationResource(id: string, resource: string): Promise<Integration> {
+  return http<Integration>(`/integrations/${encodeURIComponent(id)}/resource`, {
+    method: "POST",
+    body: JSON.stringify({ resource }),
   });
 }
 

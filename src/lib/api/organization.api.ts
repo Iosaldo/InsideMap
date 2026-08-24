@@ -11,6 +11,7 @@ import type {
   SessionProfile,
   TeamMember,
   Webhook,
+  WebhookFormat,
 } from "@/types/organization";
 import { http, queryString } from "./client";
 
@@ -128,6 +129,39 @@ export function markAllNotificationsRead(): Promise<AppNotification[]> {
 
 export function listApiKeys(): Promise<ApiKey[]> {
   return http<ApiKey[]>("/api-keys");
+}
+
+/**
+ * Registers a destination for raised signals.
+ *
+ * `signingSecret` comes back once for a generic receiver, which verifies the
+ * HMAC with it, and is null for Slack and Teams — their incoming-webhook URL is
+ * itself the credential, so there is nothing extra to sign with.
+ */
+export function createWebhook(input: {
+  name?: string;
+  url: string;
+  format: WebhookFormat;
+  events?: string[];
+}): Promise<{ webhook: Webhook; signingSecret: string | null }> {
+  return http<{ webhook: Webhook; signingSecret: string | null }>("/webhooks", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateWebhook(
+  id: string,
+  patch: { name?: string; url?: string; format?: WebhookFormat; events?: string[]; state?: "active" | "paused" },
+): Promise<Webhook> {
+  return http<Webhook>(`/webhooks/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deleteWebhook(id: string): Promise<void> {
+  return http<void>(`/webhooks/${encodeURIComponent(id)}`, { method: "DELETE" });
 }
 
 export function listWebhooks(): Promise<Webhook[]> {

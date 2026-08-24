@@ -103,6 +103,33 @@ export interface EventRepository {
     organizationId: string,
     processIds: readonly string[],
   ): Promise<Map<string, number>>;
+
+  /**
+   * Delivery totals per source over a window, aggregated by the store.
+   *
+   * Exists because the caller used to page a bounded slice of events and count
+   * them in memory, which silently reported wrong figures for any tenant busier
+   * than the page size — the integrations most worth watching were exactly the
+   * ones whose metrics were wrong. Counting belongs to the database: it is one
+   * indexed scan regardless of volume, and it cannot be quietly truncated.
+   */
+  deliveryStatsBySource(
+    organizationId: string,
+    from: number,
+    to: number,
+  ): Promise<DeliveryStatsBySource[]>;
+}
+
+/** One source's observed deliveries over a window. */
+export interface DeliveryStatsBySource {
+  source: string;
+  total: number;
+  /** Deliveries whose outcome was `failure` or `timeout`. */
+  failures: number;
+  /** Mean ingestion lag in milliseconds, never negative. Zero when unmeasured. */
+  avgLagMs: number;
+  /** Most recent source-reported timestamp seen in the window. */
+  lastEventAt: number;
 }
 
 export interface SignalRepository {
@@ -151,6 +178,14 @@ export interface ProcessConfigRecord {
   slaTargetMs: number | null;
   costPerFailure: number | null;
   currency: CurrencyCode;
+  /**
+   * How much history detection considers for this scope. Null uses the default.
+   *
+   * Configured rather than fixed because the right window is a property of the
+   * traffic: a payment stream says something meaningful in five minutes, a CI
+   * pipeline produces nothing measurable in less than hours.
+   */
+  detectionWindowMs: number | null;
 }
 
 export interface ProcessConfigRepository {
@@ -237,9 +272,49 @@ export interface ProcessDependencyRecord {
   reference: string | null;
 }
 
+/**
+ * A process the platform provisions on an organization's behalf.
+ *
+ * Only connecting a source creates one of these. Everything an operator would
+ * have to *decide* — business impact, SLA target, cost of a failure — is absent
+ * on purpose: those are organizational facts the platform cannot observe, and a
+ * provisioned process that guessed them would put invented numbers in front of
+ * somebody making a decision.
+ */
+export interface ProvisionedProcess {
+  id: string;
+  organizationId: string;
+  scopeKey: string;
+  displayName: string;
+  slug: string;
+  description: string | null;
+  /** How much history detection considers for this scope. Null uses the default. */
+  detectionWindowMs: number | null;
+  createdAt: number;
+}
+
 export interface ProcessRepository {
   /** Active processes for a tenant. Archived ones are excluded unless asked for. */
   list(organizationId: string, options?: { includeArchived?: boolean }): Promise<ProcessRecord[]>;
+
+  /**
+   * Creates the process a connected source feeds, or returns the existing one.
+   *
+   * Idempotent by `(organizationId, scopeKey)`: reconnecting a repository, or
+   * two operators connecting it at once, must converge on one process rather
+   * than racing into a duplicate or a unique-constraint error. An existing row
+   * is returned untouched — whatever an operator has since configured on it
+   * outranks anything this would provision.
+   */
+  provisionForScope(record: ProvisionedProcess): Promise<ProcessRecord>;
+
+  /**
+   * Records that an integration feeds a process.
+   *
+   * This is the join `mappedProcessIds` reads and nothing has ever written, so
+   * the "Feeds" badges on an integration card have always been empty.
+   */
+  linkIntegration(processConfigId: string, integrationId: string): Promise<void>;
 
   /**
    * Resolves by id or by slug, always within the tenant.
@@ -321,6 +396,25 @@ export interface ApiKeyRecord {
   revokedAt: number | null;
   /** Per-integration HMAC secret used to verify webhook signatures. */
   webhookSecret: string | null;
+  /**
+   * The integration this credential authenticates deliveries for.
+   *
+   * Null for a first-party key — one minted for `POST /events` rather than for a
+   * provider — which has no lifecycle to enforce. Carried on the record so the
+   * webhook guard learns the integration's state from the query it already runs,
+   * rather than paying a second round trip on every delivery.
+   *
+   * Populated by `findByPrefix` only. `listForOrganization` leaves it null: a
+   * management listing has no use for it.
+   */
+  integration: {
+    id: string;
+    state: IntegrationState;
+    /** Which connector this is, so ingestion can apply its correlation rules. */
+    vendor: string;
+    /** The resource it reads from — a repository. Null before one is chosen. */
+    externalId: string | null;
+  } | null;
 }
 
 export interface ApiKeyRepository {
@@ -343,6 +437,9 @@ export type WebhookState = "active" | "paused" | "failing";
 
 /** Outbound delivery target. The signing secret is never part of this record. */
 export interface WebhookRecord {
+  /** Human label, so a list of URLs is readable. */
+  name: string;
+  format: WebhookFormat;
   id: string;
   organizationId: string;
   url: string;
@@ -354,8 +451,60 @@ export interface WebhookRecord {
   createdAt: number;
 }
 
+/** How a delivery is shaped for its destination. See `WebhookFormat` in the schema. */
+export type WebhookFormat = "generic" | "slack" | "teams";
+
+/** A destination at the moment it is created, with the secret it will sign with. */
+export interface NewWebhook {
+  id: string;
+  organizationId: string;
+  name: string;
+  url: string;
+  format: WebhookFormat;
+  events: string[];
+  secret: string;
+  createdAt: number;
+}
+
 export interface WebhookRepository {
   listForOrganization(organizationId: string): Promise<WebhookRecord[]>;
+
+  create(webhook: NewWebhook): Promise<WebhookRecord>;
+
+  /** Returns null when the destination is not in this organization. */
+  update(
+    organizationId: string,
+    id: string,
+    patch: { name?: string; url?: string; format?: WebhookFormat; events?: string[]; state?: WebhookState },
+  ): Promise<WebhookRecord | null>;
+
+  remove(organizationId: string, id: string): Promise<boolean>;
+
+  /**
+   * Destinations that should receive an event of this type, with their secrets.
+   *
+   * The only read path that returns secret material, and it exists because
+   * signing a delivery requires it. Nothing else may call this — the listing
+   * above is what a management screen gets.
+   */
+  listDeliverable(organizationId: string, eventType: string): Promise<DeliverableWebhook[]>;
+
+  /**
+   * Records the outcome of a delivery attempt.
+   *
+   * Moves the destination to `failing` once failures accumulate, which is what
+   * that state is for: an endpoint nobody is maintaining should be visibly
+   * broken rather than silently swallowing every signal.
+   */
+  recordDelivery(id: string, outcome: "success" | "failure", at: number): Promise<void>;
+}
+
+/** A destination and the secret to sign with. Never leaves the dispatcher. */
+export interface DeliverableWebhook {
+  id: string;
+  url: string;
+  format: WebhookFormat;
+  secret: string;
 }
 
 export const NOTIFICATION_REPOSITORY = Symbol("NotificationRepository");
@@ -382,6 +531,15 @@ export interface NotificationRecord {
 }
 
 export interface NotificationRepository {
+  /**
+   * Raises a notification.
+   *
+   * Only the platform calls this — there is no route behind it, deliberately:
+   * an endpoint that let a client post one would let any member fabricate an
+   * alert that looks like it came from detection.
+   */
+  create(record: NotificationRecord): Promise<void>;
+
   /** A person's notifications: those addressed to them, plus tenant-wide ones. */
   listForUser(organizationId: string, userId: string, limit: number): Promise<NotificationRecord[]>;
 
@@ -1005,12 +1163,93 @@ export interface IntegrationRepository {
   ): Promise<IntegrationRecord | null>;
 
   /**
+   * Edits the fields the lifecycle does not own.
+   *
+   * `settings` is replaced wholesale rather than merged: the console sends the
+   * complete map, and merging would leave no way to remove a key. Returns null
+   * when the row is not in this organization, so a caller cannot tell a foreign
+   * id from an absent one.
+   *
+   * `externalId` is on this patch but not on the console's PATCH route: it names
+   * the resource at the provider, and it is set by the authorization flow when a
+   * webhook is registered — never typed in by hand, because changing it would
+   * orphan the subscription it points at.
+   */
+  update(
+    organizationId: string,
+    id: string,
+    patch: { name?: string; settings?: Record<string, unknown>; externalId?: string },
+  ): Promise<IntegrationRecord | null>;
+
+  /**
    * Removes an integration.
    *
    * The credential it referenced is revoked rather than deleted: audit rows name
    * it, and a deleted key would leave them pointing at nothing.
    */
   remove(organizationId: string, id: string, at: number): Promise<boolean>;
+
+  /**
+   * Records that a delivery arrived.
+   *
+   * Monotonic by contract: implementations must never move the timestamp
+   * backwards, so two deliveries racing, or one arriving out of order, cannot
+   * make an integration look staler than it is. Callers do not read the result —
+   * this is a metrics write on the ingest path and must never fail a delivery
+   * that has already been stored.
+   */
+  touchLastEvent(integrationId: string, at: number): Promise<void>;
+}
+
+export const INTEGRATION_CREDENTIAL_REPOSITORY = Symbol("IntegrationCredentialRepository");
+
+/** A provider token, decrypted. Never leaves the integrations service. */
+export interface IntegrationCredentialRecord {
+  integrationId: string;
+  accessToken: string;
+  refreshToken: string | null;
+  expiresAt: number | null;
+  scopes: string[];
+}
+
+export interface IntegrationCredentialDraft {
+  accessToken: string;
+  refreshToken: string | null;
+  expiresAt: number | null;
+  scopes: string[];
+}
+
+/**
+ * The one place a provider token is written and read.
+ *
+ * Deliberately not a method on `IntegrationRepository`: that class states that no
+ * method on it ever returns credential material, and the guarantee is worth more
+ * than the saved file. Everything here is encrypted going in and decrypted coming
+ * out, so a caller never sees ciphertext and the database never sees plaintext.
+ */
+export interface IntegrationCredentialRepository {
+  /** Writes, or replaces, the credential for an integration. */
+  save(integrationId: string, draft: IntegrationCredentialDraft, at: number): Promise<void>;
+
+  read(integrationId: string): Promise<IntegrationCredentialRecord | null>;
+
+  /**
+   * Replaces the signing secret on the ApiKey an integration delivers through,
+   * returning that key's public prefix — the handle in the delivery URL.
+   *
+   * Rotation rather than a read-back is what lets the integration repository keep
+   * its no-secret-reads guarantee: registering a webhook needs *a* secret both
+   * sides know, and minting a new one is strictly safer than teaching some other
+   * code path to decrypt the old one. Returning the prefix in the same call means
+   * the caller has both halves of the registration — where to deliver, and what
+   * to sign with — without a second query. Null when the integration is not in
+   * this organization or has no credential attached.
+   */
+  rotateWebhookSecret(
+    organizationId: string,
+    integrationId: string,
+    secret: string,
+  ): Promise<string | null>;
 }
 
 export const SETTINGS_REPOSITORY = Symbol("SettingsRepository");

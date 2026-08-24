@@ -33,6 +33,71 @@ export function deriveProcessId(
 }
 
 /**
+ * GitHub event names that describe *work finishing* rather than work happening.
+ *
+ * These three are the only ones carrying a provider-reported conclusion, and
+ * `workflow_run` is the only one carrying a duration. Everything else GitHub
+ * sends — a push, an opened pull request, a star — reports that something
+ * occurred, with no notion of it having succeeded or failed.
+ */
+const GITHUB_OUTCOME_EVENTS = new Set(["workflow_run", "check_run", "deployment_status"]);
+
+/**
+ * The process a delivery belongs to, when it arrived through an integration.
+ *
+ * `deriveProcessId` splits on the dotted prefix, which for GitHub shatters one
+ * repository into `push`, `pull_request`, `workflow_run` and so on — a dozen
+ * unrelated series, none of which is a thing anyone would call a process. This
+ * groups the delivery-outcome events of one repository instead, which is what
+ * "is this repository's pipeline healthy" actually needs.
+ *
+ * Deliberately narrow. Pushes and pull requests keep the derived prefix rather
+ * than joining the CI scope: they are always `success` and carry no duration, so
+ * folding them in would dilute exactly the failure rate the CI detector reads.
+ * Returning null defers to the caller's existing derivation.
+ */
+export function processIdForDelivery(
+  integration: { vendor: string; externalId: string | null },
+  event: NormalizedEvent,
+): string | null {
+  if (integration.externalId === null) return null;
+
+  const [name] = event.eventType.split(".");
+  if (!name || !GITHUB_OUTCOME_EVENTS.has(name)) return null;
+
+  return processIdForResource(integration.vendor, integration.externalId);
+}
+
+/**
+ * The process a connected resource is judged as, or null when the vendor has no
+ * such notion.
+ *
+ * Shared by ingestion — which routes events to it — and by provisioning, which
+ * creates the process row. They must agree exactly: a provisioned scope key that
+ * differs from the routed one by a character produces a process with no events
+ * and events with no configuration, and nothing anywhere would report an error.
+ */
+export function processIdForResource(vendor: string, resourceId: string): string | null {
+  if (vendor !== "github") return null;
+  return `github-${slug(resourceId)}-ci`;
+}
+
+/** The same identity as a scope key, for callers that store or query one. */
+export function processScopeKeyForResource(vendor: string, resourceId: string): string | null {
+  const processId = processIdForResource(vendor, resourceId);
+  return processId === null ? null : `process:${processId}`;
+}
+
+/** `acme/Checkout-API` → `acme-checkout-api`. Stable, readable, URL-safe. */
+function slug(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+}
+
+/**
  * The series a detector judges.
  *
  * Falls back to the source when no process could be derived, so that events from

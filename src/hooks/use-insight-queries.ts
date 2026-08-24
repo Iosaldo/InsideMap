@@ -314,6 +314,126 @@ export function useCreateIntegration() {
   });
 }
 
+export function useSetIntegrationState() {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ id, action }: { id: string; action: "connect" | "disconnect" }) =>
+      integrationsApi.setIntegrationState(id, action),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.integrations.all });
+      void client.invalidateQueries({ queryKey: queryKeys.organization.audit() });
+    },
+  });
+}
+
+export function useUpdateIntegration() {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({
+      id,
+      patch,
+    }: {
+      id: string;
+      patch: { name?: string; settings?: Record<string, unknown> };
+    }) => integrationsApi.updateIntegration(id, patch),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.integrations.all });
+      void client.invalidateQueries({ queryKey: queryKeys.organization.audit() });
+    },
+  });
+}
+
+/**
+ * Starts an authorization. Deliberately no cache invalidation: nothing has
+ * changed yet, and the browser is about to leave for the provider anyway.
+ */
+export function useBeginIntegrationOAuth() {
+  return useMutation({
+    mutationFn: (vendor: string) => integrationsApi.beginIntegrationOAuth(vendor),
+  });
+}
+
+export function useIntegrationResources(id: string | null) {
+  return useQuery({
+    queryKey: [...queryKeys.integrations.detail(id ?? ""), "resources"],
+    queryFn: () => integrationsApi.listIntegrationResources(id!),
+    enabled: id !== null,
+    // Refetching a repository list while somebody is reading it just makes the
+    // rows move under the cursor.
+    staleTime: 5 * 60 * 1000,
+  });
+}
+
+export function useSelectIntegrationResource() {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({ id, resource }: { id: string; resource: string }) =>
+      integrationsApi.selectIntegrationResource(id, resource),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.integrations.all });
+      void client.invalidateQueries({ queryKey: queryKeys.organization.audit() });
+    },
+  });
+}
+
+export function useCreateWebhook() {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: organizationApi.createWebhook,
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.organization.webhooks() });
+      void client.invalidateQueries({ queryKey: queryKeys.organization.audit() });
+    },
+  });
+}
+
+export function useUpdateWebhook() {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({
+      id,
+      patch,
+    }: {
+      id: string;
+      patch: Parameters<typeof organizationApi.updateWebhook>[1];
+    }) => organizationApi.updateWebhook(id, patch),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.organization.webhooks() });
+    },
+  });
+}
+
+export function useDeleteWebhook() {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: (id: string) => organizationApi.deleteWebhook(id),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.organization.webhooks() });
+      void client.invalidateQueries({ queryKey: queryKeys.organization.audit() });
+    },
+  });
+}
+
+export function useDeleteIntegration() {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: (id: string) => integrationsApi.deleteIntegration(id),
+    onSuccess: () => {
+      // The catalogue's `connected` flags move too — a deleted vendor becomes
+      // connectable again.
+      void client.invalidateQueries({ queryKey: queryKeys.integrations.all });
+      void client.invalidateQueries({ queryKey: queryKeys.organization.audit() });
+    },
+  });
+}
+
 export function useIntegrationCatalogue(enabled = true) {
   return useQuery({
     queryKey: queryKeys.integrations.catalogue(),
