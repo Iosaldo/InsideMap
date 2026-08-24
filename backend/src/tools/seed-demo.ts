@@ -102,7 +102,7 @@ async function main(): Promise<void> {
   const runId = fresh ? Date.now().toString(36) : "demo";
   const random = makeRandom(0x5eed_1234);
 
-  const app = await NestFactory.createApplicationContext(AppModule, { bufferLogs: true });
+  const app = await NestFactory.createApplicationContext(AppModule.forRoot(), { bufferLogs: true });
 
   try {
     const prisma = app.get(PrismaService);
