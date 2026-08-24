@@ -77,6 +77,18 @@ export const configurationSchema = z
     CONSOLE_URL: z.string().url().default("http://localhost:3000"),
 
     /**
+     * Where providers reach this API from the public internet.
+     *
+     * Only used to compose the webhook URL handed over when a source is
+     * connected. It cannot be derived: `PORT` is what the process binds
+     * locally, which behind a load balancer or a tunnel is not the address
+     * Stripe will post to — and handing an operator a URL that resolves to
+     * nothing is worse than asking for one, because it fails at the provider
+     * hours later with no clue pointing back here.
+     */
+    PUBLIC_API_URL: z.string().url().optional(),
+
+    /**
      * OAuth credentials, per provider.
      *
      * Both halves are optional and a provider is enabled only when both are
@@ -88,6 +100,20 @@ export const configurationSchema = z
     GOOGLE_CLIENT_SECRET: z.string().optional(),
     GITHUB_CLIENT_ID: z.string().optional(),
     GITHUB_CLIENT_SECRET: z.string().optional(),
+
+    /**
+     * Connecting a GitHub *source*, which is a different OAuth App from signing
+     * in with GitHub above.
+     *
+     * They cannot share one: GitHub matches a redirect_uri on host and port, and
+     * the two callbacks land in different places — sign-in returns through the
+     * console, a source authorization returns to the API. Deliberately no
+     * fallback to `GITHUB_CLIENT_ID`, because a silent fallback is how the two
+     * would end up sharing an app and failing at the redirect, which is a
+     * confusing failure to debug from the error GitHub shows.
+     */
+    GITHUB_CONNECTOR_CLIENT_ID: z.string().optional(),
+    GITHUB_CONNECTOR_CLIENT_SECRET: z.string().optional(),
 
     /** Rejects webhook deliveries whose signed timestamp is outside this window. */
     WEBHOOK_TOLERANCE_SECONDS: z.coerce.number().int().positive().default(300),

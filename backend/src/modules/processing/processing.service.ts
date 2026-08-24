@@ -20,6 +20,7 @@ import {
 } from "../../ports";
 import type { EventQueuedMessage } from "../ingestion/ingestion.service";
 import type { Signal } from "../../domain/signals/signal";
+import { SignalDispatcherService } from "./signal-dispatcher.service";
 
 /**
  * Turns a queued event into signals.
@@ -40,6 +41,15 @@ export interface ScopeConfiguration {
   slaTargetMs: number | null;
   impactBasis: ImpactBasis;
   processName: string;
+  /**
+   * How much history this scope's evaluation considers.
+   *
+   * Per scope rather than global because the right window is a property of the
+   * traffic. Five minutes says something meaningful about a payment stream and
+   * nothing at all about a CI pipeline, which produces a handful of runs an hour
+   * and would present an empty window on almost every evaluation.
+   */
+  detectionWindowMs: number;
 }
 
 /**
@@ -56,6 +66,7 @@ export const DEFAULT_SCOPE_CONFIGURATION: ScopeConfiguration = Object.freeze({
   slaTargetMs: null,
   impactBasis: { costPerFailedOperation: null, currency: "EUR" as const },
   processName: "Unmapped",
+  detectionWindowMs: DETECTION_WINDOW_MS,
 });
 
 export interface ProcessingOutcome {
@@ -94,6 +105,7 @@ export class ProcessingService {
     @Inject(CONDITION_STORE) private readonly conditions: ConditionStore,
     @Inject(PROCESS_CONFIG_REPOSITORY) private readonly processConfigs: ProcessConfigRepository,
     @Inject(CLOCK) private readonly clock: Clock,
+    private readonly dispatcher: SignalDispatcherService,
   ) {}
 
   /** Overrides what the repository would return. Used by tests and seeds. */
@@ -134,6 +146,7 @@ export class ProcessingService {
             currency: record.currency,
           },
           processName: record.displayName,
+          detectionWindowMs: record.detectionWindowMs ?? DETECTION_WINDOW_MS,
         };
       }
     } catch (error) {
@@ -174,7 +187,12 @@ export class ProcessingService {
     processId: string | null,
   ): Promise<ProcessingOutcome> {
     const now = this.clock.now();
-    const windowStartMs = now - DETECTION_WINDOW_MS;
+
+    // Resolved before the query, not after: the configuration decides how much
+    // history to ask for. It is cached per scope, so this costs nothing on the
+    // common path.
+    const config = await this.resolveScopeConfiguration(organizationId, scopeKey);
+    const windowStartMs = now - config.detectionWindowMs;
 
     const events = await this.events.findInWindow(
       organizationId,
@@ -186,8 +204,6 @@ export class ProcessingService {
     if (events.length === 0) {
       return { evaluated: false, signalsWritten: 0, signalsResolved: 0 };
     }
-
-    const config = await this.resolveScopeConfiguration(organizationId, scopeKey);
 
     const first = events[0];
     const window = buildDetectionWindow({
@@ -239,6 +255,13 @@ export class ProcessingService {
     });
 
     await this.persist(organizationId, result.signals, result.resolvedSignals, result);
+
+    // After persistence, never before: nobody should be told about a signal that
+    // failed to store, and this must not be able to fail the evaluation that
+    // produced it. Only newly raised signals are announced — a resolution is not
+    // an alert, and re-announcing an ongoing one on every event would be worse
+    // than silence.
+    await this.dispatcher.announce(result.signals);
 
     return {
       evaluated: true,

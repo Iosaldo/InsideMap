@@ -10,6 +10,7 @@ import {
 } from "../../../../test/support/factories";
 import { buildDetectionWindow } from "../window";
 import { NO_CONDITION_HISTORY, type DetectorContext } from "../detector";
+import { CiHealthDetector } from "./ci-health.detector";
 import { ErrorRateDetector } from "./error-rate.detector";
 import { LatencyDetector } from "./latency.detector";
 import { SlaBreachDetector } from "./sla-breach.detector";
@@ -229,5 +230,120 @@ describe("SlaBreachDetector", () => {
     const events = makeEvents({ count: 40, durationMs: 9000 });
     const result = detector.evaluate(windowOf(events), contextOf([]));
     expect(result.kind).toBe("none");
+  });
+});
+
+/**
+ * CI health.
+ *
+ * The point of this detector is that the transactional gates are unreachable at
+ * a repository's volume, so these assert the calibration as much as the finding:
+ * it must speak at ten runs where `ErrorRateDetector` needs twenty, and stay
+ * quiet at a move that would have fired one.
+ */
+describe("CiHealthDetector", () => {
+  const detector = new CiHealthDetector();
+
+  /** Six hours, the window a connected repository is provisioned with. */
+  const CI_WINDOW_MS = 6 * 60 * 60_000;
+
+  function ciWindow(events: readonly CanonicalEvent[]) {
+    return buildDetectionWindow({
+      organizationId: ORG,
+      scopeKey: "process:github-acme-checkout-ci",
+      scopeLabel: "acme/checkout CI",
+      processId: "github-acme-checkout-ci",
+      events,
+      windowStartMs: T0,
+      windowEndMs: T0 + CI_WINDOW_MS,
+    });
+  }
+
+  it("fires on a pipeline that started failing, at a volume the transactional detector ignores", () => {
+    // 12 runs, 6 failed — a repository's traffic, not a payment stream's.
+    const events = makeEvents({ count: 12, failures: 6, spacingMs: 60_000, durationMs: 120_000 });
+    const result = detector.evaluate(
+      ciWindow(events),
+      contextOf([warmBaseline("error-rate", 0.05, 20, "process:github-acme-checkout-ci")]),
+    );
+
+    expect(result.kind).toBe("finding");
+    if (result.kind !== "finding") return;
+
+    expect(result.finding.detector).toBe("ci-health");
+    expect(result.finding.fingerprint).toBe("ci-health:process:github-acme-checkout-ci");
+    expect(result.finding.title).toContain("acme/checkout CI");
+    // Impact is stated in delivery terms, never invented currency — a repository
+    // has no configured cost basis.
+    expect(result.finding.impactStatement).toContain("cannot be verified");
+    expect(result.finding.relatedEventIds.length).toBe(6);
+
+    // The same window is beneath ErrorRateDetector's floor, which is the whole
+    // reason this detector exists.
+    expect(new ErrorRateDetector().evaluate(ciWindow(events), contextOf([
+      warmBaseline("error-rate", 0.05, 20, "process:github-acme-checkout-ci"),
+    ])).kind).toBe("none");
+  });
+
+  it("stays quiet below the run floor, however bad the rate looks", () => {
+    // 4 of 6 failed is 67%, and means nothing: one flaky job moves it 17 points.
+    const result = detector.evaluate(
+      ciWindow(makeEvents({ count: 6, failures: 4, spacingMs: 60_000 })),
+      contextOf([warmBaseline("error-rate", 0.05, 20, "process:github-acme-checkout-ci")]),
+    );
+
+    expect(result.kind).toBe("none");
+  });
+
+  it("stays quiet for a small rise that a transactional stream would report", () => {
+    // 15 runs, 2 failed = 13%, against a 5% baseline. Eight points is inside the
+    // noise a small denominator produces on its own.
+    const result = detector.evaluate(
+      ciWindow(makeEvents({ count: 15, failures: 2, spacingMs: 60_000 })),
+      contextOf([warmBaseline("error-rate", 0.05, 20, "process:github-acme-checkout-ci")]),
+    );
+
+    expect(result.kind).toBe("none");
+  });
+
+  it("says nothing until the baseline has warmed", () => {
+    const result = detector.evaluate(
+      ciWindow(makeEvents({ count: 12, failures: 8, spacingMs: 60_000 })),
+      contextOf([warmBaseline("error-rate", 0.05, 2, "process:github-acme-checkout-ci")]),
+    );
+
+    // A pipeline that has always failed is not a pipeline that started failing.
+    expect(result.kind).toBe("none");
+  });
+
+  it("reports the slowdown only when durations were actually recorded", () => {
+    const withDurations = detector.evaluate(
+      ciWindow(makeEvents({ count: 12, failures: 6, spacingMs: 60_000, durationMs: 600_000 })),
+      contextOf([
+        warmBaseline("error-rate", 0.05, 20, "process:github-acme-checkout-ci"),
+        warmBaseline("latency-p95", 120_000, 20, "process:github-acme-checkout-ci"),
+      ]),
+    );
+
+    expect(withDurations.kind).toBe("finding");
+    if (withDurations.kind !== "finding") return;
+    expect(withDurations.finding.summary).toContain("slower");
+
+    // `deployment_status` and most `check_run` deliveries report no duration at
+    // all, which is the case that must not produce invented latency evidence.
+    const untimed = makeEvents({ count: 12, failures: 6, spacingMs: 60_000 }).map((event) => ({
+      ...event,
+      durationMs: null,
+    }));
+
+    const withoutDurations = detector.evaluate(
+      ciWindow(untimed),
+      contextOf([warmBaseline("error-rate", 0.05, 20, "process:github-acme-checkout-ci")]),
+    );
+
+    expect(withoutDurations.kind).toBe("finding");
+    if (withoutDurations.kind !== "finding") return;
+    // No duration evidence invented for a pipeline that reported none.
+    expect(withoutDurations.finding.evidence.some((item) => item.metric === "latency-p95")).toBe(false);
   });
 });

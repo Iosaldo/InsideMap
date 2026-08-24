@@ -1,6 +1,8 @@
 import { Test } from "@nestjs/testing";
 import type { INestApplication } from "@nestjs/common";
 
+import type { EventStream } from "../src/ports";
+
 /**
  * End-to-end harness.
  *
@@ -35,6 +37,8 @@ export interface Harness {
     slaTargetMs?: number | null;
     costPerFailure?: number | null;
     currency?: "EUR" | "USD" | "GBP";
+    /** Overrides how much history detection considers for this scope. */
+    detectionWindowMs?: number | null;
     organizationId?: string;
     description?: string;
     domain?: string;
@@ -52,6 +56,15 @@ export interface Harness {
   advanceClock: (milliseconds: number) => void;
   /** Replaces an OAuth provider with a stand-in, so the flow can be driven without leaving the process. */
   registerOAuthProvider: (provider: { name: "google" | "github" }) => void;
+  /**
+   * Replaces an integration connector with a stand-in.
+   *
+   * The authorization flow is the one part of integrations that talks to a third
+   * party, and a test that reached api.github.com would be testing GitHub. This
+   * swaps the connector while leaving every other layer — controller, guards,
+   * state, encryption — real.
+   */
+  registerConnector: (connector: { vendor: string } & Record<string, unknown>) => void;
   /** Declares a notification, addressed to one person or to the whole tenant. */
   seedNotification: (input: {
     id: string;
@@ -60,6 +73,31 @@ export interface Harness {
     organizationId?: string;
     read?: boolean;
   }) => void;
+  /**
+   * Writes events straight to the store, bypassing ingestion.
+   *
+   * For volumes that would make an HTTP round trip per event absurd — the
+   * delivery aggregate has to be exercised well past the page size the old
+   * in-memory tally truncated at, and 1,500 POSTs would test supertest.
+   */
+  seedEvents: (input: {
+    count: number;
+    source?: string;
+    outcome?: "success" | "failure";
+    organizationId?: string;
+    /** Milliseconds between the reported instant and receipt. Default 0. */
+    lagMs?: number;
+    /**
+     * The process these belong to.
+     *
+     * Supply it to make the events detectable: they are queued for the worker
+     * under this scope, so `drain()` evaluates them. Omit it and they are stored
+     * but never evaluated, which is what a pure aggregate test wants.
+     */
+    processId?: string;
+    /** Milliseconds between consecutive events. Default 1. */
+    spacingMs?: number;
+  }) => Promise<void>;
   /** Declares a connected source. */
   seedIntegration: (input: {
     id: string;
@@ -141,14 +179,18 @@ export async function createHarness(
     MemoryRecommendationRepository,
     MemoryIntegrationRepository,
     MemoryNotificationRepository,
+    MemoryEventRepository,
   } = await import("../src/infrastructure/memory/memory.adapters");
   const { EventWorkerService } = await import("../src/modules/processing/event-worker.service");
   const { PasswordService } = await import("../src/modules/auth/password.service");
   const { AuthService } = await import("../src/modules/auth/auth.service");
   const { OAuthProviderRegistry } = await import("../src/modules/auth/oauth/providers");
+  const { ConnectorRegistry } = await import(
+    "../src/modules/integrations/connectors/connector.registry"
+  );
   const { MemoryUserRepository } = await import("../src/infrastructure/memory/memory.adapters");
 
-  const { CLOCK } = await import("../src/ports");
+  const { CLOCK, EVENT_STREAM } = await import("../src/ports");
 
   /**
    * A clock the test can move.
@@ -177,6 +219,8 @@ export async function createHarness(
   const processes = app.get(MemoryProcessRepository);
   const recommendations = app.get(MemoryRecommendationRepository);
   const integrations = app.get(MemoryIntegrationRepository);
+  const events = app.get(MemoryEventRepository);
+  const stream: EventStream = app.get(EVENT_STREAM);
   const notifications = app.get(MemoryNotificationRepository);
   const accounts = app.get(MemoryAccountRepository);
 
@@ -239,8 +283,10 @@ export async function createHarness(
       clockOffset += milliseconds;
     },
     registerOAuthProvider(provider) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      app.get(OAuthProviderRegistry).register(provider as any);
+      app.get(OAuthProviderRegistry).register(provider as never);
+    },
+    registerConnector(connector) {
+      app.get(ConnectorRegistry).register(connector as never);
     },
     async addTenant(otherOrganizationId: string) {
       tenantCounter += 1;
@@ -272,6 +318,52 @@ export async function createHarness(
         readAt: input.read === true ? Date.now() : null,
         createdAt: Date.now(),
       });
+    },
+    async seedEvents(input) {
+      const source = input.source ?? "stripe";
+      const outcome = input.outcome ?? "success";
+      const lagMs = input.lagMs ?? 0;
+      const spacingMs = input.spacingMs ?? 1;
+      const processId = input.processId ?? null;
+      const owner = input.organizationId ?? organizationId;
+      const now = Date.now();
+
+      for (let i = 0; i < input.count; i += 1) {
+        const timestamp = now - i * spacingMs;
+        const { event, created } = await events.insertIfAbsent({
+          id: `evt_seed_${source}_${outcome}_${i}_${Math.random().toString(36).slice(2)}`,
+          organizationId: owner,
+          source,
+          sourceEventId: `seed-${i}`,
+          eventType: `${source}.seeded`,
+          entityType: null,
+          entityId: null,
+          correlationId: null,
+          timestamp,
+          receivedAt: timestamp + lagMs,
+          processId,
+          outcome,
+          severity: "info",
+          durationMs: null,
+          message: "seeded",
+          payload: {},
+          metadata: {},
+          schemaVersion: 1,
+          processingStatus: "pending",
+          idempotencyKey: `seed-${source}-${outcome}-${i}-${Math.random()}`,
+        });
+
+        // Queued only when the caller named a process, so `drain()` evaluates
+        // them the way ingestion would. Without this the events exist and no
+        // detector ever sees them, which makes a delivery assertion vacuous.
+        if (created && processId !== null) {
+          await stream.publish({
+            organizationId: owner,
+            eventId: event.id,
+            scopeKey: `process:${processId}`,
+          });
+        }
+      }
     },
     seedIntegration(input) {
       integrations.seed({
@@ -352,6 +444,9 @@ export async function createHarness(
         slaTargetMs: config.slaTargetMs ?? null,
         costPerFailure: config.costPerFailure ?? null,
         currency: config.currency ?? "EUR",
+        // Seeded processes use the platform default window unless a test says
+        // otherwise — the long window is for provisioned CI scopes.
+        detectionWindowMs: config.detectionWindowMs ?? null,
       });
 
       // Declaring a process configures it for detection *and* makes it visible

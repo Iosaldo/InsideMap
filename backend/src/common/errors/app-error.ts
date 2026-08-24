@@ -14,12 +14,14 @@ export type ErrorCode =
   | "unauthenticated"
   | "invalid_api_key"
   | "invalid_signature"
+  | "integration_disconnected"
   | "invalid_provisioning_token"
   | "permission_denied"
   | "not_found"
   | "signal_not_found"
   | "event_not_found"
   | "slug_taken"
+  | "integration_exists"
   | "email_taken"
   | "invalid_verification_token"
   | "rate_limited"
@@ -116,12 +118,42 @@ export class AppError extends Error {
     );
   }
 
+  static integrationExists(name: string): AppError {
+    // Expected rather than exceptional: the console offers the catalogue from a
+    // list that can be seconds stale, so two operators connecting the same
+    // vendor at once is normal traffic, not misuse.
+    return new AppError(
+      "integration_exists",
+      "That source is already connected",
+      409,
+      `${name} is already connected to this workspace. Reconnect the existing integration instead of adding a second one.`,
+    );
+  }
+
   static permissionDenied(action: string): AppError {
     return new AppError(
       "permission_denied",
       "You do not have permission to perform this action",
       403,
       `Your credential does not include ${action}.`,
+    );
+  }
+
+  /**
+   * The delivery authenticated, and the integration is switched off.
+   *
+   * Deliberately not `invalid_signature`: the caller proved it holds the signing
+   * secret, so telling it the truth reveals nothing it did not already have, and
+   * a provider staring at repeated 401s would go looking for a credential
+   * problem that does not exist. 403 rather than 404 for the same reason — the
+   * endpoint is real and the credential is valid; the integration is off.
+   */
+  static integrationDisconnected(): AppError {
+    return new AppError(
+      "integration_disconnected",
+      "This integration is disconnected",
+      403,
+      "The credential is valid but the integration is not accepting deliveries. Reconnect it in InsideMap to resume.",
     );
   }
 

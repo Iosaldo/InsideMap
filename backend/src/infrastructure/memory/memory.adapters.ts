@@ -14,6 +14,7 @@ import type {
   EmailVerificationRepository,
   ApiKeyRecord,
   ApiKeyRepository,
+  DeliveryStatsBySource,
   AuditEntry,
   AuditLog,
   DecisionInput,
@@ -25,6 +26,16 @@ import type {
   FederatedProvider,
   IntegrationCategory,
   IntegrationRecord,
+  IntegrationCreation,
+  IntegrationCredentialDraft,
+  IntegrationCredentialRecord,
+  IntegrationCredentialRepository,
+  IntegrationDraft,
+  ProvisionedProcess,
+  DeliverableWebhook,
+  NewWebhook,
+  WebhookFormat,
+  WebhookState,
   IntegrationRepository,
   IntegrationState,
   MembershipRecord,
@@ -193,6 +204,42 @@ export class MemoryEventRepository implements EventRepository {
     }
 
     return latest;
+  }
+
+  /** The same aggregate the Postgres adapter computes, over the map. */
+  async deliveryStatsBySource(
+    organizationId: string,
+    from: number,
+    to: number,
+  ): Promise<DeliveryStatsBySource[]> {
+    const stats = new Map<string, { total: number; failures: number; lagSumMs: number; lastEventAt: number }>();
+
+    for (const event of this.byId.values()) {
+      if (event.organizationId !== organizationId) continue;
+      if (event.timestamp < from || event.timestamp > to) continue;
+
+      const current = stats.get(event.source) ?? {
+        total: 0,
+        failures: 0,
+        lagSumMs: 0,
+        lastEventAt: 0,
+      };
+
+      current.total += 1;
+      if (event.outcome === "failure" || event.outcome === "timeout") current.failures += 1;
+      current.lagSumMs += Math.max(0, event.receivedAt - event.timestamp);
+      current.lastEventAt = Math.max(current.lastEventAt, event.timestamp);
+
+      stats.set(event.source, current);
+    }
+
+    return [...stats.entries()].map(([source, value]) => ({
+      source,
+      total: value.total,
+      failures: value.failures,
+      avgLagMs: value.total === 0 ? 0 : value.lagSumMs / value.total,
+      lastEventAt: value.lastEventAt,
+    }));
   }
 }
 
@@ -461,12 +508,48 @@ export class MemoryEventStream implements EventStream {
 export class MemoryApiKeyRepository implements ApiKeyRepository {
   private readonly byPrefix = new Map<string, ApiKeyRecord>();
 
-  seed(record: ApiKeyRecord): void {
-    this.byPrefix.set(record.prefix, record);
+  /**
+   * Resolves the integration a credential belongs to, set by
+   * `MemoryIntegrationRepository` when it is constructed.
+   *
+   * A late back-reference rather than constructor injection, because that
+   * repository already takes this one and the two would not be constructible
+   * otherwise. Consulted live rather than copied onto the record at write time:
+   * the state changes under `setState`, and a copy would answer with whatever
+   * the integration used to be.
+   */
+  private integrations: { findByApiKeyId(apiKeyId: string): IntegrationRecord | null } | null = null;
+
+  useIntegrationLookup(lookup: { findByApiKeyId(apiKeyId: string): IntegrationRecord | null }): void {
+    this.integrations = lookup;
+  }
+
+  /**
+   * `integration` is not part of what is seeded: the link is resolved live at
+   * lookup, so storing one here would only be a copy to go stale.
+   */
+  seed(record: Omit<ApiKeyRecord, "integration">): void {
+    this.byPrefix.set(record.prefix, { ...record, integration: null });
   }
 
   async findByPrefix(prefix: string): Promise<ApiKeyRecord | null> {
-    return this.byPrefix.get(prefix) ?? null;
+    const record = this.byPrefix.get(prefix);
+    if (!record) return null;
+
+    const integration = this.integrations?.findByApiKeyId(record.id) ?? null;
+
+    return {
+      ...record,
+      integration:
+        integration === null
+          ? null
+          : {
+              id: integration.id,
+              state: integration.state,
+              vendor: integration.vendor,
+              externalId: integration.externalId,
+            },
+    };
   }
 
   async listForOrganization(organizationId: string): Promise<ApiKeyRecord[]> {
@@ -475,7 +558,7 @@ export class MemoryApiKeyRepository implements ApiKeyRepository {
     // leak one by widening a response.
     return [...this.byPrefix.values()]
       .filter((key) => key.organizationId === organizationId)
-      .map((key) => ({ ...key, hash: "", webhookSecret: null }))
+      .map((key) => ({ ...key, hash: "", webhookSecret: null, integration: null }))
       .sort((a, b) => b.createdAt - a.createdAt);
   }
 
@@ -483,6 +566,20 @@ export class MemoryApiKeyRepository implements ApiKeyRepository {
     for (const [prefix, record] of this.byPrefix) {
       if (record.id === id) this.byPrefix.set(prefix, { ...record, lastUsedAt: at });
     }
+  }
+
+  /**
+   * Rotation, for `MemoryIntegrationCredentialRepository`. Not on the port.
+   * Returns the key's prefix, matching what the Postgres adapter reports.
+   */
+  setWebhookSecret(id: string, secret: string): string | null {
+    for (const [prefix, record] of this.byPrefix) {
+      if (record.id === id) {
+        this.byPrefix.set(prefix, { ...record, webhookSecret: secret });
+        return prefix;
+      }
+    }
+    return null;
   }
 }
 
@@ -799,6 +896,24 @@ export class MemoryAuditLog implements AuditLog {
 export class MemoryProcessConfigRepository implements ProcessConfigRepository {
   private readonly configs = new Map<string, ProcessConfigRecord>();
 
+  /**
+   * Provisioned processes, resolved live from `MemoryProcessRepository`.
+   *
+   * In Postgres both repositories read one `process_configs` table, so a process
+   * provisioned when a source connects is immediately visible to detection.
+   * Splitting them here is an artefact of this driver, and without this link the
+   * memory driver would report "no configuration" for a process the Postgres
+   * driver had just created — a divergence that would only surface in production.
+   */
+  private provisioned: { findConfigByScopeKey(org: string, key: string): ProcessConfigRecord | null } | null =
+    null;
+
+  useProvisionedProcesses(lookup: {
+    findConfigByScopeKey(org: string, key: string): ProcessConfigRecord | null;
+  }): void {
+    this.provisioned = lookup;
+  }
+
   seed(record: ProcessConfigRecord): void {
     this.configs.set(`${record.organizationId}|${record.scopeKey}`, record);
   }
@@ -807,7 +922,13 @@ export class MemoryProcessConfigRepository implements ProcessConfigRepository {
     organizationId: string,
     scopeKey: string,
   ): Promise<ProcessConfigRecord | null> {
-    return this.configs.get(`${organizationId}|${scopeKey}`) ?? null;
+    // A seeded config wins: tests declare exact configuration, and provisioning
+    // must not overwrite what a test is asserting on.
+    return (
+      this.configs.get(`${organizationId}|${scopeKey}`) ??
+      this.provisioned?.findConfigByScopeKey(organizationId, scopeKey) ??
+      null
+    );
   }
 }
 
@@ -933,9 +1054,87 @@ export class MemoryProcessRepository implements ProcessRepository {
   private readonly edges = new Map<string, ProcessEdgeRecord[]>();
   private readonly dependencies = new Map<string, ProcessDependencyRecord[]>();
   private readonly openRecommendations = new Map<string, number>();
+  /** Detection window per process id, mirroring the column Postgres stores. */
+  private readonly detectionWindows = new Map<string, number | null>();
+  /** The join `mappedProcessIds` reads, keyed by integration id. */
+  private readonly integrationLinks = new Map<string, Set<string>>();
+
+  constructor(private readonly configs: MemoryProcessConfigRepository) {
+    // So detection sees a process the moment connecting a source provisions it,
+    // the way it would through the single Postgres table.
+    this.configs.useProvisionedProcesses(this);
+  }
 
   seed(record: ProcessRecord): void {
     this.processes.set(record.id, record);
+  }
+
+  async provisionForScope(record: ProvisionedProcess): Promise<ProcessRecord> {
+    const existing = [...this.processes.values()].find(
+      (process) =>
+        process.organizationId === record.organizationId && process.scopeKey === record.scopeKey,
+    );
+
+    // Idempotent, and existing configuration wins — same contract as the upsert
+    // with an empty `update` in the Postgres adapter.
+    if (existing) return existing;
+
+    const created: ProcessRecord = {
+      id: record.id,
+      organizationId: record.organizationId,
+      scopeKey: record.scopeKey,
+      displayName: record.displayName,
+      slug: record.slug,
+      description: record.description,
+      domain: null,
+      ownerUserId: null,
+      ownerTeam: null,
+      environment: "production",
+      businessImpact: 0.5,
+      slaTargetMs: null,
+      costPerFailure: null,
+      currency: "EUR",
+      archivedAt: null,
+      createdAt: record.createdAt,
+    };
+
+    this.processes.set(created.id, created);
+    this.detectionWindows.set(created.id, record.detectionWindowMs);
+    return created;
+  }
+
+  async linkIntegration(processConfigId: string, integrationId: string): Promise<void> {
+    const links = this.integrationLinks.get(integrationId) ?? new Set<string>();
+    links.add(processConfigId);
+    this.integrationLinks.set(integrationId, links);
+  }
+
+  /** What an integration feeds, for `mappedProcessIds`. */
+  processIdsForIntegration(integrationId: string): string[] {
+    return [...(this.integrationLinks.get(integrationId) ?? [])];
+  }
+
+  /** The configuration view of a provisioned process. See the config repository. */
+  findConfigByScopeKey(organizationId: string, scopeKey: string): ProcessConfigRecord | null {
+    const process = [...this.processes.values()].find(
+      (candidate) =>
+        candidate.organizationId === organizationId &&
+        candidate.scopeKey === scopeKey &&
+        candidate.archivedAt === null,
+    );
+
+    if (!process) return null;
+
+    return {
+      organizationId: process.organizationId,
+      scopeKey: process.scopeKey,
+      displayName: process.displayName,
+      businessImpact: process.businessImpact,
+      slaTargetMs: process.slaTargetMs,
+      costPerFailure: process.costPerFailure,
+      currency: process.currency,
+      detectionWindowMs: this.detectionWindows.get(process.id) ?? null,
+    };
   }
 
   seedGraph(processConfigId: string, nodes: ProcessNodeRecord[], edges: ProcessEdgeRecord[]): void {
@@ -1148,8 +1347,61 @@ export class MemorySimulationRepository implements SimulationRepository {
 export class MemoryIntegrationRepository implements IntegrationRepository {
   private readonly integrations = new Map<string, IntegrationRecord>();
 
+  /**
+   * Writes through to `MemoryApiKeyRepository` rather than holding its own copy,
+   * for the same reason provisioning does: a credential minted here has to
+   * authenticate a delivery immediately, and a private store would pass this
+   * adapter's tests while issuing webhook secrets that never worked.
+   */
+  constructor(private readonly apiKeys: MemoryApiKeyRepository) {
+    // So the webhook guard can read lifecycle state off the credential it
+    // resolves, the way the Postgres driver gets it from a join.
+    this.apiKeys.useIntegrationLookup(this);
+  }
+
   seed(record: IntegrationRecord): void {
     this.integrations.set(record.id, record);
+  }
+
+  /** Synchronous, because `MemoryApiKeyRepository` resolves it mid-lookup. */
+  findByApiKeyId(apiKeyId: string): IntegrationRecord | null {
+    for (const integration of this.integrations.values()) {
+      if (integration.apiKeyId === apiKeyId) return integration;
+    }
+    return null;
+  }
+
+  async touchLastEvent(integrationId: string, at: number): Promise<void> {
+    const integration = this.integrations.get(integrationId);
+    if (!integration) return;
+
+    // Monotonic, matching the Postgres adapter: an out-of-order delivery must
+    // not make the integration look staler than it is.
+    if (integration.lastEventAt !== null && integration.lastEventAt >= at) return;
+
+    this.integrations.set(integrationId, { ...integration, lastEventAt: at });
+  }
+
+  async create(draft: IntegrationDraft): Promise<IntegrationCreation> {
+    const { integration, apiKey } = draft;
+
+    // Mirrors the database's `@@unique([organizationId, vendor, externalId])`,
+    // so the in-memory driver refuses the duplicate rather than quietly holding
+    // two rows the Postgres driver would have rejected.
+    const clash = [...this.integrations.values()].some(
+      (existing) =>
+        existing.organizationId === integration.organizationId &&
+        existing.vendor === integration.vendor &&
+        existing.externalId === integration.externalId,
+    );
+    if (clash) return { created: false, conflict: "vendor" };
+
+    this.apiKeys.seed({ ...apiKey, lastUsedAt: null, expiresAt: null, revokedAt: null });
+
+    const record: IntegrationRecord = { ...integration, mappedProcessIds: [] };
+    this.integrations.set(record.id, record);
+
+    return { created: true, integration: record };
   }
 
   async list(
@@ -1191,6 +1443,26 @@ export class MemoryIntegrationRepository implements IntegrationRepository {
     return updated;
   }
 
+  async update(
+    organizationId: string,
+    id: string,
+    patch: { name?: string; settings?: Record<string, unknown>; externalId?: string },
+  ): Promise<IntegrationRecord | null> {
+    const integration = await this.find(organizationId, id);
+    if (!integration) return null;
+
+    const updated: IntegrationRecord = {
+      ...integration,
+      ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(patch.externalId !== undefined ? { externalId: patch.externalId } : {}),
+      // Replaced, not merged, matching the Postgres adapter.
+      ...(patch.settings !== undefined ? { settings: { ...patch.settings } } : {}),
+    };
+
+    this.integrations.set(id, updated);
+    return updated;
+  }
+
   async remove(organizationId: string, id: string): Promise<boolean> {
     const integration = await this.find(organizationId, id);
     if (!integration) return false;
@@ -1199,11 +1471,51 @@ export class MemoryIntegrationRepository implements IntegrationRepository {
   }
 }
 
+/**
+ * Provider tokens, in memory.
+ *
+ * Holds them in the clear, which is correct for this driver and only for this
+ * driver: the values never leave the process, and encrypting a value that lives
+ * in a `Map` next to its key protects nothing. The Postgres adapter is where
+ * encryption at rest is load-bearing.
+ */
+@Injectable()
+export class MemoryIntegrationCredentialRepository implements IntegrationCredentialRepository {
+  private readonly credentials = new Map<string, IntegrationCredentialRecord>();
+
+  constructor(
+    private readonly integrations: MemoryIntegrationRepository,
+    private readonly apiKeys: MemoryApiKeyRepository,
+  ) {}
+
+  async save(integrationId: string, draft: IntegrationCredentialDraft): Promise<void> {
+    this.credentials.set(integrationId, { integrationId, ...draft });
+  }
+
+  async read(integrationId: string): Promise<IntegrationCredentialRecord | null> {
+    return this.credentials.get(integrationId) ?? null;
+  }
+
+  async rotateWebhookSecret(
+    organizationId: string,
+    integrationId: string,
+    secret: string,
+  ): Promise<string | null> {
+    const integration = await this.integrations.find(organizationId, integrationId);
+    if (!integration?.apiKeyId) return null;
+
+    return this.apiKeys.setWebhookSecret(integration.apiKeyId, secret);
+  }
+}
+
 
 /** Outbound webhook targets, in memory. The signing secret is never held here. */
 @Injectable()
 export class MemoryWebhookRepository implements WebhookRepository {
   private readonly webhooks = new Map<string, WebhookRecord>();
+  /** Signing secrets, deliberately not on the record the listing returns. */
+  private readonly secrets = new Map<string, string>();
+  private readonly consecutiveFailures = new Map<string, number>();
 
   seed(record: WebhookRecord): void {
     this.webhooks.set(record.id, record);
@@ -1213,6 +1525,101 @@ export class MemoryWebhookRepository implements WebhookRepository {
     return [...this.webhooks.values()]
       .filter((webhook) => webhook.organizationId === organizationId)
       .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async create(webhook: NewWebhook): Promise<WebhookRecord> {
+    const record: WebhookRecord = {
+      id: webhook.id,
+      organizationId: webhook.organizationId,
+      name: webhook.name,
+      url: webhook.url,
+      format: webhook.format,
+      events: webhook.events,
+      state: "active",
+      lastDeliveryAt: null,
+      deliverySuccess: 0,
+      deliveryFailure: 0,
+      createdAt: webhook.createdAt,
+    };
+
+    this.webhooks.set(record.id, record);
+    // Held apart from the record, so the listing above cannot return it even by
+    // accident — the same guarantee the Postgres adapter gets from its projection.
+    this.secrets.set(record.id, webhook.secret);
+    return record;
+  }
+
+  async update(
+    organizationId: string,
+    id: string,
+    patch: {
+      name?: string;
+      url?: string;
+      format?: WebhookFormat;
+      events?: string[];
+      state?: WebhookState;
+    },
+  ): Promise<WebhookRecord | null> {
+    const existing = this.webhooks.get(id);
+    if (!existing || existing.organizationId !== organizationId) return null;
+
+    const updated: WebhookRecord = { ...existing, ...patch };
+    this.webhooks.set(id, updated);
+    if (patch.state !== undefined) this.consecutiveFailures.set(id, 0);
+    return updated;
+  }
+
+  async remove(organizationId: string, id: string): Promise<boolean> {
+    const existing = this.webhooks.get(id);
+    if (!existing || existing.organizationId !== organizationId) return false;
+
+    this.webhooks.delete(id);
+    this.secrets.delete(id);
+    this.consecutiveFailures.delete(id);
+    return true;
+  }
+
+  async listDeliverable(organizationId: string, eventType: string): Promise<DeliverableWebhook[]> {
+    return [...this.webhooks.values()]
+      .filter(
+        (webhook) =>
+          webhook.organizationId === organizationId &&
+          webhook.state === "active" &&
+          webhook.events.includes(eventType),
+      )
+      .map((webhook) => ({
+        id: webhook.id,
+        url: webhook.url,
+        format: webhook.format,
+        secret: this.secrets.get(webhook.id) ?? "",
+      }));
+  }
+
+  async recordDelivery(id: string, outcome: "success" | "failure", at: number): Promise<void> {
+    const existing = this.webhooks.get(id);
+    if (!existing) return;
+
+    if (outcome === "success") {
+      this.consecutiveFailures.set(id, 0);
+      this.webhooks.set(id, {
+        ...existing,
+        deliverySuccess: existing.deliverySuccess + 1,
+        lastDeliveryAt: at,
+      });
+      return;
+    }
+
+    const streak = (this.consecutiveFailures.get(id) ?? 0) + 1;
+    this.consecutiveFailures.set(id, streak);
+
+    this.webhooks.set(id, {
+      ...existing,
+      deliveryFailure: existing.deliveryFailure + 1,
+      lastDeliveryAt: at,
+      // Same limit as the Postgres adapter, so a test that proves the cut-off
+      // proves it for both drivers.
+      state: streak >= 5 ? "failing" : existing.state,
+    });
   }
 }
 
@@ -1226,6 +1633,10 @@ export class MemoryWebhookRepository implements WebhookRepository {
 @Injectable()
 export class MemoryNotificationRepository implements NotificationRepository {
   private readonly notifications = new Map<string, NotificationRecord>();
+
+  async create(record: NotificationRecord): Promise<void> {
+    this.notifications.set(record.id, record);
+  }
 
   seed(record: NotificationRecord): void {
     this.notifications.set(record.id, record);

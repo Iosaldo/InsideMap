@@ -4,6 +4,7 @@ import { APP_GUARD } from "@nestjs/core";
 import { RequestContextMiddleware } from "./common/middleware/request-context.middleware";
 import { AppConfigModule } from "./config/config.module";
 import { DetectionEngine } from "./domain/detection/engine";
+import { CiHealthDetector } from "./domain/detection/detectors/ci-health.detector";
 import { ErrorRateDetector } from "./domain/detection/detectors/error-rate.detector";
 import { LatencyDetector } from "./domain/detection/detectors/latency.detector";
 import { SlaBreachDetector } from "./domain/detection/detectors/sla-breach.detector";
@@ -43,12 +44,15 @@ import { SimulationsController } from "./modules/simulations/simulations.control
 import { SimulationsService } from "./modules/simulations/simulations.service";
 import { IntegrationsController } from "./modules/integrations/integrations.controller";
 import { IntegrationsService } from "./modules/integrations/integrations.service";
+import { IntegrationsOAuthService } from "./modules/integrations/integrations-oauth.service";
+import { ConnectorRegistry } from "./modules/integrations/connectors/connector.registry";
 import { OrganizationController } from "./modules/organization/organization.controller";
 import { OrganizationService } from "./modules/organization/organization.service";
 import { NotificationsController } from "./modules/notifications/notifications.controller";
 import { OverviewService } from "./modules/overview/overview.service";
 import { EventWorkerService } from "./modules/processing/event-worker.service";
 import { ProcessingService } from "./modules/processing/processing.service";
+import { SignalDispatcherService } from "./modules/processing/signal-dispatcher.service";
 import { EventsController } from "./modules/events/events.controller";
 import { SignalsController } from "./modules/signals/signals.controller";
 import { ID_GENERATOR, type IdGenerator } from "./ports";
@@ -102,12 +106,20 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
     AccountsService,
     IngestionService,
     ProcessingService,
+    SignalDispatcherService,
     EventWorkerService,
     OverviewService,
     ProcessesService,
     RecommendationsService,
     SimulationsService,
     IntegrationsService,
+    IntegrationsOAuthService,
+    {
+      // Same reason as `OAuthProviderRegistry` below: the constructor takes its
+      // list as an argument with a default, which DI would try to resolve.
+      provide: ConnectorRegistry,
+      useFactory: () => new ConnectorRegistry(),
+    },
     OrganizationService,
     {
       // A factory, because the registry takes its provider list as a
@@ -130,7 +142,14 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
       provide: DetectionEngine,
       useFactory: (ids: IdGenerator) =>
         new DetectionEngine(
-          [new ErrorRateDetector(), new LatencyDetector(), new SlaBreachDetector()],
+          [
+            new ErrorRateDetector(),
+            new LatencyDetector(),
+            new SlaBreachDetector(),
+            // Calibrated for CI's shape rather than transactional traffic; the
+            // gates the other three use are unreachable at a repository's volume.
+            new CiHealthDetector(),
+          ],
           ids,
         ),
       inject: [ID_GENERATOR],

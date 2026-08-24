@@ -27,6 +27,17 @@ export interface Integration {
    */
   health: HealthStatus;
   description: string;
+  /**
+   * What this integration reads from at the provider — a repository, a
+   * workspace. Null on an authorized integration means access was granted but
+   * nothing has been chosen yet.
+   */
+  externalId: string | null;
+  /**
+   * What this vendor gets pointed at, in the operator's words, or null when it
+   * connects by configuring a webhook by hand rather than by authorizing.
+   */
+  resourceLabel: string | null;
   connectedAt: number | null;
   lastEventAt: number | null;
   /** Null when nothing has ever been delivered — not zero deliveries. */
@@ -164,8 +175,14 @@ export interface ApiKey {
   revokedAt: number | null;
 }
 
+/** How a delivery is shaped for its destination. */
+export type WebhookFormat = "generic" | "slack" | "teams";
+
 export interface Webhook {
   id: string;
+  /** Human label, so a list of URLs is readable. Defaults to the host. */
+  name: string;
+  format: WebhookFormat;
   url: string;
   events: string[];
   state: "active" | "paused" | "failing";
