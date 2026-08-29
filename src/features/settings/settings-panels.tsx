@@ -33,7 +33,7 @@ import {
 import { useAppState } from "@/hooks/use-app-state";
 import {
   useApiKeys,
-  useOrganizations,
+  useCurrentUser,
   useSettings,
   useUpdateSettings,
   useWebhooks,
@@ -45,9 +45,15 @@ import { cn } from "@/lib/utils";
 /* --------------------------------------------------------------- general -- */
 
 export function GeneralSettings() {
-  const { organizationId } = useAppState();
-  const { data: organizations } = useOrganizations();
-  const organization = organizations?.find((org) => org.id === organizationId);
+  /**
+   * The workspace comes from the session, like the sidebar's.
+   *
+   * Finding it in a list needed an id to match, and the one this read came from
+   * app state, where it was hardcoded to a mock organization — so it matched
+   * nothing a real tenant owned and this whole panel rendered blank.
+   */
+  const { data: user } = useCurrentUser();
+  const organization = user?.organization ?? null;
 
   return (
     <div className="space-y-4">

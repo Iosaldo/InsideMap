@@ -82,10 +82,6 @@ function initialsOf(name: string, email: string): string {
   return email.slice(0, 2).toUpperCase();
 }
 
-export function listOrganizations(): Promise<Organization[]> {
-  return http<Organization[]>("/organizations");
-}
-
 export interface MemberQuery {
   search?: string;
   roles?: Role[];
