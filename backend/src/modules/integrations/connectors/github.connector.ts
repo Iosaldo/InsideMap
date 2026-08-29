@@ -33,6 +33,31 @@ const SUBSCRIBED_EVENTS = [
   "deployment_status",
 ] as const;
 
+/**
+ * GitHub's own explanation of a refusal.
+ *
+ * Worth the few lines: every failure here is a permission, a policy or a URL
+ * the provider rejected, and only GitHub knows which. Reporting our own guess
+ * instead sent an operator hunting through scopes for what was actually a
+ * delivery URL GitHub would not post to.
+ */
+async function reason(response: Response): Promise<string> {
+  try {
+    const body = (await response.json()) as {
+      message?: string;
+      errors?: Array<{ message?: string }>;
+    };
+    const details = (body.errors ?? [])
+      .map((error) => error.message)
+      .filter((message): message is string => Boolean(message))
+      .join("; ");
+
+    return [body.message, details].filter(Boolean).join(" - ") || `HTTP ${response.status}`;
+  } catch {
+    return `HTTP ${response.status}`;
+  }
+}
+
 function headers(accessToken: string): Record<string, string> {
   return {
     Authorization: `Bearer ${accessToken}`,
@@ -123,7 +148,10 @@ export class GitHubConnector implements ConnectorProvider {
     });
 
     if (!response.ok) {
-      throw new ConnectorError("GitHub would not list your repositories.", response.status);
+      throw new ConnectorError(
+        `GitHub would not list your repositories: ${await reason(response)}`,
+        response.status,
+      );
     }
 
     const repositories = (await response.json()) as Array<{
@@ -166,11 +194,11 @@ export class GitHubConnector implements ConnectorProvider {
     });
 
     if (!response.ok) {
-      // 422 is the common one: a hook with this URL already exists on the repo.
+      // No guess at what 422 meant: it covers both "hook already exists" and
+      // "that delivery URL is not one we will post to", and telling an operator
+      // the first when it was the second costs an afternoon.
       throw new ConnectorError(
-        response.status === 422
-          ? "GitHub already has a webhook for this repository pointing at InsideMap."
-          : "GitHub would not create the webhook for this repository.",
+        `GitHub would not create the webhook for ${input.resourceId}: ${await reason(response)}`,
         response.status,
       );
     }
@@ -196,7 +224,10 @@ export class GitHubConnector implements ConnectorProvider {
     // Already gone is the outcome we wanted. Anything else is worth reporting:
     // a webhook we failed to remove keeps delivering after a disconnect.
     if (!response.ok && response.status !== 404) {
-      throw new ConnectorError("GitHub would not remove the webhook.", response.status);
+      throw new ConnectorError(
+        `GitHub would not remove the webhook: ${await reason(response)}`,
+        response.status,
+      );
     }
   }
 }
