@@ -636,7 +636,7 @@ person when personal and to the tenant when not.
 | --- | --- |
 | `GET /health` | Overall status with dependency detail |
 | `GET /health/live` | Liveness. Checks nothing external, by design |
-| `GET /health/ready` | Readiness. Probes dependencies; 503 when not ready |
+| `GET /health/ready` | Readiness. Probes Postgres and the stream; 503 when not ready |
 
 Liveness deliberately has no dependency checks: wiring them in turns a brief
 database blip into a rolling restart of every replica. A readiness failure logs
