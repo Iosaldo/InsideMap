@@ -7,7 +7,7 @@ import { ConfidenceIndicator, SeverityBadge } from "@/components/common/indicato
 import { StatusRail } from "@/components/common/status-indicator";
 import { Badge } from "@/components/ui/badge";
 import { InfoTooltip } from "@/components/ui/overlays";
-import { useLiveClock } from "@/hooks/use-live-clock";
+import { useAppState } from "@/hooks/use-app-state";
 import { SEVERITY_TO_STATUS, SIGNAL_CATEGORY_LABEL } from "@/lib/constants";
 import { formatCurrency, formatMinutes, formatRelative } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -37,9 +37,7 @@ export function SignalRow({
   selected?: boolean;
   className?: string;
 }) {
-  // Signals come from the API, so they are timed against the wall clock rather
-  // than the fixed clock the mock dataset is generated around.
-  const now = useLiveClock();
+  const { now } = useAppState();
   const status = SEVERITY_TO_STATUS[signal.severity];
   const state = STATE_BADGE[signal.state];
   const topEvidence = signal.evidence[0];
