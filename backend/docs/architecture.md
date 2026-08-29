@@ -113,7 +113,7 @@ is reclaimed. A queue double that delivered exactly once would let every
 at-least-once bug — the entire reason idempotency exists — pass the suite
 untouched.
 
-It is also why 420 tests run with no Postgres, no Redis and no Docker. The cost
+It is also why 437 tests run with no Postgres, no Redis and no Docker. The cost
 is stated plainly in `security.md`: the Postgres and Redis adapters themselves
 are not covered by that suite.
 
