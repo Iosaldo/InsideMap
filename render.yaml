@@ -26,7 +26,8 @@ services:
     plan: free
     region: frankfurt
     rootDir: backend
-    buildCommand: npm ci && npx prisma generate && npm run build
+    # NODE_ENV=production would make `npm ci` skip @types/express and tsc fails.
+    buildCommand: npm ci --include=dev && npx prisma generate && npm run build
     # Free tier does not support preDeployCommand. Migrate on boot instead.
     startCommand: npx prisma migrate deploy && npm start
     healthCheckPath: /api/v1/health/live
@@ -72,7 +73,8 @@ services:
     plan: free
     region: frankfurt
     rootDir: backend
-    buildCommand: npm ci && npx prisma generate && npm run build
+    # NODE_ENV=production would make `npm ci` skip @types/express and tsc fails.
+    buildCommand: npm ci --include=dev && npx prisma generate && npm run build
     startCommand: npm run start:worker
     envVars:
       - fromGroup: insidemap-backend-secrets
