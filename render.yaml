@@ -27,8 +27,8 @@ services:
     region: frankfurt
     rootDir: backend
     buildCommand: npm ci && npx prisma generate && npm run build
-    preDeployCommand: npx prisma migrate deploy
-    startCommand: npm start
+    # Free tier does not support preDeployCommand. Migrate on boot instead.
+    startCommand: npx prisma migrate deploy && npm start
     healthCheckPath: /api/v1/health/live
     envVars:
       - fromGroup: insidemap-backend-secrets
@@ -74,7 +74,6 @@ services:
     rootDir: backend
     buildCommand: npm ci && npx prisma generate && npm run build
     startCommand: npm run start:worker
-    maxShutdownDelaySeconds: 60
     envVars:
       - fromGroup: insidemap-backend-secrets
       - key: NODE_VERSION
