@@ -46,10 +46,12 @@ services:
         value: redis
       - key: PUBLIC_API_URL
         value: https://insidemap-api.onrender.com/api/v1
+      # Production console (Vercel). localhost would send OAuth back to the
+      # developer's machine and CORS would reject the live origin.
       - key: CONSOLE_URL
-        value: http://localhost:3000
+        sync: false
       - key: CORS_ORIGIN
-        value: http://localhost:3000
+        sync: false
       - key: REDIS_URL
         fromService:
           name: insidemap-redis
@@ -91,4 +93,8 @@ services:
           type: keyvalue
           property: connectionString
       - key: DATABASE_URL
+        sync: false
+      # schema.prisma declares `directUrl = env("DIRECT_URL")`. `prisma generate`
+      # in this service's build reads that block even though migrate runs on the API.
+      - key: DIRECT_URL
         sync: false
