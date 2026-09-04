@@ -1,0 +1,100 @@
+# InsideMap backend on Render: NestJS API, event worker, Redis.
+# Postgres stays on Supabase — fill DATABASE_URL and DIRECT_URL in the Dashboard.
+# The Next.js console deploys separately (Vercel).
+
+envVarGroups:
+  - name: insidemap-backend-secrets
+    envVars:
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_REFRESH_SECRET
+        generateValue: true
+      - key: ENCRYPTION_KEY
+        generateValue: true
+
+services:
+  - type: keyvalue
+    name: insidemap-redis
+    plan: free
+    region: frankfurt
+    maxmemoryPolicy: noeviction
+    ipAllowList: []
+
+  - type: web
+    name: insidemap-api
+    runtime: node
+    plan: free
+    region: frankfurt
+    rootDir: backend
+    buildCommand: npm ci && npx prisma generate && npm run build
+    preDeployCommand: npx prisma migrate deploy
+    startCommand: npm start
+    healthCheckPath: /api/v1/health/live
+    envVars:
+      - fromGroup: insidemap-backend-secrets
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: API_BASE_PATH
+        value: /api/v1
+      - key: LOG_LEVEL
+        value: info
+      - key: PERSISTENCE_DRIVER
+        value: postgres
+      - key: STREAM_DRIVER
+        value: redis
+      - key: PUBLIC_API_URL
+        value: https://insidemap-api.onrender.com/api/v1
+      # Production console (Vercel). localhost would send OAuth back to the
+      # developer's machine and CORS would reject the live origin.
+      - key: CONSOLE_URL
+        sync: false
+      - key: CORS_ORIGIN
+        sync: false
+      - key: REDIS_URL
+        fromService:
+          name: insidemap-redis
+          type: keyvalue
+          property: connectionString
+      - key: DATABASE_URL
+        sync: false
+      - key: DIRECT_URL
+        sync: false
+      - key: GITHUB_CONNECTOR_CLIENT_ID
+        sync: false
+      - key: GITHUB_CONNECTOR_CLIENT_SECRET
+        sync: false
+
+  - type: worker
+    name: insidemap-worker
+    runtime: node
+    plan: free
+    region: frankfurt
+    rootDir: backend
+    buildCommand: npm ci && npx prisma generate && npm run build
+    startCommand: npm run start:worker
+    maxShutdownDelaySeconds: 60
+    envVars:
+      - fromGroup: insidemap-backend-secrets
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: LOG_LEVEL
+        value: info
+      - key: PERSISTENCE_DRIVER
+        value: postgres
+      - key: STREAM_DRIVER
+        value: redis
+      - key: REDIS_URL
+        fromService:
+          name: insidemap-redis
+          type: keyvalue
+          property: connectionString
+      - key: DATABASE_URL
+        sync: false
+      # schema.prisma declares `directUrl = env("DIRECT_URL")`. `prisma generate`
+      # in this service's build reads that block even though migrate runs on the API.
+      - key: DIRECT_URL
+        sync: false

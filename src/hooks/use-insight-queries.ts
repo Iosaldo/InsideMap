@@ -455,14 +455,6 @@ export function useCurrentUser() {
   });
 }
 
-export function useOrganizations() {
-  return useQuery({
-    queryKey: queryKeys.organization.list(),
-    queryFn: () => organizationApi.listOrganizations(),
-    staleTime: Infinity,
-  });
-}
-
 export function useMembers(query: organizationApi.MemberQuery = {}) {
   return useQuery({
     queryKey: queryKeys.organization.members(query),

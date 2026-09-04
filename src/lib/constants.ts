@@ -7,12 +7,17 @@ import type {
 import type { SignalCategory } from "@/types/signal";
 
 /**
- * Reference clock for the whole demo dataset.
+ * The clock the server renders with, before the browser's takes over.
  *
- * Mock data is generated deterministically relative to this constant instead of
- * `Date.now()`. Two reasons: the server and client must render identical
- * timestamps, and a demo dataset that drifts into "3 months ago" as the build
- * ages stops looking like a live operation.
+ * Every timestamp in the console is relative, and the server cannot know the
+ * browser's time — so both render this constant and `AppStateProvider` swaps in
+ * the real one on mount. The value itself is arbitrary and never reaches the
+ * screen: data arrives from the client-side query cache, which is after the
+ * swap. What matters is only that the server and the client's first paint agree.
+ *
+ * It is not a data anchor. It was one, for the mock dataset that used to be
+ * generated around it; that dataset is gone, and reading it as "now" is what
+ * left every live surface querying a window fifteen days in the past.
  */
 export const REFERENCE_NOW = Date.UTC(2026, 7, 14, 14, 45, 0);
 

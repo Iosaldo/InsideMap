@@ -15,7 +15,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/primitives";
-import { useLiveClock } from "@/hooks/use-live-clock";
+import { useAppState } from "@/hooks/use-app-state";
 import {
   useAcknowledgeSignal,
   useCurrentUser,
@@ -34,8 +34,7 @@ import {
 } from "@/lib/format";
 
 export function SignalDetail({ signalId }: { signalId: string }) {
-  // Live data, so the wall clock rather than the mock dataset's fixed clock.
-  const now = useLiveClock();
+  const { now } = useAppState();
   const { data: signal, isLoading, error, refetch } = useSignal(signalId);
   const { data: user } = useCurrentUser();
   const { data: events } = useSignalEvents(signalId);

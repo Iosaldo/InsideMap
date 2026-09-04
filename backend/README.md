@@ -28,7 +28,7 @@ decision trail, simulations over an M/M/1 projection model, integration
 management with credentials encrypted at rest, notifications, organization
 settings, member management and the audit log.
 
-**420 tests pass across 31 files, with no infrastructure required.** That
+**437 tests pass across 32 files, with no infrastructure required.** That
 includes the full pipeline driven through real HTTP, tenant isolation,
 idempotency under tenfold redelivery, webhook signature forgery and replay,
 account provisioning, worker retry and dead-lettering, password reset, OAuth

@@ -1,10 +1,11 @@
-import { Controller, Get, Inject, Res, Logger } from "@nestjs/common";
+import { Controller, Get, Inject, Optional, Res, Logger } from "@nestjs/common";
 import { ApiOperation, ApiTags } from "@nestjs/swagger";
 import type { Response } from "express";
 
 import { Public } from "../auth/decorators";
 import { AppConfigService } from "../../config/config.service";
 import { EVENT_STREAM, type EventStream } from "../../ports";
+import { PrismaService } from "../../infrastructure/prisma/prisma.service";
 
 /**
  * Health endpoints.
@@ -37,6 +38,17 @@ export class HealthController {
   constructor(
     private readonly config: AppConfigService,
     @Inject(EVENT_STREAM) private readonly stream: EventStream,
+    /**
+     * Named concretely, unlike everything else that reaches infrastructure.
+     *
+     * A port exists to hide which driver you were given, and this endpoint's
+     * whole job is to report on the driver you were actually given — so the
+     * abstraction is the wrong tool here, the same way `STREAM_DRIVER` is read
+     * below to decide whether to call the queue "redis" or "stream(memory)".
+     *
+     * Optional because `PERSISTENCE_DRIVER=memory` never constructs the client.
+     */
+    @Optional() private readonly prisma?: PrismaService,
   ) {}
 
   @Get()
@@ -70,30 +82,49 @@ export class HealthController {
   private async probe(): Promise<DependencyStatus[]> {
     const checks: DependencyStatus[] = [];
 
-    // A stream that cannot report its depth cannot be consumed from either, so
-    // this doubles as a connectivity check.
-    try {
-      const depth = await this.stream.depth();
-      checks.push({
-        name: this.config.get("STREAM_DRIVER") === "redis" ? "redis" : "stream(memory)",
-        status: "up",
-        detail: `depth=${depth}`,
-      });
-    } catch (error) {
-      // The reason is logged, not returned. This endpoint is `@Public()` — it
-      // has to be, or an orchestrator could not probe it — and a driver's error
-      // message routinely carries the host, the port and sometimes the
-      // connection string itself. "unreachable" is all an orchestrator needs;
-      // whoever is debugging has the logs.
-      this.logger.error({ error }, "Readiness probe: stream dependency is down");
-
-      checks.push({
-        name: this.config.get("STREAM_DRIVER") === "redis" ? "redis" : "stream(memory)",
-        status: "down",
-        detail: "unreachable",
-      });
+    /**
+     * The database, when there is one.
+     *
+     * Left out originally, which meant a replica whose `DATABASE_URL` pointed at
+     * a dead host reported `ready` with a 200 and was handed traffic it could
+     * not serve a single row of. Every read surface in the product goes through
+     * here, so it is checked first.
+     */
+    if (this.prisma) {
+      checks.push(
+        await this.check("postgres", async () => {
+          await this.prisma!.$queryRaw`SELECT 1`;
+          return undefined;
+        }),
+      );
     }
 
+    // A stream that cannot report its depth cannot be consumed from either, so
+    // this doubles as a connectivity check.
+    const streamName = this.config.get("STREAM_DRIVER") === "redis" ? "redis" : "stream(memory)";
+    checks.push(await this.check(streamName, async () => `depth=${await this.stream.depth()}`));
+
     return checks;
+  }
+
+  /**
+   * Runs one probe, reporting up or down without saying why.
+   *
+   * The reason is logged, not returned. This endpoint is `@Public()` — it has to
+   * be, or an orchestrator could not probe it — and a driver's error message
+   * routinely carries the host, the port and sometimes the connection string
+   * itself. "unreachable" is all an orchestrator needs; whoever is debugging has
+   * the logs.
+   */
+  private async check(
+    name: string,
+    probe: () => Promise<string | undefined>,
+  ): Promise<DependencyStatus> {
+    try {
+      return { name, status: "up", detail: await probe() };
+    } catch (error) {
+      this.logger.error({ error }, `Readiness probe: ${name} is down`);
+      return { name, status: "down", detail: "unreachable" };
+    }
   }
 }
