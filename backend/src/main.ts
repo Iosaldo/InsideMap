@@ -32,7 +32,7 @@ async function bootstrap(): Promise<void> {
   app.enableShutdownHooks();
 
   const port = config.get("PORT");
-  await app.listen(port);
+  await app.listen(port, "0.0.0.0");
 
   logger.log(
     `InsideMap API listening on :${port}${config.get("API_BASE_PATH")} ` +
