@@ -14,10 +14,14 @@ import {
   Webhook,
 } from "lucide-react";
 
+import { WebhookDialog } from "./webhook-dialog";
 import { CopyableCode } from "@/components/common/json-viewer";
 import { DefinitionRow, SectionHeader } from "@/components/common/page-header";
 import { CardSkeleton, ErrorState, RowSkeleton } from "@/components/common/states";
+// Aliased: `Webhook` is already the lucide icon imported above.
+import type { Webhook as WebhookTarget } from "@/types/organization";
 import { Can } from "@/components/common/can";
+import { ConfirmDialog } from "@/components/common/confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -37,6 +41,7 @@ import {
   useSettings,
   useUpdateSettings,
   useWebhooks,
+  useDeleteWebhook,
 } from "@/hooks/use-insight-queries";
 import { ApiError } from "@/lib/api/client";
 import { formatDate, formatRelative } from "@/lib/format";
@@ -427,6 +432,9 @@ function ApiKeysCard() {
 function WebhooksCard() {
   const { now } = useAppState();
   const { data, isLoading } = useWebhooks();
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<WebhookTarget | null>(null);
+  const remove = useDeleteWebhook();
 
   return (
     <Card>
@@ -435,14 +443,11 @@ function WebhooksCard() {
           <Webhook className="size-3.5 text-muted-foreground" />
           <CardTitle>Webhooks</CardTitle>
         </div>
-        <Button
-          size="xs"
-          variant="secondary"
-          disabled
-          title="Webhook creation is not available in the API yet"
-        >
-          Add endpoint
-        </Button>
+        <Can permission="integrations.manage">
+          <Button size="xs" variant="secondary" onClick={() => setAdding(true)}>
+            Add endpoint
+          </Button>
+        </Can>
       </CardHeader>
 
       {isLoading && <RowSkeleton rows={3} />}
@@ -452,7 +457,18 @@ function WebhooksCard() {
           {data.map((webhook) => (
             <li key={webhook.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
               <div className="min-w-0 flex-1">
-                <p className="truncate font-mono text-xs">{webhook.url}</p>
+                <p className="truncate text-xs font-medium">
+                  {webhook.name || hostOf(webhook.url)}
+                  <span className="ml-2 font-normal capitalize text-faint-foreground">
+                    {webhook.format}
+                  </span>
+                </p>
+                {/* The path is elided: a Slack or Teams incoming-webhook URL is
+                    itself the credential, so rendering it in full would put a
+                    working secret on a settings screen. */}
+                <p className="truncate font-mono text-2xs text-muted-foreground">
+                  {hostOf(webhook.url)}/…
+                </p>
                 <ul className="mt-1 flex flex-wrap gap-1">
                   {webhook.events.map((event) => (
                     <li key={event}>
@@ -499,12 +515,58 @@ function WebhooksCard() {
               >
                 {webhook.state}
               </Badge>
+
+              <Can permission="integrations.manage">
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  aria-label={`Remove ${webhook.name || hostOf(webhook.url)}`}
+                  className="text-muted-foreground hover:text-critical"
+                  onClick={() => setRemoving(webhook)}
+                >
+                  <Trash2 />
+                </Button>
+              </Can>
             </li>
           ))}
         </ul>
       )}
+
+      <WebhookDialog open={adding} onOpenChange={setAdding} />
+
+      <ConfirmDialog
+        open={removing !== null}
+        onOpenChange={(open) => !open && setRemoving(null)}
+        title={`Remove ${removing?.name || "this endpoint"}?`}
+        destructive
+        confirmLabel="Remove endpoint"
+        consequence={
+          <>
+            Signals stop being delivered here immediately. The URL is not stored
+            anywhere you can read it back, so adding it again means fetching a
+            new one from the provider.
+            <span className="mt-2 block">
+              To stop deliveries temporarily without losing the URL, pause it instead.
+            </span>
+          </>
+        }
+        onConfirm={async () => {
+          if (!removing) return;
+          await remove.mutateAsync(removing.id);
+          toast.success("Endpoint removed");
+        }}
+      />
     </Card>
   );
+}
+
+/** The host alone — the path of an incoming-webhook URL is the credential. */
+function hostOf(raw: string): string {
+  try {
+    return new URL(raw).hostname;
+  } catch {
+    return raw;
+  }
 }
 
 /* --------------------------------------------------------------- billing -- */

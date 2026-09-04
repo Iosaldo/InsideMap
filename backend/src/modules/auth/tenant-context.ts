@@ -30,6 +30,15 @@ export interface TenantContext {
   kind: PrincipalKind;
   /** Set when `kind` is `api-key`. */
   apiKeyId?: string;
+  /**
+   * The integration this delivery belongs to. Set by `WebhookGuard` when the
+   * credential is a provider webhook credential, absent for a first-party key.
+   *
+   * Carried whole rather than as an id so ingestion can both record the delivery
+   * against it and apply its correlation rules, without looking the same link up
+   * again — the webhook guard already joined it to authenticate the request.
+   */
+  integration?: { id: string; vendor: string; externalId: string | null };
   /** Set when `kind` is `user`. */
   userId?: string;
   /** The session the access token was issued under. Set for user principals. */

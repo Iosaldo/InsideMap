@@ -1,7 +1,10 @@
+import { createHmac } from "node:crypto";
+
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createHarness, type Harness } from "./harness";
+import { ConnectorError } from "../src/modules/integrations/connectors/connector";
 import { WebhookSignatureService } from "../src/modules/auth/webhook-signature.service";
 
 /**
@@ -213,6 +216,48 @@ describe("lifecycle", () => {
     expect(on.body.data.connectedAt).toBeGreaterThan(0);
   });
 
+  it("edits the name and replaces settings wholesale", async () => {
+    // Seeded with `{ region: "eu-west-1" }`, which the patch must not merge with.
+    harness.seedIntegration({ id: "int_edit" });
+    const token = await tokenFor("admin");
+
+    const patched = await request(harness.app.getHttpServer())
+      .patch(`${BASE}/integrations/int_edit`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ name: "Checkout (EU)", settings: { environment: "production", retries: 3 } })
+      .expect(200);
+
+    expect(patched.body.data.name).toBe("Checkout (EU)");
+    expect(patched.body.data.settings).toEqual({ environment: "production", retries: 3 });
+
+    const read = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/int_edit`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(read.body.data.name).toBe("Checkout (EU)");
+    expect(read.body.data.settings.region).toBeUndefined();
+    // The lifecycle is not this route's to move.
+    expect(read.body.data.state).toBe("connected");
+  });
+
+  it("refuses a setting that is not a scalar, and an empty patch", async () => {
+    harness.seedIntegration({ id: "int_bad" });
+    const token = await tokenFor("admin");
+
+    await request(harness.app.getHttpServer())
+      .patch(`${BASE}/integrations/int_bad`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ settings: { nested: { deep: true } } })
+      .expect(400);
+
+    await request(harness.app.getHttpServer())
+      .patch(`${BASE}/integrations/int_bad`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({})
+      .expect(400);
+  });
+
   it("deletes, and the integration stops existing", async () => {
     harness.seedIntegration({ id: "int_gone" });
     const token = await tokenFor("admin");
@@ -234,6 +279,465 @@ describe("lifecycle", () => {
       .get(`${BASE}/integrations/int_nope`)
       .set("Authorization", `Bearer ${token}`)
       .expect(404);
+  });
+});
+
+/**
+ * Connecting by authorizing at the provider.
+ *
+ * A stub connector stands in for GitHub — a test that reached api.github.com
+ * would be testing GitHub — but everything else is real: the controller, the
+ * guards, the encrypted state, the credential store, the lifecycle.
+ */
+describe("connecting by authorization", () => {
+  /** Records what the flow asked the provider to do, so it can be asserted on. */
+  interface StubCalls {
+    subscribed: Array<{ resourceId: string; deliveryUrl: string; secret: string }>;
+    unsubscribed: Array<{ resourceId: string; subscriptionId: string }>;
+  }
+
+  function stubConnector(calls: StubCalls) {
+    return {
+      vendor: "github",
+      label: "GitHub",
+      authorizeUrl: (input: { state: string; redirectUri: string; scopes: string }) =>
+        `https://github.test/login?state=${encodeURIComponent(input.state)}` +
+        `&scope=${encodeURIComponent(input.scopes)}` +
+        `&redirect_uri=${encodeURIComponent(input.redirectUri)}`,
+      exchange: async () => ({
+        accessToken: "gho_stub_token",
+        refreshToken: null,
+        expiresAt: null,
+        scopes: ["repo", "admin:repo_hook"],
+      }),
+      listResources: async () => [
+        { id: "acme/checkout", label: "acme/checkout", description: "", private: true },
+        { id: "acme/site", label: "acme/site", description: "", private: false },
+      ],
+      subscribe: async (input: { resourceId: string; deliveryUrl: string; secret: string }) => {
+        calls.subscribed.push(input);
+        return { subscriptionId: "hook_1" };
+      },
+      unsubscribe: async (input: { resourceId: string; subscriptionId: string }) => {
+        calls.unsubscribed.push({
+          resourceId: input.resourceId,
+          subscriptionId: input.subscriptionId,
+        });
+      },
+    };
+  }
+
+  let calls: StubCalls;
+
+  beforeEach(async () => {
+    await harness.close();
+    // The connector is only usable when the deployment has credentials for it,
+    // which is a rule worth booting with rather than around.
+    harness = await createHarness({
+      scopes: ["events:write", "events:read", "integrations:read", "integrations:write"],
+      // The connector's own OAuth App, not the sign-in one — they cannot be
+      // the same app, so they are not the same variables.
+      env: {
+        GITHUB_CONNECTOR_CLIENT_ID: "client-id",
+        GITHUB_CONNECTOR_CLIENT_SECRET: "client-secret",
+      },
+    });
+
+    calls = { subscribed: [], unsubscribed: [] };
+    harness.registerConnector(stubConnector(calls));
+  });
+
+  /** Walks legs 1 and 2, returning the integration the callback created. */
+  async function authorize(token: string): Promise<string> {
+    const start = await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/oauth/github/authorize`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const state = new URL(start.body.data.url).searchParams.get("state");
+    expect(state).toBeTruthy();
+
+    const callback = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/oauth/github/callback`)
+      .query({ code: "auth-code", state })
+      .expect(302);
+
+    const landing = new URL(String(callback.headers["location"]));
+    const id = landing.searchParams.get("connect");
+    expect(id).toBeTruthy();
+
+    return id!;
+  }
+
+  it("authorizes, then waits: nothing is connected until a resource is chosen", async () => {
+    const token = await tokenFor("admin");
+    const id = await authorize(token);
+
+    const integration = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/${id}`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    // Access granted, nothing chosen to read from, so nothing is delivering.
+    expect(integration.body.data.state).toBe("disconnected");
+    expect(integration.body.data.externalId).toBeNull();
+    expect(calls.subscribed).toHaveLength(0);
+  });
+
+  it("registers the webhook when a resource is chosen, and only then connects", async () => {
+    const token = await tokenFor("admin");
+    const id = await authorize(token);
+
+    const resources = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/${id}/resources`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(resources.body.data.map((r: { id: string }) => r.id)).toContain("acme/checkout");
+
+    const connected = await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/${id}/resource`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ resource: "acme/checkout" })
+      .expect(200);
+
+    expect(connected.body.data.state).toBe("connected");
+    expect(connected.body.data.externalId).toBe("acme/checkout");
+    expect(connected.body.data.settings.repository).toBe("acme/checkout");
+
+    expect(calls.subscribed).toHaveLength(1);
+    // The provider is told where to deliver and what to sign with, and the URL
+    // is the integration's own — not a shared one.
+    expect(calls.subscribed[0]!.deliveryUrl).toContain("/webhooks/github/");
+    expect(calls.subscribed[0]!.secret.length).toBeGreaterThan(20);
+  });
+
+  it("removes the provider webhook on disconnect, rather than only flipping a column", async () => {
+    const token = await tokenFor("admin");
+    const id = await authorize(token);
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/${id}/resource`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ resource: "acme/checkout" })
+      .expect(200);
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/${id}/disconnect`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    // Ingestion never reads the integration row, so without this the provider
+    // would keep delivering into an integration that reads as disconnected.
+    expect(calls.unsubscribed).toEqual([{ resourceId: "acme/checkout", subscriptionId: "hook_1" }]);
+
+    // Reconnecting subscribes again, with a freshly minted secret.
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/${id}/connect`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(calls.subscribed).toHaveLength(2);
+    expect(calls.subscribed[1]!.secret).not.toBe(calls.subscribed[0]!.secret);
+  });
+
+  it("removes the provider webhook when the integration is deleted", async () => {
+    const token = await tokenFor("admin");
+    const id = await authorize(token);
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/${id}/resource`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ resource: "acme/checkout" })
+      .expect(200);
+
+    await request(harness.app.getHttpServer())
+      .delete(`${BASE}/integrations/${id}`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(204);
+
+    // Unsubscribed *before* the row went: once it is deleted there is no stored
+    // subscription id left to remove one with, and the webhook would outlive
+    // everything that knows about it.
+    expect(calls.unsubscribed).toEqual([{ resourceId: "acme/checkout", subscriptionId: "hook_1" }]);
+
+    await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/${id}`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(404);
+  });
+
+  it("provisions a process for the connected repository, idempotently", async () => {
+    const token = await tokenFor("admin");
+    const id = await authorize(token);
+
+    async function connectTo(resource: string) {
+      await request(harness.app.getHttpServer())
+        .post(`${BASE}/integrations/${id}/resource`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ resource })
+        .expect(200);
+    }
+
+    await connectTo("acme/checkout");
+
+    const processes = await request(harness.app.getHttpServer())
+      .get(`${BASE}/processes`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const provisioned = (processes.body.data as Array<{ slug: string; name?: string }>).filter(
+      (process) => process.slug === "github-acme-checkout-ci",
+    );
+
+    // The repository is now a process the console can show and detection can
+    // configure — neither was true before it was connected.
+    expect(provisioned).toHaveLength(1);
+
+    // Reconnecting the same repository converges rather than duplicating.
+    await connectTo("acme/checkout");
+
+    const again = await request(harness.app.getHttpServer())
+      .get(`${BASE}/processes`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(
+      (again.body.data as Array<{ slug: string }>).filter(
+        (process) => process.slug === "github-acme-checkout-ci",
+      ),
+    ).toHaveLength(1);
+  });
+
+  it("refuses a tampered state, and one that has expired", async () => {
+    const token = await tokenFor("admin");
+
+    const start = await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/oauth/github/authorize`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const state = new URL(start.body.data.url).searchParams.get("state")!;
+
+    // A real mutation of the ciphertext, not an appended character: base64url
+    // decoding drops an orphan trailing character, so `state + "x"` decodes to
+    // the same bytes and would pass while proving nothing.
+    const parts = state.split(".");
+    const ciphertext = parts[3]!;
+    parts[3] = (ciphertext[0] === "A" ? "B" : "A") + ciphertext.slice(1);
+
+    // Authenticated encryption: a changed state fails to open rather than
+    // opening into something the caller chose. The browser is sent home with a
+    // reason rather than shown a JSON error on the API host — every exit from
+    // this route is a redirect, faults included.
+    const tampered = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/oauth/github/callback`)
+      .query({ code: "auth-code", state: parts.join(".") })
+      .expect(302);
+
+    expect(new URL(String(tampered.headers["location"])).searchParams.get("connect_error")).toBe(
+      "invalid_request",
+    );
+
+    // And an untampered state is still refused once it has aged out.
+    harness.advanceClock(11 * 60 * 1000);
+
+    const expired = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/oauth/github/callback`)
+      .query({ code: "auth-code", state })
+      .expect(302);
+
+    expect(new URL(String(expired.headers["location"])).searchParams.get("connect_error")).toBe(
+      "invalid_request",
+    );
+
+    // Nothing was created by either attempt.
+    const integrations = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(integrations.body.data).toHaveLength(0);
+  });
+
+  it("sends a declining operator home with a reason, not an error page", async () => {
+    const declined = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/oauth/github/callback`)
+      .query({ error: "access_denied" })
+      .expect(302);
+
+    const landing = new URL(String(declined.headers["location"]));
+    expect(landing.pathname).toBe("/integrations");
+    expect(landing.searchParams.get("connect_error")).toBe("provider_declined");
+  });
+
+  it("refuses to let an operator edit the settings the connection manages", async () => {
+    const token = await tokenFor("admin");
+    const id = await authorize(token);
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/${id}/resource`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ resource: "acme/checkout" })
+      .expect(200);
+
+    // Editing this would orphan the webhook: InsideMap could no longer name the
+    // subscription it has to remove.
+    await request(harness.app.getHttpServer())
+      .patch(`${BASE}/integrations/${id}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ settings: { repository: "acme/checkout", subscriptionId: "hook_999" } })
+      .expect(400);
+
+    // A patch that leaves them alone still works.
+    await request(harness.app.getHttpServer())
+      .patch(`${BASE}/integrations/${id}`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        settings: { repository: "acme/checkout", subscriptionId: "hook_1", team: "platform" },
+      })
+      .expect(200);
+  });
+
+  it("refuses a caller without permission to manage integrations", async () => {
+    const token = await tokenFor("viewer");
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/oauth/github/authorize`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(403);
+  });
+
+  it("creates nothing when the provider refuses the code", async () => {
+    harness.registerConnector({
+      ...stubConnector(calls),
+      exchange: async () => {
+        throw new Error("bad_verification_code");
+      },
+    });
+
+    const token = await tokenFor("admin");
+
+    const start = await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/oauth/github/authorize`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const state = new URL(start.body.data.url).searchParams.get("state");
+
+    const callback = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/oauth/github/callback`)
+      .query({ code: "auth-code", state })
+      .expect(302);
+
+    expect(
+      new URL(String(callback.headers["location"])).searchParams.get("connect_error"),
+    ).toBe("exchange_failed");
+
+    // The row is written after the exchange, never before, so a refusal leaves
+    // nothing half-connected behind.
+    const list = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(list.body.data).toHaveLength(0);
+  });
+
+  it("stays disconnected when the provider will not register the webhook", async () => {
+    const token = await tokenFor("admin");
+    const id = await authorize(token);
+
+    harness.registerConnector({
+      ...stubConnector(calls),
+      subscribe: async () => {
+        // What the real connector raises for GitHub's 422, which is the common
+        // refusal: a hook for this URL already exists on the repository.
+        throw new ConnectorError("GitHub already has a webhook for this repository.", 422);
+      },
+    });
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/${id}/resource`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ resource: "acme/checkout" })
+      .expect(400);
+
+    const after = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/${id}`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    // The webhook is registered before the state moves, so a provider failure
+    // leaves an integration that honestly reports it is not receiving anything.
+    expect(after.body.data.state).toBe("disconnected");
+    expect(after.body.data.externalId).toBeNull();
+  });
+
+  /**
+   * The whole thing, once, with nothing faked but GitHub itself.
+   *
+   * The stub records the delivery URL and signing secret it was handed, so the
+   * delivery below is sent to the endpoint the flow actually registered and
+   * signed with the secret it actually minted — which is the only way to prove
+   * the two halves agree.
+   */
+  it("authorizes, connects, receives, disconnects and reconnects", async () => {
+    const token = await tokenFor("admin");
+    const id = await authorize(token);
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/${id}/resource`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ resource: "acme/checkout" })
+      .expect(200);
+
+    const registration = calls.subscribed[0]!;
+
+    /** A GitHub delivery, signed the way GitHub signs. */
+    function deliver(secret: string) {
+      const body = JSON.stringify({ repository: { full_name: "acme/checkout" }, after: "abc123" });
+      const digest = createHmac("sha256", secret).update(Buffer.from(body, "utf8")).digest("hex");
+
+      return request(harness.app.getHttpServer())
+        .post(new URL(registration.deliveryUrl).pathname)
+        .set("Content-Type", "application/json")
+        .set("X-GitHub-Event", "push")
+        .set("X-GitHub-Delivery", `delivery-${Math.random().toString(36).slice(2)}`)
+        .set("X-Hub-Signature-256", `sha256=${digest}`)
+        .send(body);
+    }
+
+    await deliver(registration.secret).expect(202);
+
+    const receiving = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/${id}`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(receiving.body.data.state).toBe("connected");
+    expect(receiving.body.data.lastEventAt).toBeGreaterThan(0);
+    expect(receiving.body.data.eventsProcessed24h).toBe(1);
+    // Something has arrived, so health is now a measurement rather than a shrug.
+    expect(receiving.body.data.health).not.toBe("unknown");
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/${id}/disconnect`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const refused = await deliver(registration.secret).expect(403);
+    expect(refused.body.error.code).toBe("integration_disconnected");
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/${id}/connect`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    // Reconnecting re-registers at the provider with a freshly rotated secret,
+    // so the delivery has to be signed with the new one.
+    const reregistered = calls.subscribed[calls.subscribed.length - 1]!;
+    await deliver(reregistered.secret).expect(202);
   });
 });
 
@@ -382,6 +886,144 @@ describe("catalogue", () => {
 
   it("refuses an unauthenticated caller", async () => {
     await request(harness.app.getHttpServer()).get(`${BASE}/integrations/catalogue`).expect(401);
+  });
+});
+
+/**
+ * The catalogue may not advertise what the pipeline cannot receive.
+ *
+ * Five vendors shipped for a long time with no adapter: connecting one minted a
+ * webhook URL that answered `unsupported_source` on every delivery, forever.
+ * Availability is now derived from the adapter registry, so these assert the
+ * invariant itself rather than a hand-kept list that could drift again.
+ */
+/**
+ * Delivery metrics, past the page size.
+ *
+ * These figures were computed by paging the newest 1,000 events and tallying
+ * them in memory, so any tenant delivering more than that in a day was shown
+ * numbers derived from an arbitrary slice — and quietly, since nothing said the
+ * count was partial. The busiest integrations were the ones reported wrongly.
+ */
+describe("delivery metrics at volume", () => {
+  it("counts every delivery in the window, not the first page of them", async () => {
+    harness.seedIntegration({ id: "int_busy", vendor: "stripe", lastEventAt: null });
+
+    // Comfortably past the old 1,000-event ceiling, and with a failure ratio
+    // that a truncated tally would get wrong in a way a wider limit would hide.
+    await harness.seedEvents({ count: 1_200, source: "stripe", lagMs: 2_000 });
+    await harness.seedEvents({ count: 300, source: "stripe", outcome: "failure", lagMs: 2_000 });
+
+    const token = await tokenFor("admin");
+
+    const response = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/int_busy`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(response.body.data.eventsProcessed24h).toBe(1_500);
+    expect(response.body.data.errorRatePct).toBeCloseTo(20, 5);
+    expect(response.body.data.ingestLagSeconds).toBeCloseTo(2, 5);
+  });
+
+  it("counts only the asking organization's deliveries", async () => {
+    harness.seedIntegration({ id: "int_mine", vendor: "stripe", lastEventAt: null });
+    await harness.addTenant("org_other");
+
+    await harness.seedEvents({ count: 40, source: "stripe" });
+    await harness.seedEvents({ count: 900, source: "stripe", organizationId: "org_other" });
+
+    const token = await tokenFor("admin");
+
+    const response = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/int_mine`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(response.body.data.eventsProcessed24h).toBe(40);
+  });
+
+  it("attributes deliveries to the vendor that sent them", async () => {
+    harness.seedIntegration({ id: "int_stripe", vendor: "stripe", lastEventAt: null });
+    harness.seedIntegration({ id: "int_gh", vendor: "github", lastEventAt: null });
+
+    await harness.seedEvents({ count: 7, source: "stripe" });
+    await harness.seedEvents({ count: 3, source: "github" });
+
+    const token = await tokenFor("admin");
+
+    const list = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const counts = Object.fromEntries(
+      (list.body.data as Array<{ vendor: string; eventsProcessed24h: number }>).map((entry) => [
+        entry.vendor,
+        entry.eventsProcessed24h,
+      ]),
+    );
+
+    expect(counts["stripe"]).toBe(7);
+    expect(counts["github"]).toBe(3);
+  });
+});
+
+describe("catalogue availability", () => {
+  async function catalogue(token: string) {
+    const response = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/catalogue`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    return response.body.data as Array<{
+      vendor: string;
+      available: boolean;
+      unavailableReason: string | null;
+    }>;
+  }
+
+  it("marks a vendor available only when an adapter can normalize it", async () => {
+    const token = await tokenFor("admin");
+    const entries = await catalogue(token);
+
+    const available = entries.filter((entry) => entry.available).map((entry) => entry.vendor);
+    const unavailable = entries.filter((entry) => !entry.available).map((entry) => entry.vendor);
+
+    // The four registered in app.module.ts.
+    expect(available.sort()).toEqual(["generic", "github", "slack", "stripe"]);
+    expect(unavailable.sort()).toEqual([
+      "google-workspace",
+      "jira",
+      "microsoft-teams",
+      "notion",
+      "postgres",
+    ]);
+
+    // And every unavailable one says why, rather than simply failing later.
+    for (const entry of entries.filter((candidate) => !candidate.available)) {
+      expect(entry.unavailableReason).toBeTruthy();
+    }
+  });
+
+  it("refuses to connect a vendor the pipeline cannot receive from", async () => {
+    const token = await tokenFor("admin");
+
+    const refused = await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ vendor: "jira" })
+      .expect(400);
+
+    expect(refused.body.error.detail).toContain("never receives anything");
+
+    // Nothing was created on the way to refusing.
+    const list = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(list.body.data).toHaveLength(0);
   });
 });
 

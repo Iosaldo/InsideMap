@@ -20,11 +20,35 @@ import type { IntegrationCategory } from "../../ports";
  * told something untrue.
  */
 
+/**
+ * What connecting this vendor involves, when it is an authorization rather than
+ * a handover.
+ *
+ * Its presence is the whole switch: an entry with `oauth` sends the operator to
+ * the provider to sign in and grant access, and InsideMap registers the webhook
+ * itself. An entry without it keeps the older shape — we mint an endpoint and a
+ * signing secret, and somebody wires it up at the provider by hand.
+ */
+export interface CatalogueOAuth {
+  /** Sent verbatim to the provider's consent screen. */
+  scopes: string;
+  /** What gets picked afterwards, in the operator's words: "repository", "workspace". */
+  resourceLabel: string;
+  /**
+   * What that scope actually grants, said plainly.
+   *
+   * Shown before the operator leaves for the provider, because a consent screen
+   * is a bad place to read the fine print for the first time.
+   */
+  grantSummary: string;
+}
+
 export interface CatalogueEntry {
   vendor: string;
   name: string;
   category: IntegrationCategory;
   description: string;
+  oauth?: CatalogueOAuth;
 }
 
 export const CATALOGUE: readonly CatalogueEntry[] = [
@@ -45,6 +69,17 @@ export const CATALOGUE: readonly CatalogueEntry[] = [
     name: "GitHub",
     category: "development",
     description: "Pull requests, deployments and workflow runs.",
+    oauth: {
+      // Broad, and unavoidably so: GitHub has no scope that lists private
+      // repositories without also granting read/write to their contents, and
+      // `admin:repo_hook` is the only way to create the webhook for you.
+      scopes: "repo,admin:repo_hook",
+      resourceLabel: "repository",
+      grantSummary:
+        "Read and write access to your repositories, and permission to manage their webhooks. " +
+        "InsideMap only ever reads event deliveries — it does not write code — but GitHub has " +
+        "no narrower scope that can list private repositories and register a webhook.",
+    },
   },
   {
     vendor: "slack",
@@ -88,3 +123,16 @@ export const CATALOGUE: readonly CatalogueEntry[] = [
 export function findCatalogueEntry(vendor: string): CatalogueEntry | undefined {
   return CATALOGUE.find((entry) => entry.vendor === vendor);
 }
+
+/**
+ * Settings keys the authorization flow owns.
+ *
+ * Written when a resource is selected, and refused by `PATCH /integrations/:id`:
+ * an operator who edited `subscriptionId` in the Configure dialog would leave a
+ * webhook at the provider that InsideMap can no longer find, and therefore can
+ * never remove.
+ *
+ * Lives here, in the leaf module both services already import, rather than in
+ * either of them — the writer and the enforcer must agree on this list.
+ */
+export const MANAGED_SETTING_KEYS = ["repository", "subscriptionId"] as const;
