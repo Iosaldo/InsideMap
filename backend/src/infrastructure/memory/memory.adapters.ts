@@ -1812,3 +1812,276 @@ export class MemorySettingsRepository implements SettingsRepository {
     return updated;
   }
 }
+
+/**
+ * In-memory RAG repository.
+ *
+ * Keeps the whole Phase-2 flow — ingest, re-index, delete, hybrid search —
+ * runnable without Postgres, so the e2e suite exercises the same code paths
+ * the Prisma adapter does with real pgvector. Cosine similarity is computed
+ * in JavaScript over the stored arrays; the lexical score is a trivial token
+ * overlap. Neither is suitable for production scale, but both are faithful
+ * to the shape of the Prisma adapter's hybrid query.
+ */
+
+interface MemorySource {
+  id: string;
+  organizationId: string;
+  title: string;
+  mimeType: string;
+  byteSize: number;
+  sourceUri: string | null;
+  contentHash: string;
+  chunkCount: number;
+  embeddingModel: string;
+  embeddingDim: number;
+  status: "pending" | "processing" | "ready" | "failed";
+  statusDetail: string | null;
+  tags: string[];
+  createdAt: number;
+  updatedAt: number;
+  indexedAt: number | null;
+}
+
+interface MemoryChunk {
+  id: string;
+  documentId: string;
+  organizationId: string;
+  chunkIndex: number;
+  content: string;
+  tokenCount: number | null;
+  embedding: Float32Array;
+  embeddingModel: string;
+  metadata: Record<string, unknown>;
+}
+
+@Injectable()
+export class MemoryRagDocumentRepository {
+  private readonly sources = new Map<string, MemorySource>();
+  /** Scoped key `${organizationId}|${contentHash}` → document id, mirrors the Prisma unique index. */
+  private readonly hashIndex = new Map<string, string>();
+  private readonly chunks = new Map<string, MemoryChunk[]>();
+
+  async upsertSource(draft: {
+    id: string;
+    organizationId: string;
+    title: string;
+    mimeType: string;
+    byteSize: number;
+    sourceUri: string | null;
+    contentHash: string;
+    embeddingModel: string;
+    embeddingDim: number;
+    tags: string[];
+  }): Promise<{ document: MemorySource; created: boolean }> {
+    const key = `${draft.organizationId}|${draft.contentHash}`;
+    const existingId = this.hashIndex.get(key);
+    if (existingId !== undefined) {
+      const existing = this.sources.get(existingId);
+      if (existing) return { document: existing, created: false };
+    }
+
+    const now = Date.now();
+    const document: MemorySource = {
+      id: draft.id,
+      organizationId: draft.organizationId,
+      title: draft.title,
+      mimeType: draft.mimeType,
+      byteSize: draft.byteSize,
+      sourceUri: draft.sourceUri,
+      contentHash: draft.contentHash,
+      chunkCount: 0,
+      embeddingModel: draft.embeddingModel,
+      embeddingDim: draft.embeddingDim,
+      status: "pending",
+      statusDetail: null,
+      tags: [...draft.tags],
+      createdAt: now,
+      updatedAt: now,
+      indexedAt: null,
+    };
+
+    this.sources.set(document.id, document);
+    this.hashIndex.set(key, document.id);
+    return { document, created: true };
+  }
+
+  async markStatus(
+    organizationId: string,
+    documentId: string,
+    status: MemorySource["status"],
+    statusDetail?: string,
+  ): Promise<void> {
+    const document = this.sources.get(documentId);
+    if (!document || document.organizationId !== organizationId) return;
+    const now = Date.now();
+    this.sources.set(documentId, {
+      ...document,
+      status,
+      statusDetail: statusDetail ?? null,
+      updatedAt: now,
+      indexedAt: status === "ready" ? now : document.indexedAt,
+    });
+  }
+
+  async replaceChunks(
+    organizationId: string,
+    documentId: string,
+    chunks: readonly {
+      id: string;
+      documentId: string;
+      organizationId: string;
+      chunkIndex: number;
+      content: string;
+      tokenCount: number | null;
+      embedding: readonly number[];
+      embeddingModel: string;
+      metadata: Record<string, unknown>;
+    }[],
+  ): Promise<void> {
+    const document = this.sources.get(documentId);
+    if (!document || document.organizationId !== organizationId) return;
+
+    this.chunks.set(
+      documentId,
+      chunks.map((chunk) => ({
+        ...chunk,
+        embedding: new Float32Array(chunk.embedding),
+      })),
+    );
+
+    // The source row carries the model/dim summary used by the UI and by
+    // the retrieval-filter predicate. All chunks in one replacement share
+    // one model, so we lift it onto the source row here — otherwise a
+    // model-change reindex would leave the source labelled with the old
+    // model and nothing would ever surface it.
+    const first = chunks[0];
+    this.sources.set(documentId, {
+      ...document,
+      chunkCount: chunks.length,
+      embeddingModel: first ? first.embeddingModel : document.embeddingModel,
+      updatedAt: Date.now(),
+    });
+  }
+
+  async find(organizationId: string, id: string): Promise<MemorySource | null> {
+    const document = this.sources.get(id);
+    if (!document || document.organizationId !== organizationId) return null;
+    return document;
+  }
+
+  async list(query: { organizationId: string; limit: number }): Promise<MemorySource[]> {
+    return [...this.sources.values()]
+      .filter((document) => document.organizationId === query.organizationId)
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, query.limit);
+  }
+
+  async delete(organizationId: string, id: string): Promise<boolean> {
+    const document = this.sources.get(id);
+    if (!document || document.organizationId !== organizationId) return false;
+    this.sources.delete(id);
+    this.hashIndex.delete(`${document.organizationId}|${document.contentHash}`);
+    this.chunks.delete(id);
+    return true;
+  }
+
+  async search(query: {
+    organizationId: string;
+    embedding: readonly number[];
+    text: string;
+    embeddingModel: string;
+    topK: number;
+    vectorWeight: number;
+  }): Promise<Array<{
+    chunkId: string;
+    documentId: string;
+    title: string;
+    chunkIndex: number;
+    content: string;
+    tags: string[];
+    vectorScore: number;
+    lexicalScore: number;
+    score: number;
+    metadata: Record<string, unknown>;
+  }>> {
+    const queryVector = new Float32Array(query.embedding);
+    const queryTokens = tokenise(query.text);
+
+    const candidates: Array<{ chunk: MemoryChunk; document: MemorySource; vector: number; lexical: number }> = [];
+
+    for (const chunks of this.chunks.values()) {
+      for (const chunk of chunks) {
+        if (chunk.organizationId !== query.organizationId) continue;
+        // Honest hygiene: a chunk embedded with a different model is in a
+        // different vector space, so comparing distances to it is noise.
+        if (chunk.embeddingModel !== query.embeddingModel) continue;
+
+        const document = this.sources.get(chunk.documentId);
+        if (!document) continue;
+
+        const vector = cosineSimilarity(queryVector, chunk.embedding);
+        const lexical = overlapScore(queryTokens, tokenise(chunk.content));
+        candidates.push({ chunk, document, vector, lexical });
+      }
+    }
+
+    const vectorWeight = Math.max(0, Math.min(1, query.vectorWeight));
+    const lexicalWeight = 1 - vectorWeight;
+
+    return candidates
+      .map(({ chunk, document, vector, lexical }) => ({
+        chunkId: chunk.id,
+        documentId: chunk.documentId,
+        title: document.title,
+        chunkIndex: chunk.chunkIndex,
+        content: chunk.content,
+        tags: document.tags,
+        vectorScore: vector,
+        lexicalScore: lexical,
+        score: vector * vectorWeight + lexical * lexicalWeight,
+        metadata: chunk.metadata,
+      }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, query.topK);
+  }
+}
+
+function cosineSimilarity(a: Float32Array, b: Float32Array): number {
+  if (a.length === 0 || b.length === 0 || a.length !== b.length) return 0;
+  let dot = 0;
+  let magA = 0;
+  let magB = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    const av = a[i]!;
+    const bv = b[i]!;
+    dot += av * bv;
+    magA += av * av;
+    magB += bv * bv;
+  }
+  const denom = Math.sqrt(magA) * Math.sqrt(magB);
+  if (denom === 0) return 0;
+  // Cosine similarity lives in [-1, 1]; shift to [0, 1] so it combines
+  // cleanly with the lexical score, which is already [0, 1].
+  const raw = dot / denom;
+  return (raw + 1) / 2;
+}
+
+function tokenise(text: string): Set<string> {
+  const tokens = text
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[^\p{Letter}\p{Number}\s]/gu, " ")
+    .split(/\s+/)
+    .filter((token) => token.length > 2);
+  return new Set(tokens);
+}
+
+function overlapScore(query: Set<string>, chunk: Set<string>): number {
+  if (query.size === 0 || chunk.size === 0) return 0;
+  let overlap = 0;
+  for (const token of query) {
+    if (chunk.has(token)) overlap += 1;
+  }
+  return overlap / query.size;
+}
