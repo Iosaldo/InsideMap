@@ -1707,6 +1707,155 @@ export interface RateLimiter {
 }
 
 /**
+ * RAG document repository (Phase 2).
+ *
+ * Models the two-table pattern enforced by the migration: a `source` row that
+ * carries the identity, hash and status of an uploaded document, and the
+ * `chunk` rows that carry the embeddings and the text the chat assistant
+ * cites back. Deletion is modelled as a single operation that must cascade,
+ * because leaving chunks behind would quietly keep retired policies in
+ * search results.
+ *
+ * The interface stays agnostic about *where* the vectors live: the Prisma
+ * adapter stores them in pgvector, the memory adapter in a Map of
+ * `Float32Array`s. Callers never see the storage choice, which is what makes
+ * the memory driver viable for tests of the ingestion and search flows.
+ */
+
+export const RAG_DOCUMENT_REPOSITORY = Symbol("RagDocumentRepository");
+
+export type RagDocumentStatus = "pending" | "processing" | "ready" | "failed";
+
+export interface RagDocumentSource {
+  id: string;
+  organizationId: string;
+  title: string;
+  mimeType: string;
+  byteSize: number;
+  sourceUri: string | null;
+  contentHash: string;
+  chunkCount: number;
+  embeddingModel: string;
+  embeddingDim: number;
+  status: RagDocumentStatus;
+  statusDetail: string | null;
+  tags: string[];
+  createdAt: number;
+  updatedAt: number;
+  indexedAt: number | null;
+}
+
+export interface RagChunkDraft {
+  id: string;
+  documentId: string;
+  organizationId: string;
+  chunkIndex: number;
+  content: string;
+  tokenCount: number | null;
+  embedding: readonly number[];
+  embeddingModel: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface RagDocumentDraft {
+  id: string;
+  organizationId: string;
+  title: string;
+  mimeType: string;
+  byteSize: number;
+  sourceUri: string | null;
+  contentHash: string;
+  embeddingModel: string;
+  embeddingDim: number;
+  tags: string[];
+}
+
+export interface RagSearchQuery {
+  organizationId: string;
+  embedding: readonly number[];
+  /** Raw user text used for the lexical half of the hybrid search. */
+  text: string;
+  /** Required for honest results — mixing vectors from different models yields nonsense distances. */
+  embeddingModel: string;
+  topK: number;
+  /** Share of the final score attributed to the vector half; the rest goes to lexical. */
+  vectorWeight: number;
+}
+
+export interface RagSearchHit {
+  chunkId: string;
+  documentId: string;
+  title: string;
+  chunkIndex: number;
+  content: string;
+  tags: string[];
+  /** Cosine similarity in [0, 1], where 1 is identical. */
+  vectorScore: number;
+  /** Normalised lexical score in [0, 1]. */
+  lexicalScore: number;
+  /** Weighted combination used for ordering. */
+  score: number;
+  metadata: Record<string, unknown>;
+}
+
+export interface RagListQuery {
+  organizationId: string;
+  limit: number;
+}
+
+export interface RagIngestOutcome {
+  document: RagDocumentSource;
+  /** False when the same `contentHash` already existed; the caller may skip re-embedding in that case. */
+  created: boolean;
+}
+
+export interface RagDocumentRepository {
+  /**
+   * Idempotent upsert of a document source.
+   *
+   * On conflict with `(organizationId, contentHash)` the existing row is
+   * returned with `created=false`; the service then decides whether to
+   * re-embed (model changed) or short-circuit.
+   */
+  upsertSource(draft: RagDocumentDraft): Promise<RagIngestOutcome>;
+
+  markStatus(
+    organizationId: string,
+    documentId: string,
+    status: RagDocumentStatus,
+    statusDetail?: string,
+  ): Promise<void>;
+
+  /**
+   * Replaces the chunk set for a document atomically.
+   *
+   * Called at the end of a successful indexing run so a partial failure
+   * cannot leave half-indexed documents visible to retrieval. The
+   * implementation is responsible for atomicity (a transaction in Prisma,
+   * a swap in memory).
+   */
+  replaceChunks(
+    organizationId: string,
+    documentId: string,
+    chunks: readonly RagChunkDraft[],
+  ): Promise<void>;
+
+  find(organizationId: string, id: string): Promise<RagDocumentSource | null>;
+
+  list(query: RagListQuery): Promise<RagDocumentSource[]>;
+
+  /** Returns true when a row was actually removed. False means absent (or belonged to another tenant). */
+  delete(organizationId: string, id: string): Promise<boolean>;
+
+  /**
+   * Hybrid retrieval: vector similarity + full-text score, filtered by tenant.
+   *
+   * The caller provides the already-computed query embedding so the port
+   * stays free of any dependency on the LLM runtime — this is purely a
+   * database contract.
+   */
+  search(query: RagSearchQuery): Promise<RagSearchHit[]>;
+}
  * One-shot OAuth `nonce` values.
  *
  * The encrypted `state` blob is replayable until its TTL unless the nonce

@@ -276,6 +276,41 @@ export const configurationSchema = z
     /** How many tool-calling turns the agent is allowed before it must answer. */
     LLM_MAX_TOOL_ITERATIONS: z.coerce.number().int().min(1).max(10).default(4),
     LLM_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.2),
+
+    /**
+     * Local RAG (Phase 2 PoC) — Retrieval-Augmented Generation.
+     *
+     * Builds on Phase 1: the same OpenAI-compatible runtime also serves the
+     * embedding model (`POST /v1/embeddings`). Disabled by default so a
+     * deployment that only wants the chat assistant does not have to carry
+     * the embedding model's extra 1–2 GB of weights.
+     *
+     * The embedding dimension is a *schema* decision: changing it needs a
+     * database migration (the vector column is fixed at `vector(N)`). The
+     * default — 1024 — matches both `bge-m3` and `qwen3-embedding:0.6b`,
+     * which keeps the choice flexible without re-indexing. Model changes
+     * within the same dimension still invalidate stored embeddings and are
+     * detected at query time via the `embeddingModel` column.
+     */
+    RAG_ENABLED: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+    EMBEDDING_MODEL: z.string().default("bge-m3"),
+    /** Fixed by the schema. 1024 covers BGE-M3 and Qwen3-Embedding; swapping to a model with a different dimension requires a migration. */
+    EMBEDDING_DIM: z.coerce.number().int().positive().default(1024),
+    /** Approximate chunk size in characters. 300-800 tokens ≈ 1_200-3_200 chars. */
+    RAG_CHUNK_SIZE_CHARS: z.coerce.number().int().min(200).max(8_000).default(1_600),
+    /** Overlap between adjacent chunks to keep ideas that straddle a boundary addressable. */
+    RAG_CHUNK_OVERLAP_CHARS: z.coerce.number().int().min(0).max(2_000).default(200),
+    /** Maximum chunks returned per retrieval. Capped to keep the context window healthy. */
+    RAG_SEARCH_TOP_K: z.coerce.number().int().min(1).max(20).default(5),
+    /** Weight given to the vector similarity in hybrid search. The remainder goes to the lexical score. */
+    RAG_HYBRID_VECTOR_WEIGHT: z.coerce.number().min(0).max(1).default(0.7),
+    /** Hard cap on a single document body, enforced before ingestion. */
+    RAG_MAX_DOCUMENT_BYTES: z.coerce.number().int().positive().default(1_000_000),
+    /** How many embedding inputs we send to the runtime in one HTTP call. */
+    RAG_EMBED_BATCH_SIZE: z.coerce.number().int().min(1).max(128).default(16),
   })
   .superRefine((env, ctx) => {
     // Driver selection decides which connection strings are actually required,
