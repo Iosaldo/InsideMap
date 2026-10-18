@@ -3603,3 +3603,150 @@ function toVectorLiteral(embedding: readonly number[]): string {
   }
   return `[${parts.join(",")}]`;
 }
+
+/**
+ * ML prediction cache backed by Postgres.
+ *
+ * Thin wrapper around Prisma — all the storage decisions live in the
+ * schema and the migration (payload as JSONB, denormalised metadata
+ * columns for cheap filtering, enum for kinds). The adapter translates
+ * between the TS domain shape (lowercase kind strings matching the Node
+ * convention everywhere else) and the Prisma enum (SCREAMING_CASE,
+ * matching the convention in this file).
+ */
+
+type PrismaMlKind = "SLA_RISK" | "ANOMALY_SERIES" | "FORECAST" | "CONFORMANCE";
+type TsMlKind = "sla-risk" | "anomaly-series" | "forecast" | "conformance";
+
+const ML_KIND_TO_DB: Record<TsMlKind, PrismaMlKind> = {
+  "sla-risk": "SLA_RISK",
+  "anomaly-series": "ANOMALY_SERIES",
+  forecast: "FORECAST",
+  conformance: "CONFORMANCE",
+};
+
+const ML_KIND_FROM_DB: Record<PrismaMlKind, TsMlKind> = {
+  SLA_RISK: "sla-risk",
+  ANOMALY_SERIES: "anomaly-series",
+  FORECAST: "forecast",
+  CONFORMANCE: "conformance",
+};
+
+export interface PrismaMlPredictionRow {
+  id: string;
+  organizationId: string;
+  processId: string | null;
+  kind: TsMlKind;
+  computedAt: number;
+  payload: Record<string, unknown>;
+  modelName: string;
+  modelVersion: string;
+  modelFramework: string;
+  dataFingerprint: string;
+  summary: string;
+  createdAt: number;
+}
+
+@Injectable()
+export class PrismaMlPredictionRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async insert(draft: {
+    id: string;
+    organizationId: string;
+    processId: string | null;
+    kind: TsMlKind;
+    computedAt: number;
+    payload: Record<string, unknown>;
+    modelName: string;
+    modelVersion: string;
+    modelFramework: string;
+    dataFingerprint: string;
+    summary: string;
+  }): Promise<PrismaMlPredictionRow> {
+    const row = await this.prisma.mlPrediction.create({
+      data: {
+        id: draft.id,
+        organizationId: draft.organizationId,
+        processId: draft.processId,
+        kind: ML_KIND_TO_DB[draft.kind],
+        computedAt: BigInt(draft.computedAt),
+        payload: draft.payload as unknown as Prisma.InputJsonValue,
+        modelName: draft.modelName,
+        modelVersion: draft.modelVersion,
+        modelFramework: draft.modelFramework,
+        dataFingerprint: draft.dataFingerprint,
+        summary: draft.summary,
+      },
+    });
+    return toMlRow(row);
+  }
+
+  async latest(
+    organizationId: string,
+    kind: TsMlKind,
+    processId?: string | null,
+  ): Promise<PrismaMlPredictionRow | null> {
+    const row = await this.prisma.mlPrediction.findFirst({
+      where: {
+        organizationId,
+        kind: ML_KIND_TO_DB[kind],
+        // Explicit undefined → ignore the filter. Null → match rows whose
+        // processId is itself null. Same semantics as the memory adapter.
+        ...(processId !== undefined ? { processId: processId ?? null } : {}),
+      },
+      orderBy: { computedAt: "desc" },
+    });
+    return row ? toMlRow(row) : null;
+  }
+
+  async list(query: {
+    organizationId: string;
+    kinds?: readonly TsMlKind[];
+    processId?: string | null;
+    limit: number;
+  }): Promise<PrismaMlPredictionRow[]> {
+    const rows = await this.prisma.mlPrediction.findMany({
+      where: {
+        organizationId: query.organizationId,
+        ...(query.kinds && query.kinds.length > 0
+          ? { kind: { in: query.kinds.map((k) => ML_KIND_TO_DB[k]) } }
+          : {}),
+        ...(query.processId !== undefined ? { processId: query.processId ?? null } : {}),
+      },
+      orderBy: { computedAt: "desc" },
+      take: query.limit,
+    });
+    return rows.map(toMlRow);
+  }
+}
+
+function toMlRow(row: {
+  id: string;
+  organizationId: string;
+  processId: string | null;
+  kind: string;
+  computedAt: bigint;
+  payload: Prisma.JsonValue;
+  modelName: string;
+  modelVersion: string;
+  modelFramework: string;
+  dataFingerprint: string;
+  summary: string;
+  createdAt: Date;
+}): PrismaMlPredictionRow {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    processId: row.processId,
+    kind: ML_KIND_FROM_DB[row.kind as PrismaMlKind] ?? "sla-risk",
+    computedAt: Number(row.computedAt),
+    payload: (row.payload as Record<string, unknown> | null) ?? {},
+    modelName: row.modelName,
+    modelVersion: row.modelVersion,
+    modelFramework: row.modelFramework,
+    dataFingerprint: row.dataFingerprint,
+    summary: row.summary,
+    createdAt: row.createdAt.getTime(),
+  };
+}
