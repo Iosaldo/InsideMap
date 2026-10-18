@@ -311,6 +311,33 @@ export const configurationSchema = z
     RAG_MAX_DOCUMENT_BYTES: z.coerce.number().int().positive().default(1_000_000),
     /** How many embedding inputs we send to the runtime in one HTTP call. */
     RAG_EMBED_BATCH_SIZE: z.coerce.number().int().min(1).max(128).default(16),
+
+    /**
+     * Local predictive layer (Phase 3 of the local-AI plan).
+     *
+     * `ML_ENABLED=false` keeps the /ai/ml/* endpoints registered but makes
+     * every request fail fast with `dependency_unavailable`, so a deployment
+     * that ships without the Python service returns a clear "not configured"
+     * instead of a long hanging request against localhost:8000.
+     *
+     * `ML_API_KEY` is a shared bearer token; the ML service refuses requests
+     * without it unless it was also started without one. Pass `""` here only
+     * in local development against a service that is intentionally open.
+     */
+    ML_ENABLED: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+    ML_BASE_URL: z.string().url().default("http://localhost:8000"),
+    ML_API_KEY: z.string().default(""),
+    /** Hard cap on a single ML round trip. The forecast endpoint is CPU-heavy. */
+    ML_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
+    /**
+     * How many events the Node side ships per refresh. The ML side builds a
+     * case table in-process; sending the whole lifetime log would blow a
+     * tenant's working set.
+     */
+    ML_REFRESH_EVENT_LIMIT: z.coerce.number().int().min(100).max(50_000).default(5_000),
   })
   .superRefine((env, ctx) => {
     // Driver selection decides which connection strings are actually required,

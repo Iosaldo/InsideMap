@@ -2482,3 +2482,73 @@ function overlapScore(query: Set<string>, chunk: Set<string>): number {
   }
   return overlap / query.size;
 }
+
+/**
+ * In-memory ML-prediction cache. Mirrors the ordering guarantees of the
+ * Prisma adapter — most recent first within a (kind, processId) scope —
+ * so a service that passes end-to-end tests against the memory stack also
+ * passes against Postgres.
+ */
+
+interface MemoryPrediction {
+  id: string;
+  organizationId: string;
+  processId: string | null;
+  kind: "sla-risk" | "anomaly-series" | "forecast" | "conformance";
+  computedAt: number;
+  payload: Record<string, unknown>;
+  modelName: string;
+  modelVersion: string;
+  modelFramework: string;
+  dataFingerprint: string;
+  summary: string;
+  createdAt: number;
+}
+
+@Injectable()
+export class MemoryMlPredictionRepository {
+  private readonly byId = new Map<string, MemoryPrediction>();
+
+  async insert(draft: Omit<MemoryPrediction, "createdAt">): Promise<MemoryPrediction> {
+    const record: MemoryPrediction = { ...draft, createdAt: Date.now() };
+    this.byId.set(record.id, record);
+    return record;
+  }
+
+  async latest(
+    organizationId: string,
+    kind: MemoryPrediction["kind"],
+    processId?: string | null,
+  ): Promise<MemoryPrediction | null> {
+    let best: MemoryPrediction | null = null;
+    for (const record of this.byId.values()) {
+      if (record.organizationId !== organizationId) continue;
+      if (record.kind !== kind) continue;
+      // Explicit `undefined` means "don't filter"; `null` means "match whole-org"
+      // predictions where the processId is itself null. The two must stay
+      // distinguishable or the AI tool would mix per-process risk scores with
+      // whole-org anomaly series.
+      if (processId !== undefined && record.processId !== (processId ?? null)) continue;
+      if (!best || record.computedAt > best.computedAt) best = record;
+    }
+    return best;
+  }
+
+  async list(query: {
+    organizationId: string;
+    kinds?: readonly MemoryPrediction["kind"][];
+    processId?: string | null;
+    limit: number;
+  }): Promise<MemoryPrediction[]> {
+    const kinds = query.kinds ? new Set(query.kinds) : null;
+    return [...this.byId.values()]
+      .filter((record) => {
+        if (record.organizationId !== query.organizationId) return false;
+        if (kinds && !kinds.has(record.kind)) return false;
+        if (query.processId !== undefined && record.processId !== (query.processId ?? null)) return false;
+        return true;
+      })
+      .sort((a, b) => b.computedAt - a.computedAt)
+      .slice(0, query.limit);
+  }
+}

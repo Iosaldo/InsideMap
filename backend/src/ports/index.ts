@@ -1856,6 +1856,80 @@ export interface RagDocumentRepository {
    */
   search(query: RagSearchQuery): Promise<RagSearchHit[]>;
 }
+
+/**
+ * ML prediction cache (Phase 3).
+ *
+ * Snapshots of the Python ML service's answers, written when the refresh
+ * endpoint runs and read by both the dashboard and the AI agent. The
+ * payload is kept verbatim as JSON so a Phase-4 schema evolution on the
+ * Python side does not force a Prisma migration here; the typed fields
+ * (model name/version/framework, data fingerprint, summary) are what the
+ * Node side filters and quotes.
+ */
+
+export const ML_PREDICTION_REPOSITORY = Symbol("MlPredictionRepository");
+
+export type MlPredictionKind =
+  | "sla-risk"
+  | "anomaly-series"
+  | "forecast"
+  | "conformance";
+
+export interface MlPredictionRecord {
+  id: string;
+  organizationId: string;
+  /** Null for whole-organisation signals (anomaly series, forecast). */
+  processId: string | null;
+  kind: MlPredictionKind;
+  /** When the ML service produced this answer, epoch ms. */
+  computedAt: number;
+  /** Verbatim ML response. The structure depends on `kind`. */
+  payload: Record<string, unknown>;
+  modelName: string;
+  modelVersion: string;
+  modelFramework: string;
+  dataFingerprint: string;
+  summary: string;
+  createdAt: number;
+}
+
+export interface MlPredictionDraft {
+  id: string;
+  organizationId: string;
+  processId: string | null;
+  kind: MlPredictionKind;
+  computedAt: number;
+  payload: Record<string, unknown>;
+  modelName: string;
+  modelVersion: string;
+  modelFramework: string;
+  dataFingerprint: string;
+  summary: string;
+}
+
+export interface MlPredictionQuery {
+  organizationId: string;
+  kinds?: readonly MlPredictionKind[];
+  processId?: string | null;
+  limit: number;
+}
+
+export interface MlPredictionRepository {
+  insert(draft: MlPredictionDraft): Promise<MlPredictionRecord>;
+
+  /**
+   * The hot path for the AI tool: most recent prediction of a given kind.
+   * Null when no snapshot exists yet.
+   */
+  latest(
+    organizationId: string,
+    kind: MlPredictionKind,
+    processId?: string | null,
+  ): Promise<MlPredictionRecord | null>;
+
+  list(query: MlPredictionQuery): Promise<MlPredictionRecord[]>;
+}
  * One-shot OAuth `nonce` values.
  *
  * The encrypted `state` blob is replayable until its TTL unless the nonce
