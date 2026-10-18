@@ -84,6 +84,31 @@ services:
       timeout: 5s
       retries: 30
 
+  # Phase 3 — predictive ML micro-service.
+  #
+  # Python/FastAPI, PM4Py-lite + LightGBM + statsmodels + scikit-learn.
+  # Reachable only on the compose internal network; the api service calls it
+  # via `http://ml-service:8000`. Model artefacts persist in `ml-models`
+  # between restarts so a retrain is not required on every boot.
+  ml-service:
+    build:
+      context: ./ml-service
+    profiles: ["ai"]
+    ports:
+      # Exposed on the host only for local inspection via curl/httpie;
+      # production should drop this and rely on the internal network.
+      - "8000:8000"
+    environment:
+      ML_API_KEY: ${ML_API_KEY:-}
+      ML_MODEL_STORE: /var/lib/insidemap-ml
+    volumes:
+      - ml-models:/var/lib/insidemap-ml
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
   # Pulls the configured chat and embedding models once the server is up, then
   # exits. Separate from the server itself so a restart of Ollama does not
   # re-download gigabytes. Both tags are overridable from the host environment.
@@ -139,6 +164,11 @@ services:
       RAG_ENABLED: ${RAG_ENABLED:-false}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
       EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
+      # Phase 3. Disabled by default: the api service still boots end-to-end
+      # when the ml-service container is not running under the 'ai' profile.
+      ML_ENABLED: ${ML_ENABLED:-false}
+      ML_BASE_URL: http://ml-service:8000
+      ML_API_KEY: ${ML_API_KEY:-}
     ports:
       - "4000:4000"
     depends_on:
@@ -175,3 +205,4 @@ volumes:
   postgres-data:
   redis-data:
   ollama-data:
+  ml-models:
