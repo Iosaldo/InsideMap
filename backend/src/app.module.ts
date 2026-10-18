@@ -50,6 +50,10 @@ import { OrganizationController } from "./modules/organization/organization.cont
 import { OrganizationService } from "./modules/organization/organization.service";
 import { NotificationsController } from "./modules/notifications/notifications.controller";
 import { OverviewService } from "./modules/overview/overview.service";
+import { AiController } from "./modules/ai/ai.controller";
+import { AiService } from "./modules/ai/ai.service";
+import { AiToolsService } from "./modules/ai/ai.tools";
+import { LlmClient } from "./modules/ai/llm.client";
 import { EventWorkerService } from "./modules/processing/event-worker.service";
 import { ProcessingService } from "./modules/processing/processing.service";
 import { SignalDispatcherService } from "./modules/processing/signal-dispatcher.service";
@@ -104,6 +108,7 @@ export class AppModule implements NestModule {
         IntegrationsController,
         OrganizationController,
         NotificationsController,
+        AiController,
       ],
       providers: [
         { provide: APP_GUARD, useClass: AuthenticationGuard },
@@ -138,6 +143,9 @@ export class AppModule implements NestModule {
           useFactory: () => new ConnectorRegistry(),
         },
         OrganizationService,
+        LlmClient,
+        AiToolsService,
+        AiService,
         {
           // A factory, because the registry takes its provider list as a
           // constructor argument with a default — which Nest's DI would otherwise
