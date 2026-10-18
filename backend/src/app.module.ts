@@ -54,6 +54,9 @@ import { AiController } from "./modules/ai/ai.controller";
 import { AiService } from "./modules/ai/ai.service";
 import { AiToolsService } from "./modules/ai/ai.tools";
 import { LlmClient } from "./modules/ai/llm.client";
+import { EmbeddingsClient } from "./modules/ai/rag/embeddings.client";
+import { RagController } from "./modules/ai/rag/rag.controller";
+import { RagService } from "./modules/ai/rag/rag.service";
 import { EventWorkerService } from "./modules/processing/event-worker.service";
 import { ProcessingService } from "./modules/processing/processing.service";
 import { SignalDispatcherService } from "./modules/processing/signal-dispatcher.service";
@@ -109,6 +112,7 @@ export class AppModule implements NestModule {
         OrganizationController,
         NotificationsController,
         AiController,
+        RagController,
       ],
       providers: [
         { provide: APP_GUARD, useClass: AuthenticationGuard },
@@ -144,6 +148,8 @@ export class AppModule implements NestModule {
         },
         OrganizationService,
         LlmClient,
+        EmbeddingsClient,
+        RagService,
         AiToolsService,
         AiService,
         {
