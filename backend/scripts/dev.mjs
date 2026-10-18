@@ -27,7 +27,13 @@ const children = [
     ["node_modules/typescript/bin/tsc", "-p", "tsconfig.build.json", "--watch", "--preserveWatchOutput"],
     { stdio: "inherit" },
   ),
-  spawn(process.execPath, ["--watch", entry], { stdio: "inherit" }),
+  spawn(process.execPath, ["--watch", entry], {
+    stdio: "inherit",
+    env: {
+      ...process.env,
+      ...(process.env.UV_THREADPOOL_SIZE ? {} : { UV_THREADPOOL_SIZE: "4" }),
+    },
+  }),
 ];
 
 // Either half exiting takes the other with it. A watcher left running against a

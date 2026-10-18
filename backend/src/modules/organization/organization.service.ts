@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { Inject, Injectable, Logger } from "@nestjs/common";
 
 import { AppError } from "../../common/errors/app-error";
+import { canonicalizeCidrs } from "../../infrastructure/net/cidrs";
 import {
   ACCOUNT_REPOSITORY,
   API_KEY_REPOSITORY,
@@ -30,9 +31,17 @@ import {
   type UserRepository,
   type WebhookRecord,
   type WebhookRepository,
+  type WebhookView,
 } from "../../ports";
+import { assertPublicHttpsUrl, hostnameOf } from "../../infrastructure/net/ssrf";
 import { PERMISSIONS, ROLES, ROLE_PERMISSIONS, isRole, type Permission, type Role } from "../auth/authorization";
 import type { RequestOrigin } from "../auth/auth.service";
+import { MfaService } from "../auth/mfa.service";
+import {
+  EntitlementsService,
+  type EntitlementsUsage,
+  type EntitlementsView,
+} from "../entitlements/entitlements.service";
 import { SIGNAL_RAISED } from "../processing/signal-dispatcher.service";
 
 /**
@@ -95,10 +104,18 @@ export interface PermissionRowView {
  * instead of offering controls that persist inert values — the same mistake the
  * onboarding form used to make with `localStorage`.
  */
-export const ENFORCED_SETTINGS = Object.freeze(["sessionIdleMinutes"] as const);
+export const ENFORCED_SETTINGS = Object.freeze([
+  "sessionIdleMinutes",
+  "requireMfa",
+  "eventRetentionDays",
+  "signalRetentionDays",
+  "allowedCidrs",
+] as const);
 
 export interface SettingsView extends OrganizationSettingsRecord {
   enforced: readonly string[];
+  entitlements: EntitlementsView;
+  usage: EntitlementsUsage;
 }
 
 export interface ApiKeyView {
@@ -165,12 +182,17 @@ const PERMISSION_COPY: Readonly<Record<Permission, { label: string; group: strin
     "members.manage": {
       label: "Manage members",
       group: "Configuration",
-      description: "Invite people, change roles and revoke access.",
+      description: "Invite people, change roles, revoke access and reset MFA.",
     },
     "billing.manage": {
       label: "Manage billing",
       group: "Configuration",
-      description: "Change the plan and the payment method.",
+      description: "See plan usage and request an upgrade.",
+    },
+    "security.manage": {
+      label: "Manage security",
+      group: "Governance",
+      description: "Session timeout, MFA policy, data retention and IP allowlists.",
     },
     "audit.view": {
       label: "View audit log",
@@ -196,6 +218,8 @@ export class OrganizationService {
     @Inject(AUDIT_LOG) private readonly audit: AuditLog,
     @Inject(SESSION_REPOSITORY) private readonly sessions: SessionRepository,
     @Inject(SETTINGS_REPOSITORY) private readonly settings: SettingsRepository,
+    private readonly mfa: MfaService,
+    private readonly entitlements: EntitlementsService,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
   ) {}
@@ -213,6 +237,16 @@ export class OrganizationService {
     input: { email: string; name: string; role: string; team: string | null },
   ): Promise<TeamMemberView> {
     this.requireAssignableRole(input.role);
+
+    const existing = await this.users.findByEmail(input.email);
+    if (existing) {
+      const membership = await this.users.findMembership(existing.id, context.organizationId);
+      if (membership) {
+        throw AppError.invalidState("membership", "already a member", "invited again");
+      }
+    }
+
+    await this.entitlements.assertSeatAvailable(context.organizationId);
 
     const now = this.clock.now();
     const result = await this.users.inviteMember({
@@ -313,6 +347,44 @@ export class OrganizationService {
       email: user?.email ?? "unknown",
       role: membership.role,
     }, now);
+  }
+
+  /**
+   * Clears a member's second factor so they can enrol again.
+   *
+   * Their sessions in this organization are cut: if the organization requires
+   * MFA, the next sign-in is an enrolment challenge rather than a lingering
+   * session that skipped it.
+   */
+  async resetMfa(context: ActorContext, userId: string): Promise<TeamMemberView> {
+    if (userId === context.actorUserId) {
+      throw new AppError(
+        "invalid_state",
+        "Reset somebody else's MFA from here",
+        409,
+        "To remove the second factor from your own account, disable it in security settings.",
+      );
+    }
+
+    const membership = await this.users.findMembership(userId, context.organizationId);
+    if (!membership) throw AppError.notFound("member");
+
+    const user = await this.users.findById(userId);
+    if (!user) throw AppError.notFound("member");
+    if (!user.mfaEnabled) {
+      throw AppError.invalidState("account", "without a second factor", "reset");
+    }
+
+    const now = this.clock.now();
+    await this.mfa.disable(userId, now);
+    await this.sessions.revokeAllForUserInOrganization(userId, context.organizationId, now);
+
+    const after = await this.users.findById(userId);
+    await this.recordAudit(context, "member.mfa_reset", userId, "success", {
+      email: user.email,
+    }, now);
+
+    return toMemberView(after ?? { ...user, mfaEnabled: false }, membership);
   }
 
   /** Refuses a role outside the authorization table, rather than storing a typo. */
@@ -477,8 +549,9 @@ export class OrganizationService {
     }));
   }
 
-  async webhooksFor(organizationId: string): Promise<WebhookRecord[]> {
-    return this.webhooks.listForOrganization(organizationId);
+  async webhooksFor(organizationId: string): Promise<WebhookView[]> {
+    const records = await this.webhooks.listForOrganization(organizationId);
+    return records.map(toWebhookView);
   }
 
   /**
@@ -495,10 +568,11 @@ export class OrganizationService {
   async createWebhook(
     context: ActorContext,
     input: { name?: string; url: string; format: WebhookFormat; events?: string[] },
-  ): Promise<{ webhook: WebhookRecord; signingSecret: string | null }> {
+  ): Promise<{ webhook: WebhookView; url: string; signingSecret: string | null }> {
     const { organizationId } = context;
 
-    assertDeliverableUrl(input.url);
+    await this.entitlements.assertFeature(organizationId, "webhookAccess");
+    await assertPublicHttpsUrl(input.url);
 
     const secret = randomBytes(32).toString("base64url");
     const now = this.clock.now();
@@ -506,7 +580,7 @@ export class OrganizationService {
     const webhook = await this.webhooks.create({
       id: this.ids.generate("whk"),
       organizationId,
-      name: input.name?.trim() || hostOf(input.url),
+      name: input.name?.trim() || hostnameOf(input.url),
       url: input.url,
       format: input.format,
       events: input.events?.length ? input.events : [SIGNAL_RAISED],
@@ -518,20 +592,21 @@ export class OrganizationService {
       context,
       "webhook.created",
       webhook.id,
-      { name: webhook.name, format: webhook.format, host: hostOf(webhook.url) },
+      { name: webhook.name, format: webhook.format, host: hostnameOf(webhook.url) },
       now,
     );
 
-    // Only a generic receiver has anything to do with it.
-    return { webhook, signingSecret: input.format === "generic" ? secret : null };
+    // Only a generic receiver has anything to do with it. The full URL is
+    // returned once: Slack and Teams incoming-webhook paths are credentials.
+    return { webhook: toWebhookView(webhook), url: webhook.url, signingSecret: input.format === "generic" ? secret : null };
   }
 
   async updateWebhook(
     context: ActorContext,
     id: string,
     patch: { name?: string; url?: string; format?: WebhookFormat; events?: string[]; state?: WebhookState },
-  ): Promise<WebhookRecord> {
-    if (patch.url !== undefined) assertDeliverableUrl(patch.url);
+  ): Promise<WebhookView> {
+    if (patch.url !== undefined) await assertPublicHttpsUrl(patch.url);
 
     const updated = await this.webhooks.update(context.organizationId, id, patch);
     if (!updated) throw AppError.notFound("webhook");
@@ -544,7 +619,7 @@ export class OrganizationService {
       this.clock.now(),
     );
 
-    return updated;
+    return toWebhookView(updated);
   }
 
   async removeWebhook(context: ActorContext, id: string): Promise<void> {
@@ -594,27 +669,115 @@ export class OrganizationService {
    * What the organization has configured, and what of it actually applies.
    *
    * `enforced` is returned alongside the values so the console can render the
-   * difference rather than implying every switch does something. Today exactly
-   * one does: the idle timeout, checked on every refresh.
+   * difference rather than implying every switch does something. Retention
+   * days are the effective window (`min(stored, plan cap)`), not a stored
+   * value the worker would ignore.
    */
   async settingsFor(organizationId: string): Promise<SettingsView> {
     const settings = await this.settings.find(organizationId);
-    return { ...settings, enforced: ENFORCED_SETTINGS };
+    return this.toSettingsView(organizationId, settings);
   }
 
   async updateSettings(
     context: ActorContext,
-    changes: { sessionIdleMinutes?: number },
+    changes: {
+      sessionIdleMinutes?: number;
+      requireMfa?: boolean;
+      eventRetentionDays?: number;
+      signalRetentionDays?: number;
+      allowedCidrs?: string[];
+    },
   ): Promise<SettingsView> {
     const now = this.clock.now();
     const before = await this.settings.find(context.organizationId);
+
+    if (changes.allowedCidrs !== undefined) {
+      const canonical = canonicalizeCidrs(changes.allowedCidrs);
+      if (!canonical) {
+        throw AppError.validation(
+          "Invalid IP allowlist",
+          "Each entry must be an IPv4 or IPv6 address, optionally with a prefix length.",
+        );
+      }
+      changes = { ...changes, allowedCidrs: canonical };
+    }
+
+    if (changes.eventRetentionDays !== undefined) {
+      await this.entitlements.clampRetentionDays(
+        context.organizationId,
+        "event",
+        changes.eventRetentionDays,
+      );
+    }
+    if (changes.signalRetentionDays !== undefined) {
+      await this.entitlements.clampRetentionDays(
+        context.organizationId,
+        "signal",
+        changes.signalRetentionDays,
+      );
+    }
+
+    if (changes.requireMfa === true && !before.requireMfa) {
+      const actor = await this.users.findById(context.actorUserId);
+      if (!actor?.mfaEnabled) {
+        throw new AppError(
+          "invalid_state",
+          "Enable a second factor on your own account first",
+          409,
+          "Requiring MFA for the organization while you have none would lock you out of the setting that turns it off.",
+        );
+      }
+    }
+
     const updated = await this.settings.update(context.organizationId, changes, now);
 
-    await this.recordAuditFor(context, "settings.changed", context.organizationId, "organization", {
-      sessionIdleMinutes: `${before.sessionIdleMinutes} -> ${updated.sessionIdleMinutes}`,
-    }, now);
+    if (changes.requireMfa === true && !before.requireMfa) {
+      const members = await this.users.listOrganizationMembers(context.organizationId);
+      for (const { user } of members) {
+        if (!user.mfaEnabled) {
+          await this.sessions.revokeAllForUserInOrganization(user.id, context.organizationId, now);
+        }
+      }
+    }
 
-    return { ...updated, enforced: ENFORCED_SETTINGS };
+    const metadata: Record<string, string> = {};
+    if (changes.sessionIdleMinutes !== undefined) {
+      metadata.sessionIdleMinutes = `${before.sessionIdleMinutes} -> ${updated.sessionIdleMinutes}`;
+    }
+    if (changes.requireMfa !== undefined) {
+      metadata.requireMfa = `${before.requireMfa} -> ${updated.requireMfa}`;
+    }
+    if (changes.eventRetentionDays !== undefined) {
+      metadata.eventRetentionDays = `${before.eventRetentionDays} -> ${updated.eventRetentionDays}`;
+    }
+    if (changes.signalRetentionDays !== undefined) {
+      metadata.signalRetentionDays = `${before.signalRetentionDays} -> ${updated.signalRetentionDays}`;
+    }
+    if (changes.allowedCidrs !== undefined) {
+      metadata.allowedCidrs = `${before.allowedCidrs.join(",") || "(open)"} -> ${updated.allowedCidrs.join(",") || "(open)"}`;
+    }
+
+    await this.recordAuditFor(context, "settings.changed", context.organizationId, "organization", metadata, now);
+
+    return this.toSettingsView(context.organizationId, updated);
+  }
+
+  private async toSettingsView(
+    organizationId: string,
+    settings: OrganizationSettingsRecord,
+  ): Promise<SettingsView> {
+    const [entitlements, usage, effective] = await Promise.all([
+      this.entitlements.snapshot(organizationId),
+      this.entitlements.usage(organizationId),
+      this.entitlements.effectiveRetention(organizationId, settings),
+    ]);
+    return {
+      ...settings,
+      ...effective,
+      enforced: ENFORCED_SETTINGS,
+      entitlements,
+      usage,
+    };
   }
 
   async auditPage(
@@ -665,55 +828,7 @@ function initialsOf(name: string): string {
   return (parts[0]![0]! + parts[parts.length - 1]![0]!).toUpperCase();
 }
 
-/**
- * Refuses a destination the platform must not be pointed at.
- *
- * An outbound webhook is a URL the server will fetch on a schedule the caller
- * controls, which is server-side request forgery if the destination is allowed
- * to be internal. Requiring HTTPS and refusing loopback and link-local hosts
- * keeps it aimed outward.
- */
-function assertDeliverableUrl(raw: string): void {
-  let url: URL;
-
-  try {
-    url = new URL(raw);
-  } catch {
-    throw AppError.validation("That is not a valid URL", "Use an absolute https:// URL.");
-  }
-
-  if (url.protocol !== "https:") {
-    throw AppError.validation(
-      "Delivery destinations must use HTTPS",
-      "A signal summary in plaintext over the network is a leak, so http:// is refused.",
-    );
-  }
-
-  const host = url.hostname.toLowerCase();
-  const blocked =
-    host === "localhost" ||
-    host.endsWith(".localhost") ||
-    host === "0.0.0.0" ||
-    host === "::1" ||
-    /^127\./.test(host) ||
-    /^10\./.test(host) ||
-    /^192\.168\./.test(host) ||
-    /^169\.254\./.test(host) ||
-    /^172\.(1[6-9]|2\d|3[01])\./.test(host);
-
-  if (blocked) {
-    throw AppError.validation(
-      "That destination is not reachable from InsideMap",
-      "Internal and loopback addresses are refused: the platform would be delivering to itself.",
-    );
-  }
-}
-
-/** The host, for a readable default name and for logging without the secret path. */
-function hostOf(raw: string): string {
-  try {
-    return new URL(raw).hostname;
-  } catch {
-    return "webhook";
-  }
+function toWebhookView(record: WebhookRecord): WebhookView {
+  const { url, ...rest } = record;
+  return { ...rest, urlHost: hostnameOf(url) };
 }

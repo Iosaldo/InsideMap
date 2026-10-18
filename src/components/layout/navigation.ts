@@ -8,6 +8,7 @@ import {
   Lightbulb,
   Plug,
   Radar,
+  CreditCard,
   Settings,
   Users,
   Waypoints,
@@ -106,6 +107,12 @@ export const NAV_SECTIONS: NavSection[] = [
         icon: Settings,
         description: "Organization, security and data retention",
       },
+      {
+        href: "/settings/billing",
+        label: "Billing",
+        icon: CreditCard,
+        description: "Plan, usage and subscription",
+      },
     ],
   },
 ];
@@ -133,4 +140,5 @@ export const SEGMENT_LABELS: Record<string, string> = {
   team: "Team",
   audit: "Audit Log",
   settings: "Settings",
+  billing: "Billing",
 };

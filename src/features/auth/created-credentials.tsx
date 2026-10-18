@@ -12,24 +12,22 @@ import type { CreatedCredentials } from "@/features/auth/sign-up-form";
  *
  * The API stores a digest of the key and never serves it again, so this screen
  * is the only chance to keep it. It therefore does not auto-advance: a redirect
- * that discards an unrecoverable secret to save a click is a bad trade, and the
- * person is already signed in, so there is nothing to rush.
+ * that discards an unrecoverable secret to save a click is a bad trade. There
+ * is no session yet — Continue goes to sign-in, after the address is verified.
  *
- * The verification link is here for a blunter reason — there is no email
- * infrastructure, so nothing was sent. Showing the link and saying so is the
- * honest version of "check your inbox".
+ * The verification message is emailed. A token on this screen would be a token
+ * anyone who can complete signup could read.
  */
 export function CreatedCredentialsPanel({ created }: { created: CreatedCredentials }) {
   const router = useRouter();
-  const verificationUrl = `${window.location.origin}/verify-email?token=${encodeURIComponent(created.emailVerification.token)}`;
 
   return (
     <div className="space-y-3">
       <div className="rounded-md border border-ok-border bg-ok-bg px-3 py-2.5">
         <p className="text-xs font-medium text-ok">{created.organizationName} is ready.</p>
         <p className="mt-0.5 text-2xs text-muted-foreground">
-          You are signed in as its owner. Keep the two secrets below — they are shown once and
-          cannot be recovered.
+          Keep the two secrets below — they are shown once and cannot be recovered.
+          Confirm your email, then sign in as the owner.
         </p>
       </div>
 
@@ -47,22 +45,27 @@ export function CreatedCredentialsPanel({ created }: { created: CreatedCredentia
         value={created.webhookSecret}
       />
 
-      <Secret
-        icon={<MailCheck className="size-3.5" />}
-        label="Email verification link"
-        hint="No email was sent — there is no mail service wired up yet. Open this link to confirm your address; you can reissue it later from settings."
-        value={verificationUrl}
-      />
+      <div className="rounded-md border border-border bg-surface-inset p-2.5">
+        <div className="flex items-center gap-1.5 text-2xs font-medium">
+          <MailCheck className="size-3.5" />
+          Email verification
+        </div>
+        <p className="mt-1.5 text-2xs text-muted-foreground">
+          {created.emailVerification.delivered
+            ? "A confirmation message is on its way. Open the link in that message to verify your address."
+            : "No mail service is configured on this deployment, so nothing was sent. You can reissue a link from settings once mail is wired up."}
+        </p>
+      </div>
 
       <Button
         size="lg"
         className="w-full"
         onClick={() => {
-          router.replace("/onboarding/organization");
+          router.replace("/login");
           router.refresh();
         }}
       >
-        Continue
+        Continue to sign in
         <ArrowRight />
       </Button>
     </div>

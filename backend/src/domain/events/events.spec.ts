@@ -46,9 +46,21 @@ describe("redactSensitive", () => {
     }) as Record<string, any>;
 
     expect(redacted.amount).toBe(100);
-    expect(redacted.customer.email).toBe("a@b.com");
+    expect(redacted.customer.email).toBe("[redacted]");
     expect(redacted.customer.api_key).toBe("[redacted]");
     expect(redacted.customer.nested.password).toBe("[redacted]");
+  });
+
+  it("drops identity fields unless an adapter retains them", () => {
+    const redacted = redactSensitive({
+      id: "pi_1",
+      receipt_email: "payer@example.com",
+      billing_details: { name: "Ada", email: "ada@example.com" },
+    }) as Record<string, unknown>;
+
+    expect(redacted.id).toBe("pi_1");
+    expect(redacted.receipt_email).toBe("[redacted]");
+    expect(redacted.billing_details).toBe("[redacted]");
   });
 
   it("redacts the whole subtree under a sensitive key", () => {
@@ -251,6 +263,8 @@ describe("source adapters", () => {
     expect(event.sourceEventId).toBe("Ev1");
     expect(event.eventType).toBe("message");
     expect(event.entityId).toBe("C1");
+    expect(event.message).toBe("message");
+    expect(JSON.stringify(event.payload)).not.toContain("hi");
 
     expect(() =>
       new SlackAdapter().normalize({ body: { type: "url_verification" }, headers: {} }),

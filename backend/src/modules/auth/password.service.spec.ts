@@ -1,9 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 
 import { PasswordService } from "./password.service";
 
 describe("PasswordService", () => {
   const passwords = new PasswordService();
+
+  afterAll(async () => {
+    await passwords.onModuleDestroy();
+  });
 
   it("verifies a password against its own hash", async () => {
     const hash = await passwords.hash("correct-horse-battery-staple");

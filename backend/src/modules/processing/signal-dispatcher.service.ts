@@ -3,6 +3,7 @@ import { createHmac } from "node:crypto";
 import { Inject, Injectable, Logger } from "@nestjs/common";
 
 import { AppConfigService } from "../../config/config.service";
+import { assertPublicHttpsUrl } from "../../infrastructure/net/ssrf";
 import type { Signal } from "../../domain/signals/signal";
 import {
   CLOCK,
@@ -15,6 +16,10 @@ import {
   type NotificationRepository,
   type WebhookRepository,
 } from "../../ports";
+import {
+  CircuitBreaker,
+  outboundCircuitKey,
+} from "../../infrastructure/resilience/circuit-breaker";
 
 /**
  * Telling somebody a signal was raised.
@@ -42,9 +47,6 @@ export const SIGNAL_RAISED = "signal.raised";
 /** Severities worth interrupting somebody over. */
 const NOTIFIABLE = new Set(["high", "critical"]);
 
-/** Per attempt. Short: the worker is holding a queue message while this runs. */
-const DELIVERY_TIMEOUT_MS = 5_000;
-
 /**
  * Attempts per destination.
  *
@@ -65,6 +67,7 @@ export class SignalDispatcherService {
     @Inject(WEBHOOK_REPOSITORY) private readonly webhooks: WebhookRepository,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
+    private readonly circuits: CircuitBreaker,
   ) {}
 
   /** Announces newly raised signals. Never throws. */
@@ -112,9 +115,24 @@ export class SignalDispatcherService {
       return;
     }
 
-    for (const destination of destinations) {
+    const limit = this.config.get("OUTBOUND_MAX_IN_FLIGHT");
+    await mapLimit(destinations, limit, async (destination) => {
+      const key = outboundCircuitKey(destination.id);
+      const now = this.clock.now();
+
+      if (this.circuits.isOpen(key, now)) {
+        this.logger.warn(
+          { webhookId: destination.id },
+          "outbound delivery skipped; circuit is open",
+        );
+        return;
+      }
+
       const body = JSON.stringify(this.render(signal, destination.format));
       const delivered = await this.attempt(destination, body);
+
+      if (delivered) this.circuits.recordSuccess(key);
+      else this.circuits.recordFailure(key, this.clock.now());
 
       try {
         await this.webhooks.recordDelivery(
@@ -125,18 +143,29 @@ export class SignalDispatcherService {
       } catch (error) {
         this.logger.warn({ error, webhookId: destination.id }, "could not record a delivery");
       }
-    }
+    });
   }
 
   private async attempt(destination: DeliverableWebhook, body: string): Promise<boolean> {
     for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
       try {
+        await assertPublicHttpsUrl(destination.url);
+
         const response = await fetch(destination.url, {
           method: "POST",
           headers: this.headers(destination, body),
           body,
-          signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+          redirect: "manual",
+          signal: AbortSignal.timeout(this.config.get("OUTBOUND_TIMEOUT_MS")),
         });
+
+        if (response.status >= 300 && response.status < 400) {
+          this.logger.warn(
+            { webhookId: destination.id, status: response.status },
+            "outbound delivery redirected; the Location is not followed",
+          );
+          return false;
+        }
 
         if (response.ok) return true;
 
@@ -234,4 +263,26 @@ export class SignalDispatcherService {
 
 function severityLabel(severity: string): string {
   return severity.charAt(0).toUpperCase() + severity.slice(1);
+}
+
+/**
+ * Runs `fn` over `items` with at most `limit` in flight.
+ *
+ * A hung destination is bounded by the fetch timeout; this is what stops ten
+ * of those from becoming a serial 50-second stall of the worker loop.
+ */
+async function mapLimit<T>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<void>,
+): Promise<void> {
+  const executing = new Set<Promise<void>>();
+
+  for (const item of items) {
+    const run: Promise<void> = fn(item).finally(() => executing.delete(run));
+    executing.add(run);
+    if (executing.size >= limit) await Promise.race(executing);
+  }
+
+  await Promise.all(executing);
 }

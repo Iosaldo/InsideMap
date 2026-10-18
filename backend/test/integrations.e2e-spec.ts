@@ -300,6 +300,7 @@ describe("connecting by authorization", () => {
     return {
       vendor: "github",
       label: "GitHub",
+      authMode: "oauth" as const,
       authorizeUrl: (input: { state: string; redirectUri: string; scopes: string }) =>
         `https://github.test/login?state=${encodeURIComponent(input.state)}` +
         `&scope=${encodeURIComponent(input.scopes)}` +
@@ -354,6 +355,9 @@ describe("connecting by authorization", () => {
       .set("Authorization", `Bearer ${token}`)
       .expect(200);
 
+    expect(start.body.data.grantSummary).toContain("repo");
+    expect(start.body.data.grantSummary).toContain("admin:repo_hook");
+
     const state = new URL(start.body.data.url).searchParams.get("state");
     expect(state).toBeTruthy();
 
@@ -368,6 +372,29 @@ describe("connecting by authorization", () => {
 
     return id!;
   }
+
+  it("refuses a second use of the same authorization state", async () => {
+    const token = await tokenFor("admin");
+    const start = await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/oauth/github/authorize`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const state = new URL(start.body.data.url).searchParams.get("state");
+    expect(state).toBeTruthy();
+
+    await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/oauth/github/callback`)
+      .query({ code: "auth-code", state })
+      .expect(302);
+
+    const replay = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/oauth/github/callback`)
+      .query({ code: "auth-code-2", state })
+      .expect(302);
+
+    expect(String(replay.headers["location"])).toContain("connect_error=invalid_request");
+  });
 
   it("authorizes, then waits: nothing is connected until a resource is chosen", async () => {
     const token = await tokenFor("admin");
@@ -980,6 +1007,7 @@ describe("catalogue availability", () => {
       vendor: string;
       available: boolean;
       unavailableReason: string | null;
+      docs: { setup: string[]; events: string; stores: string; limits?: string };
     }>;
   }
 
@@ -990,19 +1018,30 @@ describe("catalogue availability", () => {
     const available = entries.filter((entry) => entry.available).map((entry) => entry.vendor);
     const unavailable = entries.filter((entry) => !entry.available).map((entry) => entry.vendor);
 
-    // The four registered in app.module.ts.
-    expect(available.sort()).toEqual(["generic", "github", "slack", "stripe"]);
+    // Adapter plus, for OAuth/connection, a ConnectorProvider in app.module.ts.
+    expect(available.sort()).toEqual(["generic", "github", "postgres", "slack", "stripe"]);
     expect(unavailable.sort()).toEqual([
       "google-workspace",
       "jira",
       "microsoft-teams",
       "notion",
-      "postgres",
     ]);
 
     // And every unavailable one says why, rather than simply failing later.
     for (const entry of entries.filter((candidate) => !candidate.available)) {
       expect(entry.unavailableReason).toBeTruthy();
+    }
+  });
+
+  it("returns operator docs for every catalogue vendor", async () => {
+    const token = await tokenFor("admin");
+    const entries = await catalogue(token);
+
+    expect(entries).toHaveLength(9);
+    for (const entry of entries) {
+      expect(entry.docs.setup.length).toBeGreaterThanOrEqual(1);
+      expect(entry.docs.events.length).toBeGreaterThan(0);
+      expect(entry.docs.stores.length).toBeGreaterThan(0);
     }
   });
 
@@ -1016,6 +1055,14 @@ describe("catalogue availability", () => {
       .expect(400);
 
     expect(refused.body.error.detail).toContain("never receives anything");
+
+    const slack = await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ vendor: "slack" })
+      .expect(400);
+
+    expect(slack.body.error.detail).toContain("handover URL");
 
     // Nothing was created on the way to refusing.
     const list = await request(harness.app.getHttpServer())
@@ -1130,5 +1177,187 @@ describe("connecting a source", () => {
   it("refuses a caller without permission", async () => {
     const token = await tokenFor("viewer");
     await connect(token).expect(403);
+  });
+});
+
+describe("connector platform", () => {
+  it("advertises how each catalogue entry is connected", async () => {
+    const token = await tokenFor("admin");
+    const response = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/catalogue`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const entries = response.body.data as Array<{ vendor: string; authMode: string }>;
+    expect(entries.find((entry) => entry.vendor === "stripe")?.authMode).toBe("webhook_handover");
+    expect(entries.find((entry) => entry.vendor === "github")?.authMode).toBe("oauth");
+    expect(entries.find((entry) => entry.vendor === "postgres")?.authMode).toBe("connection");
+  });
+
+  it("probes a PostgreSQL connection without storing it, and refuses metadata hosts", async () => {
+    const token = await tokenFor("admin");
+
+    const refused = await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/connection/probe`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({
+        vendor: "postgres",
+        connection: {
+          host: "169.254.169.254",
+          port: 5432,
+          database: "ops",
+          user: "reader",
+          password: "not-a-real-password",
+          ssl: "require",
+        },
+      })
+      .expect(400);
+
+    expect(refused.body.error.detail).toMatch(/reachable|connect/i);
+
+    const list = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(
+      (list.body.data as Array<{ vendor: string }>).some((row) => row.vendor === "postgres"),
+    ).toBe(false);
+  });
+
+  it("refuses to create a PostgreSQL integration without a connection form", async () => {
+    const token = await tokenFor("admin");
+
+    const refused = await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ vendor: "postgres" })
+      .expect(400);
+
+    expect(JSON.stringify(refused.body)).not.toMatch(/password|secret/i);
+  });
+
+  it("refuses to sync a webhook-only connector rather than faking success", async () => {
+    const token = await tokenFor("admin");
+    const created = (
+      await request(harness.app.getHttpServer())
+        .post(`${BASE}/integrations`)
+        .set("Authorization", `Bearer ${token}`)
+        .send({ vendor: "stripe" })
+        .expect(201)
+    ).body.data.integration as { id: string; capabilities: { sync: boolean } };
+
+    expect(created.capabilities.sync).toBe(false);
+
+    const refused = await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/${created.id}/sync`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(400);
+
+    expect(refused.body.error.code).toBe("validation_failed");
+  });
+});
+
+describe("connecting Slack by authorization", () => {
+  interface SlackStubCalls {
+    joined: Array<{ resourceId: string; deliveryUrl: string; secret: string }>;
+  }
+
+  function stubSlack(calls: SlackStubCalls) {
+    return {
+      vendor: "slack",
+      label: "Slack",
+      authMode: "oauth" as const,
+      registersDeliveryUrl: false,
+      authorizeUrl: (input: { state: string; redirectUri: string; scopes: string }) =>
+        `https://slack.test/oauth?state=${encodeURIComponent(input.state)}` +
+        `&scope=${encodeURIComponent(input.scopes)}` +
+        `&redirect_uri=${encodeURIComponent(input.redirectUri)}`,
+      exchange: async () => ({
+        accessToken: "xoxb_stub_token",
+        refreshToken: null,
+        expiresAt: null,
+        scopes: ["channels:read", "channels:history"],
+        externalId: "TWORK",
+        accountLabel: "Acme",
+      }),
+      listResources: async () => [
+        { id: "C1", label: "#ops", description: "", private: false, type: "channel" },
+      ],
+      subscribe: async (input: { resourceId: string; deliveryUrl: string; secret: string }) => {
+        calls.joined.push(input);
+        return { subscriptionId: input.resourceId };
+      },
+    };
+  }
+
+  let calls: SlackStubCalls;
+
+  beforeEach(async () => {
+    await harness.close();
+    harness = await createHarness({
+      scopes: ["events:write", "events:read", "integrations:read", "integrations:write"],
+      env: {
+        SLACK_CONNECTOR_CLIENT_ID: "slack-client-id",
+        SLACK_CONNECTOR_CLIENT_SECRET: "slack-client-secret",
+      },
+    });
+    calls = { joined: [] };
+    harness.registerConnector(stubSlack(calls));
+  });
+
+  async function authorizeSlack(token: string): Promise<string> {
+    const start = await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/oauth/slack/authorize`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const state = new URL(start.body.data.url).searchParams.get("state");
+    expect(state).toBeTruthy();
+
+    const callback = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/oauth/slack/callback`)
+      .query({ code: "auth-code", state })
+      .expect(302);
+
+    const landing = new URL(String(callback.headers["location"]));
+    const id = landing.searchParams.get("connect");
+    expect(id).toBeTruthy();
+    return id!;
+  }
+
+  it("stores the workspace id at authorize, then joins a channel without a per-integration URL", async () => {
+    const token = await tokenFor("admin");
+    const id = await authorizeSlack(token);
+
+    const pending = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/${id}`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(pending.body.data.state).toBe("disconnected");
+    expect(pending.body.data.externalId).toBe("TWORK");
+    expect(JSON.stringify(pending.body)).not.toContain("xoxb_stub_token");
+
+    const resources = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/${id}/resources`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+    expect(resources.body.data.map((item: { id: string }) => item.id)).toContain("C1");
+
+    const connected = await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/${id}/resource`)
+      .set("Authorization", `Bearer ${token}`)
+      .send({ resource: "C1" })
+      .expect(200);
+
+    expect(connected.body.data.state).toBe("connected");
+    expect(connected.body.data.externalId).toBe("TWORK");
+    expect(connected.body.data.settings.repository).toBeUndefined();
+    expect(connected.body.data.settings.subscriptionId).toBe("C1");
+    expect(calls.joined).toHaveLength(1);
+    expect(calls.joined[0]!.deliveryUrl).toBe("");
+    expect(calls.joined[0]!.secret).toBe("");
+    expect(JSON.stringify(connected.body)).not.toContain("xoxb_stub_token");
   });
 });

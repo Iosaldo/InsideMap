@@ -20,12 +20,22 @@ const bodySchema = z.object({
 });
 
 interface LoginEnvelope {
-  data: {
-    accessToken: string;
-    refreshToken: string;
-    expiresIn: number;
-    profile: unknown;
-  };
+  data:
+    | {
+        status: "authenticated";
+        accessToken: string;
+        refreshToken: string;
+        expiresIn: number;
+        profile: unknown;
+      }
+    | {
+        status: "mfa_required" | "mfa_enrollment_required";
+        mfaToken: string;
+        expiresIn: number;
+      }
+    | {
+        status: "email_verification_required";
+      };
 }
 
 interface ErrorEnvelope {
@@ -87,7 +97,28 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   const { data } = (await upstream.json()) as LoginEnvelope;
 
-  const response = NextResponse.json({ data: { profile: data.profile } }, { status: 200 });
+  if (data.status === "email_verification_required") {
+    const response = NextResponse.json(
+      { data: { status: "email_verification_required" as const } },
+      { status: 200 },
+    );
+    clearSessionCookies(response);
+    return response;
+  }
+
+  if (data.status !== "authenticated") {
+    const response = NextResponse.json(
+      { data: { status: data.status, mfaToken: data.mfaToken, expiresIn: data.expiresIn } },
+      { status: 200 },
+    );
+    clearSessionCookies(response);
+    return response;
+  }
+
+  const response = NextResponse.json(
+    { data: { status: "authenticated" as const, profile: data.profile } },
+    { status: 200 },
+  );
   setSessionCookies(response, data);
   return response;
 }

@@ -66,6 +66,12 @@ services:
         sync: false
       - key: GITHUB_CONNECTOR_CLIENT_SECRET
         sync: false
+      - key: SLACK_CONNECTOR_CLIENT_ID
+        sync: false
+      - key: SLACK_CONNECTOR_CLIENT_SECRET
+        sync: false
+      - key: SLACK_SIGNING_SECRET
+        sync: false
 
   - type: worker
     name: insidemap-worker

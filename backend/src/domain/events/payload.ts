@@ -112,19 +112,45 @@ export function coerceTimestamp(value: unknown): number | null {
  * a secret which arrived in a webhook body is never written down in the first
  * place. Removing it later would still leave it in the write-ahead log.
  */
-const REDACTED_KEY_PATTERN =
+/**
+ * How a payload field may be stored.
+ *
+ * `SECRET` is never written. `SENSITIVE` (email, address, phone, Stripe billing
+ * details) is dropped unless an adapter explicitly retains it. `PUBLIC`,
+ * `INTERNAL` and `CONFIDENTIAL` are kept; a fuller per-field taxonomy is a
+ * later cut.
+ */
+export type PayloadClass = "PUBLIC" | "INTERNAL" | "CONFIDENTIAL" | "SENSITIVE" | "SECRET";
+
+const SECRET_KEY_PATTERN =
   /(password|secret|token|api[-_]?key|authorization|credential|private[-_]?key|card[-_]?number|cvv|ssn)/i;
+
+const SENSITIVE_KEY_PATTERN =
+  /^(e[-_]?mail|.*_email|phone|tel|mobile|address|line[12]|postal[_-]?code|zip(code)?|billing_details|shipping|customer_details)$/i;
 
 export const REDACTION_PLACEHOLDER = "[redacted]";
 
 /** Guards against hostile deeply-nested input exhausting the stack. */
 const MAX_REDACTION_DEPTH = 24;
 
-export function redactSensitive(value: unknown, depth = 0): unknown {
+/**
+ * Recursively strips values that must never reach storage or logs.
+ *
+ * Secret-bearing keys are always removed. Identity fields (email, address,
+ * phone, Stripe billing/shipping) are removed unless `retainSensitive` is set.
+ * Redaction happens at normalization, before the payload is persisted, so that
+ * a secret which arrived in a webhook body is never written down in the first
+ * place.
+ */
+export function redactSensitive(
+  value: unknown,
+  depth = 0,
+  options: { retainSensitive?: boolean } = {},
+): unknown {
   if (depth >= MAX_REDACTION_DEPTH) return REDACTION_PLACEHOLDER;
 
   if (Array.isArray(value)) {
-    return value.map((member) => redactSensitive(member, depth + 1));
+    return value.map((member) => redactSensitive(member, depth + 1, options));
   }
 
   const record = asRecord(value);
@@ -132,9 +158,31 @@ export function redactSensitive(value: unknown, depth = 0): unknown {
 
   const output: Record<string, unknown> = {};
   for (const [key, member] of Object.entries(record)) {
-    output[key] = REDACTED_KEY_PATTERN.test(key)
-      ? REDACTION_PLACEHOLDER
-      : redactSensitive(member, depth + 1);
+    if (SECRET_KEY_PATTERN.test(key)) {
+      output[key] = REDACTION_PLACEHOLDER;
+      continue;
+    }
+    if (!options.retainSensitive && SENSITIVE_KEY_PATTERN.test(key)) {
+      output[key] = REDACTION_PLACEHOLDER;
+      continue;
+    }
+    output[key] = redactSensitive(member, depth + 1, options);
   }
   return output;
+}
+
+/**
+ * Drops Slack message bodies from a stored payload.
+ *
+ * `event.text` is SENSITIVE and off by default — the operational event is the
+ * channel, timestamp and type, not the words people typed.
+ */
+export function omitSlackMessageText(value: unknown): unknown {
+  const record = asRecord(value);
+  if (record === null) return value;
+
+  const event = asRecord(record.event);
+  if (event === null || !("text" in event)) return value;
+
+  return { ...record, event: { ...event, text: REDACTION_PLACEHOLDER } };
 }

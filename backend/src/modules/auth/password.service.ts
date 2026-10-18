@@ -1,18 +1,8 @@
-import { randomBytes, scrypt as scryptCallback, timingSafeEqual } from "node:crypto";
-import { promisify } from "node:util";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 
-import { Injectable } from "@nestjs/common";
+import { Injectable, type OnModuleDestroy } from "@nestjs/common";
 
-/**
- * `promisify` picks the three-argument overload, which drops the parameters
- * that make the hash expensive. Typing it explicitly keeps the options object.
- */
-const scrypt = promisify(scryptCallback) as (
-  password: string,
-  salt: Buffer,
-  keylen: number,
-  options: { N: number; r: number; p: number; maxmem: number },
-) => Promise<Buffer>;
+import { ScryptPool } from "./scrypt.pool";
 
 /**
  * Password hashing.
@@ -22,6 +12,10 @@ const scrypt = promisify(scryptCallback) as (
  * need a compiler, and the parameters below put a single verification at roughly
  * 100ms on commodity hardware — expensive enough to make offline guessing of a
  * human-chosen password impractical.
+ *
+ * Derivation runs on a dedicated worker-thread pool (`scryptSync` per worker),
+ * not on the process libuv pool, so a burst of logins does not stall `fs` or
+ * DNS. `PASSWORD_SCRYPT_WORKERS` sizes that pool (default: min(4, CPUs)).
  *
  * This is the opposite of the reasoning behind `ApiKeyService`, which hashes
  * with plain SHA-256. The difference is entropy, not inconsistency: an API key
@@ -45,7 +39,13 @@ const MAX_MEMORY = 128 * COST * BLOCK_SIZE * 2;
 export const MIN_PASSWORD_LENGTH = 12;
 
 @Injectable()
-export class PasswordService {
+export class PasswordService implements OnModuleDestroy {
+  private readonly pool = new ScryptPool();
+
+  async onModuleDestroy(): Promise<void> {
+    await this.pool.close();
+  }
+
   async hash(plaintext: string): Promise<string> {
     const salt = randomBytes(SALT_BYTES);
     const digest = await this.derive(plaintext, salt, COST, BLOCK_SIZE, PARALLELISM);
@@ -127,7 +127,10 @@ export class PasswordService {
     // unicode composition still verifies.
     const normalised = plaintext.normalize("NFKC");
 
-    return scrypt(normalised, salt, length, {
+    return this.pool.derive({
+      password: normalised,
+      salt,
+      keylen: length,
       N: cost,
       r: blockSize,
       p: parallelism,

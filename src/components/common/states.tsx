@@ -209,13 +209,17 @@ export function ErrorState({
    * rather than asking them to try harder.
    */
   if (error instanceof ApiError && error.isDependencyUnavailable) {
+    const database = error.code === "database_unavailable";
     return (
       <StateShell
         icon={PlugZap}
         tone="warn"
-        title="This capability is unavailable"
+        title={database ? "This data is temporarily unavailable" : "This capability is unavailable"}
         description={
-          error.detail ?? "A service this screen depends on is not configured or not responding."
+          error.detail ??
+          (database
+            ? "The database could not accept the request. Retry shortly."
+            : "A service this screen depends on is not configured or not responding.")
         }
         className={className}
         compact={compact}

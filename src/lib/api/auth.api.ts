@@ -1,4 +1,4 @@
-import { ApiError } from "./client";
+import { ApiError, http } from "./client";
 import type { SessionProfile } from "@/types/organization";
 
 /**
@@ -69,8 +69,29 @@ export interface Credentials {
   organizationId?: string;
 }
 
-export function signIn(credentials: Credentials): Promise<{ profile: SessionProfile }> {
+export type SignInResult =
+  | { status: "authenticated"; profile: SessionProfile }
+  | { status: "mfa_required"; mfaToken: string; expiresIn: number }
+  | { status: "mfa_enrollment_required"; mfaToken: string; expiresIn: number }
+  | { status: "email_verification_required" };
+
+export function signIn(credentials: Credentials): Promise<SignInResult> {
   return post("/api/auth/login", credentials);
+}
+
+export function verifyMfa(input: { mfaToken: string; code: string }): Promise<{ profile: SessionProfile }> {
+  return post("/api/auth/mfa/verify", input);
+}
+
+export function beginLoginMfaEnrolment(mfaToken: string): Promise<{ secret: string; otpauthUrl: string }> {
+  return post("/api/auth/mfa/enroll-begin", { mfaToken });
+}
+
+export function confirmLoginMfaEnrolment(input: {
+  mfaToken: string;
+  code: string;
+}): Promise<{ profile: SessionProfile; backupCodes: string[] }> {
+  return post("/api/auth/mfa/enroll-complete", input);
 }
 
 export interface SignUpInput {
@@ -83,16 +104,17 @@ export interface SignUpInput {
 /**
  * What registration returns.
  *
- * The API key, the webhook secret and the verification token exist exactly once
+ * The API key, the webhook secret exist exactly once
  * and are shown on screen immediately afterwards. They are deliberately not
- * persisted anywhere by the console.
+ * persisted anywhere by the console. Verification is emailed, never returned.
  */
 export interface SignUpResult {
+  status: "email_verification_required";
   profile: SessionProfile;
   organization: { id: string; name: string; slug: string };
   apiKey: { prefix: string; plaintext: string };
   webhookSecret: string;
-  emailVerification: { token: string; expiresAt: number };
+  emailVerification: { delivered: boolean; expiresAt: number };
 }
 
 export function signUp(input: SignUpInput): Promise<SignUpResult> {
@@ -112,6 +134,11 @@ export function verifyEmail(token: string): Promise<{ verified: boolean }> {
   return post("/api/auth/verify-email", { token });
 }
 
+/** Issues a fresh verification link for a leftover unverified session. */
+export function reissueVerificationLink(): Promise<{ delivered: boolean; expiresAt: number }> {
+  return http<{ delivered: boolean; expiresAt: number }>("/auth/verification-link", { method: "POST" });
+}
+
 /** Exchanges tokens from an OAuth round trip for httpOnly cookies. */
 export function establishSession(input: {
   accessToken: string;
@@ -124,14 +151,11 @@ export function establishSession(input: {
 /**
  * What asking for a reset link returns.
  *
- * `delivered` is false while no email provider is configured, and `token` is
- * then present so the flow is usable at all. Both are reported honestly rather
- * than the console claiming a message was sent.
+ * `delivered` is whether this deployment has a mailer, not whether this address
+ * received anything. Known and unknown addresses get the same value.
  */
 export interface ForgotPasswordResult {
   delivered: boolean;
-  token?: string;
-  expiresAt?: number;
 }
 
 export function requestPasswordReset(email: string): Promise<ForgotPasswordResult> {

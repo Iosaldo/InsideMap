@@ -38,6 +38,8 @@ const ALLOWED_PREFIXES = [
   "api-keys",
   "webhooks",
   "settings",
+  "billing",
+  "plans",
 ];
 
 /**
@@ -49,9 +51,9 @@ const ALLOWED_PREFIXES = [
  * handler only reads, and they have their own routes under `/api/auth` that know
  * how to set them.
  */
-const ALLOWED_PATHS = ["auth/me"];
+const ALLOWED_PATHS = ["auth/me", "auth/mfa/enroll", "auth/mfa/confirm", "auth/mfa/disable"];
 
-const PUBLIC_PATHS = new Set(["health", "health/live", "health/ready"]);
+const PUBLIC_PATHS = new Set(["health", "health/live", "health/ready", "plans"]);
 
 const FORWARDED_REQUEST_HEADERS = ["content-type", "x-request-id"];
 
@@ -62,9 +64,9 @@ type Handler = (
 
 async function handle(request: NextRequest, params: Promise<{ path: string[] }>): Promise<NextResponse> {
   const { path } = await params;
-  const target = path.join("/");
+  const target = resolveProxyTarget(path);
 
-  if (!isAllowed(path, target)) {
+  if (target === null || !isAllowed(target.split("/").filter(Boolean), target)) {
     // Reported as absent rather than forbidden: which endpoints exist behind
     // the proxy is not something this route needs to confirm.
     return NextResponse.json(
@@ -124,6 +126,50 @@ async function handle(request: NextRequest, params: Promise<{ path: string[] }>)
 
   if (rotated) setSessionCookies(response, rotated);
   return response;
+}
+
+/**
+ * Join path segments against the API origin and return the relative path only
+ * if it stays under that origin.
+ *
+ * The allowlist is applied to this resolved path, not the raw catch-all, so a
+ * segment of `..` cannot walk out of an allowed prefix into `auth/refresh`.
+ */
+function resolveProxyTarget(segments: string[]): string | null {
+  if (segments.length === 0) return null;
+
+  for (const segment of segments) {
+    if (
+      segment === "" ||
+      segment === "." ||
+      segment === ".." ||
+      segment.includes("/") ||
+      segment.includes("\\") ||
+      segment.includes("%")
+    ) {
+      return null;
+    }
+  }
+
+  const joined = segments.join("/");
+  const base = `${API_URL.replace(/\/+$/, "")}/`;
+
+  let resolved: URL;
+  let api: URL;
+  try {
+    resolved = new URL(joined, base);
+    api = new URL(base);
+  } catch {
+    return null;
+  }
+
+  if (resolved.origin !== api.origin) return null;
+
+  const prefix = api.pathname.replace(/\/+$/, "") || "";
+  const pathname = resolved.pathname;
+  if (pathname !== prefix && !pathname.startsWith(`${prefix}/`)) return null;
+
+  return pathname.slice(prefix.length).replace(/^\/+/, "");
 }
 
 function isAllowed(path: string[], target: string): boolean {
@@ -194,8 +240,9 @@ interface RefreshedSession {
  * in-flight-only map misses entirely.
  *
  * What this does not cover: a second server instance, which has its own map.
- * Closing that properly means a tolerance window on rotation in the API, which
- * is the API's decision to make, not something the console can fake.
+ * The API now keeps a short reuse-grace window on rotation so two instances
+ * that spend the same cookie get the same successor. This map is only a
+ * same-instance optimisation on top of that.
  */
 const RETENTION_MS = 60_000;
 

@@ -138,6 +138,9 @@ export class GitHubProvider implements OAuthProvider {
       state: input.state,
       code_challenge: input.codeChallenge,
       code_challenge_method: "S256",
+      // GitHub's login/signup screen is the door; InsideMap still refuses
+      // identities that do not already have a seat.
+      allow_signup: "true",
     });
 
     return `https://github.com/login/oauth/authorize?${params.toString()}`;

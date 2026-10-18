@@ -1,6 +1,7 @@
 import { Injectable } from "@nestjs/common";
 
 import { GitHubConnector } from "./github.connector";
+import { SlackConnector } from "./slack.connector";
 import type { ConnectorProvider } from "./connector";
 
 /**
@@ -19,7 +20,7 @@ import type { ConnectorProvider } from "./connector";
 export class ConnectorRegistry {
   private readonly connectors = new Map<string, ConnectorProvider>();
 
-  constructor(connectors: readonly ConnectorProvider[] = [new GitHubConnector()]) {
+  constructor(connectors: readonly ConnectorProvider[] = [new GitHubConnector(), new SlackConnector()]) {
     for (const connector of connectors) this.connectors.set(connector.vendor, connector);
   }
 

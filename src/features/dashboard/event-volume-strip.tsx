@@ -5,11 +5,9 @@ import { ArrowUpRight } from "lucide-react";
 
 import { VolumeChart } from "@/components/charts/metric-chart";
 import { MetricStat } from "@/components/common/metric-card";
-import { ErrorState } from "@/components/common/states";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Skeleton } from "@/components/ui/primitives";
-import { useEventVolume } from "@/hooks/use-insight-queries";
+import { useDashboardSlice } from "@/features/dashboard/dashboard-overview-context";
 import { formatNumber, formatPercent } from "@/lib/format";
 import { sum } from "@/lib/utils";
 
@@ -19,13 +17,11 @@ import { sum } from "@/lib/utils";
  * panel, so it sits above the process table rather than buried below it.
  */
 export function EventVolumeStrip() {
-  const { data, isLoading, error, refetch } = useEventVolume();
+  const { volume: data } = useDashboardSlice();
 
-  if (error) return <ErrorState error={error} onRetry={() => refetch()} compact />;
-
-  const total = data ? sum(data.map((bucket) => bucket.total)) : 0;
-  const failures = data ? sum(data.map((bucket) => bucket.failures)) : 0;
-  const degraded = data ? sum(data.map((bucket) => bucket.degraded)) : 0;
+  const total = sum(data.map((bucket) => bucket.total));
+  const failures = sum(data.map((bucket) => bucket.failures));
+  const degraded = sum(data.map((bucket) => bucket.degraded));
   const failureRate = total === 0 ? 0 : (failures / total) * 100;
 
   return (
@@ -33,22 +29,22 @@ export function EventVolumeStrip() {
       <div className="grid shrink-0 grid-cols-2 gap-x-6 gap-y-3 sm:grid-cols-4 lg:w-80 lg:grid-cols-2">
         <MetricStat
           label="Events · 24h"
-          value={isLoading ? "—" : formatNumber(total, { compact: true })}
+          value={formatNumber(total, { compact: true })}
           hint="Total operational events ingested from every connected source in the last 24 hours."
         />
         <MetricStat
           label="Failure rate"
-          value={isLoading ? "—" : formatPercent(failureRate, { decimals: 2 })}
+          value={formatPercent(failureRate, { decimals: 2 })}
           hint="Share of ingested events reporting a failure or timeout state."
         />
         <MetricStat
           label="Degraded"
-          value={isLoading ? "—" : formatNumber(degraded, { compact: true })}
+          value={formatNumber(degraded, { compact: true })}
           hint="Events completing in a degraded or retried state."
         />
         <MetricStat
           label="Failures"
-          value={isLoading ? "—" : formatNumber(failures, { compact: true })}
+          value={formatNumber(failures, { compact: true })}
           hint="Events terminating in failure or timeout."
         />
       </div>
@@ -66,7 +62,7 @@ export function EventVolumeStrip() {
             </Button>
           </div>
         </div>
-        {isLoading ? <Skeleton className="h-15 w-full" /> : <VolumeChart data={data ?? []} height={60} />}
+        <VolumeChart data={data} height={60} />
       </div>
     </Card>
   );

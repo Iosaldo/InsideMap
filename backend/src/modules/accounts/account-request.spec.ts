@@ -31,7 +31,7 @@ describe("parseCreateAccountRequest", () => {
     expect(parseCreateAccountRequest({ name: "Acme Corporation", owner: OWNER })).toEqual({
       name: "Acme Corporation",
       slug: "acme-corporation",
-      plan: "trial",
+      plan: "free",
       region: "eu-west-1",
       owner: OWNER,
     });

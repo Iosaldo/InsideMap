@@ -32,6 +32,7 @@ function profile(permissions: SessionProfile["permissions"]): SessionProfile {
     organization: null,
     team: null,
     mfaEnabled: false,
+    emailVerified: true,
     permissions,
   };
 }

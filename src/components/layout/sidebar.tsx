@@ -23,6 +23,7 @@ import {
 import { Avatar } from "@/components/ui/primitives";
 import { useAppState } from "@/hooks/use-app-state";
 import { signOut as apiSignOut } from "@/lib/api/auth.api";
+import { DATA_REGIONS } from "@/lib/constants";
 import {
   useCurrentUser,
   useRecommendations,
@@ -83,6 +84,7 @@ export function Sidebar({ className, onNavigate }: { className?: string; onNavig
  */
 function isActive(pathname: string, href: string) {
   if (href === "/dashboard") return pathname === "/dashboard";
+  if (href === "/settings") return pathname === "/settings";
   return pathname === href || pathname.startsWith(`${href}/`);
 }
 
@@ -201,7 +203,7 @@ function OrganizationSwitcher() {
             <span className="min-w-0 flex-1">
               <span className="block truncate">{current.name}</span>
               <span className="block text-2xs text-faint-foreground">
-                {current.plan} · {current.region}
+                {current.plan} · {DATA_REGIONS.find((option) => option.value === current.region)?.label ?? current.region}
               </span>
             </span>
             <Check className="size-3.5 text-primary" />

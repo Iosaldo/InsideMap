@@ -25,9 +25,11 @@ describe("authorization model", () => {
     }
   });
 
-  it("reserves billing for the owner", () => {
+  it("reserves billing and security for the owner", () => {
     expect(roleHasPermission("owner", "billing.manage")).toBe(true);
     expect(roleHasPermission("admin", "billing.manage")).toBe(false);
+    expect(roleHasPermission("owner", "security.manage")).toBe(true);
+    expect(roleHasPermission("admin", "security.manage")).toBe(false);
   });
 
   it("gives an unknown role nothing beyond the shared baseline", () => {

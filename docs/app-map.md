@@ -143,6 +143,7 @@ Defined once, enforced in the guard, served by `GET /permissions`, rendered on
 | `audit.view` | | | | ● | ● |
 | `api-keys.manage` | | | | ● | ● |
 | `billing.manage` | | | | | ● |
+| `security.manage` | | | | | ● |
 
 Each role is a superset of the one to its left, which is asserted in
 `authorization.spec.ts` — a promotion never removes something and a demotion
@@ -271,14 +272,12 @@ shaped that way, and which are written by running code today.
 
 ## Known gaps in the console
 
-- **No provider button starts an OAuth sign-in.** The API implements both legs
-  and `/login/callback` handles the return, but no sign-in form offers Google or
-  GitHub, so the flow is unreachable from the UI today.
-- **The proxy allowlist does not cover the OAuth callback.** The API builds its
-  redirect URI as `<CONSOLE_URL>/api/proxy/api/v1/auth/oauth/<provider>/callback`,
-  and that path begins with `api`, which is not an allowed prefix — so the proxy
-  answers 404. Both halves of this need settling together before OAuth is wired
-  to a button.
+- **GitHub sign-in does not create InsideMap accounts.** The sign-in form
+  starts the round trip at `/api/auth/oauth/github`, which 302s to the API; the
+  callback lands on the API host and returns to `/login/callback`. Any existing
+  seat may link when GitHub vouches for the address. Google has no button yet.
+  The proxy still does not carry the OAuth callback — that path is on the API,
+  not behind `/api/proxy`.
 - **Refresh-rotation memory is per-process.** A second console instance has its
   own map, so overlapping requests across instances can still spend the same
   refresh token twice. Closing that properly means a tolerance window on rotation

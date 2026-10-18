@@ -55,8 +55,12 @@ export interface TenantContext {
 /** Property name under which a guard stashes the context on the request. */
 export const TENANT_CONTEXT_KEY = "insightosTenant" as const;
 
+/** Slack Events API handshake; set by `SlackWebhookGuard` before the handler. */
+export const SLACK_URL_VERIFICATION_KEY = "slackUrlVerification" as const;
+
 export interface AuthenticatedRequest extends Request {
   [TENANT_CONTEXT_KEY]?: TenantContext;
+  [SLACK_URL_VERIFICATION_KEY]?: string;
   /** Raw body preserved by the JSON parser for signature verification. */
   rawBody?: Buffer;
 }

@@ -57,6 +57,22 @@ export function ResourcePicker({
   );
   const select = useSelectIntegrationResource();
 
+  const pickerCopy =
+    resourceLabel === "channel"
+      ? {
+          description:
+            "InsideMap will join the channel you pick. Events arrive through the Slack app Request URL.",
+          empty:
+            "No channel on this workspace can be joined with the current grant. Invite the bot to private channels, then try again.",
+          success: "InsideMap joined the channel. Events will appear as Slack delivers them.",
+        }
+      : {
+          description:
+            "InsideMap will register a webhook on the one you pick. Nothing is read until it does.",
+          empty: `No ${resourceLabel} on this account can be connected. InsideMap needs admin rights on it to register a webhook.`,
+          success: "InsideMap registered the webhook. Events will appear as they arrive.",
+        };
+
   async function choose(resource: string) {
     if (select.isPending || !integrationId) return;
     setFailure(null);
@@ -64,7 +80,7 @@ export function ResourcePicker({
     try {
       await select.mutateAsync({ id: integrationId, resource });
       toast.success(`Connected to ${resource}`, {
-        description: "InsideMap registered the webhook. Events will appear as they arrive.",
+        description: pickerCopy.success,
       });
       onOpenChange(false);
     } catch (caught) {
@@ -88,9 +104,7 @@ export function ResourcePicker({
       <DialogContent className="max-w-lg overflow-hidden p-0">
         <div className="border-b border-border p-4">
           <DialogTitle>Choose a {resourceLabel}</DialogTitle>
-          <DialogDescription className="mt-1">
-            InsideMap will register a webhook on the one you pick. Nothing is read until it does.
-          </DialogDescription>
+          <DialogDescription className="mt-1">{pickerCopy.description}</DialogDescription>
         </div>
 
         {error && (
@@ -111,10 +125,7 @@ export function ResourcePicker({
               )}
 
               {!isLoading && data?.length === 0 && (
-                <CommandEmpty>
-                  No {resourceLabel} on this account can be connected. InsideMap needs admin
-                  rights on it to register a webhook.
-                </CommandEmpty>
+                <CommandEmpty>{pickerCopy.empty}</CommandEmpty>
               )}
 
               {!isLoading && (data?.length ?? 0) > 0 && (

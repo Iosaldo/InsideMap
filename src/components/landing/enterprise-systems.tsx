@@ -28,7 +28,7 @@ import { Section, SectionIntro } from "@/components/landing/section";
  */
 const CATEGORIES = [
   { label: "Payments", examples: ["Stripe"], planned: [] as string[] },
-  { label: "Databases", examples: [], planned: ["PostgreSQL"] },
+  { label: "Databases", examples: ["PostgreSQL"], planned: [] as string[] },
   { label: "Development", examples: ["GitHub"], planned: [] as string[] },
   { label: "Communication", examples: ["Slack"], planned: ["Microsoft Teams"] },
   { label: "Productivity", examples: [], planned: ["Jira", "Notion", "Google Workspace"] },

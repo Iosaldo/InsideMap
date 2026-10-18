@@ -1,4 +1,4 @@
-import type { Organization } from "../domain/accounts/account";
+import type { Organization, Plan } from "../domain/accounts/account";
 import type { Baseline, BaselineMetric } from "../domain/detection/baseline";
 import type { CanonicalEvent, ProcessingStatus } from "../domain/events/canonical-event";
 import type { CurrencyCode } from "../domain/shared/vocabulary";
@@ -14,6 +14,15 @@ import type { Signal, SignalFilters } from "../domain/signals/signal";
  * testable without provisioning anything and what keeps the infrastructure
  * genuinely replaceable.
  */
+
+/**
+ * Hard cap on events loaded for one detection window.
+ *
+ * A 10k-row `take` is a memory limit dressed as a query limit. Detection still
+ * sees a complete window for normal traffic; a pathological burst is truncated
+ * to the most recent events rather than OOM'd.
+ */
+export const DETECTION_WINDOW_EVENT_LIMIT = 2_000;
 
 export const CLOCK = Symbol("Clock");
 export const ID_GENERATOR = Symbol("IdGenerator");
@@ -72,7 +81,13 @@ export interface EventRepository {
 
   findById(organizationId: string, id: string): Promise<CanonicalEvent | null>;
 
-  /** Events in a time window, used to build detection windows. */
+  /**
+   * Events in a time window, used to build detection windows.
+   *
+   * Always capped at `DETECTION_WINDOW_EVENT_LIMIT`, newest first then reversed
+   * to chronological order. A burst larger than the cap is truncated rather than
+   * pulled wholesale into memory.
+   */
   findInWindow(
     organizationId: string,
     from: number,
@@ -90,6 +105,20 @@ export interface EventRepository {
   ): Promise<void>;
 
   countByOrganization(organizationId: string): Promise<number>;
+
+  /** Whether this tenant has ever stored an event. Cheaper than COUNT(*). */
+  hasAny(organizationId: string): Promise<boolean>;
+
+  /**
+   * Events whose platform receipt instant falls in `[fromMs, toMs)`.
+   *
+   * Used for monthly usage display. The quota limiter is a separate Redis
+   * counter; this is the durable log.
+   */
+  countReceivedBetween(organizationId: string, fromMs: number, toMs: number): Promise<number>;
+
+  /** Hard-deletes events whose source timestamp is strictly before `beforeMs`. */
+  deleteOlderThan(organizationId: string, beforeMs: number): Promise<number>;
 
   /**
    * Most recent event timestamp per process, keyed by `processId`.
@@ -139,6 +168,9 @@ export interface SignalRepository {
   list(organizationId: string, filters: SignalFilters, limit: number): Promise<Signal[]>;
   /** Trailing-30-day occurrence count for a fingerprint, for `recurrence`. */
   countRecurrence(organizationId: string, fingerprint: string, since: number): Promise<number>;
+
+  /** Hard-deletes signals whose last observation is strictly before `beforeMs`. */
+  deleteOlderThan(organizationId: string, beforeMs: number): Promise<number>;
 }
 
 export interface BaselineStore {
@@ -397,6 +429,12 @@ export interface ApiKeyRecord {
   /** Per-integration HMAC secret used to verify webhook signatures. */
   webhookSecret: string | null;
   /**
+   * The secret rotation replaced. Verifiers try it after the current one, only
+   * while `webhookSecretPreviousExpiresAt` is still in the future.
+   */
+  webhookSecretPrevious: string | null;
+  webhookSecretPreviousExpiresAt: number | null;
+  /**
    * The integration this credential authenticates deliveries for.
    *
    * Null for a first-party key — one minted for `POST /events` rather than for a
@@ -424,9 +462,9 @@ export interface ApiKeyRepository {
   /**
    * Credentials belonging to one organization.
    *
-   * Implementations must not return `webhookSecret` populated here — the
-   * listing is for a management screen, and the only code that needs the secret
-   * is the webhook guard, which looks a key up by prefix.
+   * Implementations must not return `webhookSecret` or `webhookSecretPrevious`
+   * populated here — the listing is for a management screen, and the only code
+   * that needs the secret is the webhook guard, which looks a key up by prefix.
    */
   listForOrganization(organizationId: string): Promise<ApiKeyRecord[]>;
 }
@@ -442,6 +480,11 @@ export interface WebhookRecord {
   format: WebhookFormat;
   id: string;
   organizationId: string;
+  /**
+   * Full destination. Repository-internal: listings and HTTP responses use
+   * `urlHost` instead, because the path of a Slack or Teams incoming-webhook
+   * URL is itself the credential.
+   */
   url: string;
   events: string[];
   state: WebhookState;
@@ -450,6 +493,14 @@ export interface WebhookRecord {
   deliveryFailure: number;
   createdAt: number;
 }
+
+/**
+ * What a management screen may see.
+ *
+ * The path is gone: `urlHost` is enough to recognise an endpoint, and returning
+ * the rest would put a working Slack/Teams credential on every list response.
+ */
+export type WebhookView = Omit<WebhookRecord, "url"> & { urlHost: string };
 
 /** How a delivery is shaped for its destination. See `WebhookFormat` in the schema. */
 export type WebhookFormat = "generic" | "slack" | "teams";
@@ -627,6 +678,11 @@ export interface AccountRepository {
    * someone who had just created their own.
    */
   findOrganizationById(id: string): Promise<Organization | null>;
+
+  updatePlan(organizationId: string, plan: Plan): Promise<void>;
+
+  /** Every tenant id, for jobs that must visit each organization (retention). */
+  listOrganizationIds(): Promise<string[]>;
 }
 
 /** A one-time link proving control of an email address. */
@@ -682,6 +738,14 @@ export interface UserRecord {
   createdAt: number;
 }
 
+/** TOTP state. Ciphertexts, never the secret in the clear. */
+export interface UserMfaRecord {
+  userId: string;
+  enabled: boolean;
+  secretEncrypted: string | null;
+  pendingSecretEncrypted: string | null;
+}
+
 /** A person's role inside one organization. The only place a role is recorded. */
 export interface MembershipRecord {
   id: string;
@@ -702,6 +766,17 @@ export interface UserRepository {
   updatePasswordHash(id: string, passwordHash: string): Promise<void>;
   touchLastActive(id: string, at: number): Promise<void>;
   markEmailVerified(id: string, at: number): Promise<void>;
+
+  /**
+   * TOTP material for one person. Secrets stay off `UserRecord` so listing
+   * members cannot accidentally serialise them.
+   */
+  findMfa(userId: string): Promise<UserMfaRecord | null>;
+  setMfaPendingSecret(userId: string, encrypted: string | null): Promise<void>;
+  /** Promotes the pending secret to the live one and sets `mfaEnabled`. */
+  confirmMfa(userId: string, secretEncrypted: string): Promise<void>;
+  disableMfa(userId: string): Promise<void>;
+
   /** Returns null for a membership that is revoked or absent — both are "no access". */
   findMembership(userId: string, organizationId: string): Promise<MembershipRecord | null>;
   listMemberships(userId: string): Promise<MembershipRecord[]>;
@@ -780,6 +855,15 @@ export interface SessionRecord {
   revokedAt: number | null;
   /** Set when this session was rotated away, so a replay is recognisable. */
   rotatedToId: string | null;
+  /**
+   * Successor refresh token, kept only for the reuse-grace window.
+   *
+   * Two console instances that share a cookie will present the spent token
+   * within seconds of each other. Serving them the same successor is a retry,
+   * not theft. After `graceExpiresAt` a replay is still treated as compromise.
+   */
+  graceRefreshToken: string | null;
+  graceExpiresAt: number | null;
 }
 
 export interface SessionRepository {
@@ -789,7 +873,20 @@ export interface SessionRepository {
   revoke(id: string, at: number): Promise<void>;
   /** Used on refresh-token reuse, where the safe assumption is theft. */
   revokeAllForUser(userId: string, at: number): Promise<void>;
-  markRotated(id: string, rotatedToId: string, at: number): Promise<void>;
+  /**
+   * Cuts sessions for one tenant only.
+   *
+   * Turning on `requireMfa` must not sign the person out of a different
+   * organization that does not require a second factor.
+   */
+  revokeAllForUserInOrganization(userId: string, organizationId: string, at: number): Promise<void>;
+  markRotated(
+    id: string,
+    rotatedToId: string,
+    at: number,
+    successorRefreshToken: string,
+    graceExpiresAt: number,
+  ): Promise<void>;
 }
 
 export interface AuditEntry {
@@ -1073,6 +1170,9 @@ export interface SimulationRepository {
   find(organizationId: string, id: string): Promise<SimulationRecord | null>;
   /** Simulations are written whole and never edited; a re-run is a new row. */
   create(record: SimulationRecord): Promise<SimulationRecord>;
+
+  /** Stored runs whose `createdAt` falls in `[fromMs, toMs)`. */
+  countCreatedBetween(organizationId: string, fromMs: number, toMs: number): Promise<number>;
 }
 
 export const INTEGRATION_REPOSITORY = Symbol("IntegrationRepository");
@@ -1087,6 +1187,13 @@ export type IntegrationCategory =
 
 export type IntegrationState = "connected" | "degraded" | "error" | "disconnected";
 
+export type IntegrationAuthType =
+  | "oauth"
+  | "github_app"
+  | "api_key"
+  | "connection"
+  | "webhook_handover";
+
 export interface IntegrationRecord {
   id: string;
   organizationId: string;
@@ -1094,6 +1201,7 @@ export interface IntegrationRecord {
   vendor: string;
   category: IntegrationCategory;
   state: IntegrationState;
+  authType: IntegrationAuthType;
   description: string | null;
   externalId: string | null;
   /** The credential inbound deliveries authenticate with. Never returned to a client. */
@@ -1118,7 +1226,8 @@ export interface IntegrationRecord {
  */
 export interface IntegrationDraft {
   integration: Omit<IntegrationRecord, "mappedProcessIds">;
-  apiKey: NewApiKey;
+  /** Absent for outbound connection connectors, which hold no inbound webhook key. */
+  apiKey?: NewApiKey;
 }
 
 /**
@@ -1148,6 +1257,15 @@ export interface IntegrationRepository {
   ): Promise<IntegrationRecord[]>;
 
   find(organizationId: string, id: string): Promise<IntegrationRecord | null>;
+
+  /**
+   * Workspace/account lookup across tenants.
+   *
+   * Slack Events API posts to one app URL and identifies the workspace in the
+   * body (`team_id`). Tenancy cannot come from the path. Callers must still
+   * ingest only into the organization on the returned row.
+   */
+  findByVendorExternalId(vendor: string, externalId: string): Promise<IntegrationRecord | null>;
 
   /**
    * Moves an integration between lifecycle states.
@@ -1199,6 +1317,15 @@ export interface IntegrationRepository {
    * that has already been stored.
    */
   touchLastEvent(integrationId: string, at: number): Promise<void>;
+
+  /**
+   * Connected or degraded integrations across every tenant.
+   *
+   * For the poller and token-refresh job, which cannot be scoped to one request
+   * organization. Each row still carries `organizationId`; callers must never
+   * ingest into a different tenant than the one on the row.
+   */
+  listForOutboundWork(): Promise<IntegrationRecord[]>;
 }
 
 export const INTEGRATION_CREDENTIAL_REPOSITORY = Symbol("IntegrationCredentialRepository");
@@ -1237,6 +1364,8 @@ export interface IntegrationCredentialRepository {
    * Replaces the signing secret on the ApiKey an integration delivers through,
    * returning that key's public prefix — the handle in the delivery URL.
    *
+   * The current secret is kept as previous until `previousExpiresAt`, so a
+   * provider that is still signing with the old one is not dropped mid-switch.
    * Rotation rather than a read-back is what lets the integration repository keep
    * its no-secret-reads guarantee: registering a webhook needs *a* secret both
    * sides know, and minting a new one is strictly safer than teaching some other
@@ -1249,7 +1378,91 @@ export interface IntegrationCredentialRepository {
     organizationId: string,
     integrationId: string,
     secret: string,
+    previousExpiresAt: number,
   ): Promise<string | null>;
+
+  /**
+   * Credentials whose access token expires at or before `beforeMs` and that
+   * still hold a refresh token. Decrypted. For the refresh job only.
+   */
+  listRefreshable(beforeMs: number): Promise<
+    Array<
+      IntegrationCredentialRecord & {
+        organizationId: string;
+        vendor: string;
+      }
+    >
+  >;
+}
+
+export const INTEGRATION_RESOURCE_REPOSITORY = Symbol("IntegrationResourceRepository");
+export const INTEGRATION_SYNC_REPOSITORY = Symbol("IntegrationSyncRepository");
+
+export interface IntegrationResourceRecord {
+  id: string;
+  organizationId: string;
+  integrationId: string;
+  externalId: string;
+  resourceType: string;
+  name: string;
+  selected: boolean;
+  metadata: Record<string, unknown>;
+  createdAt: number;
+}
+
+export interface IntegrationResourceRepository {
+  list(organizationId: string, integrationId: string): Promise<IntegrationResourceRecord[]>;
+  listSelected(organizationId: string, integrationId: string): Promise<IntegrationResourceRecord[]>;
+  upsert(record: IntegrationResourceRecord): Promise<IntegrationResourceRecord>;
+}
+
+export type IntegrationSyncKind = "initial" | "incremental";
+export type IntegrationSyncStatus = "pending" | "running" | "succeeded" | "failed";
+
+export interface IntegrationSyncRecord {
+  id: string;
+  organizationId: string;
+  integrationId: string;
+  kind: IntegrationSyncKind;
+  status: IntegrationSyncStatus;
+  cursor: string | null;
+  startedAt: number | null;
+  completedAt: number | null;
+  recordsProcessed: number;
+  recordsFailed: number;
+  error: string | null;
+  createdAt: number;
+}
+
+export interface IntegrationSyncRepository {
+  create(
+    record: Omit<
+      IntegrationSyncRecord,
+      "status" | "startedAt" | "completedAt" | "recordsProcessed" | "recordsFailed" | "error"
+    > & { status?: IntegrationSyncStatus },
+  ): Promise<IntegrationSyncRecord>;
+
+  list(organizationId: string, integrationId: string): Promise<IntegrationSyncRecord[]>;
+  find(organizationId: string, id: string): Promise<IntegrationSyncRecord | null>;
+  listPending(limit: number): Promise<IntegrationSyncRecord[]>;
+  latestSucceeded(
+    organizationId: string,
+    integrationId: string,
+    kind: IntegrationSyncKind,
+  ): Promise<IntegrationSyncRecord | null>;
+  markRunning(organizationId: string, id: string, at: number): Promise<IntegrationSyncRecord | null>;
+  complete(
+    organizationId: string,
+    id: string,
+    at: number,
+    result: {
+      status: "succeeded" | "failed";
+      cursor: string | null;
+      recordsProcessed: number;
+      recordsFailed: number;
+      error: string | null;
+    },
+  ): Promise<IntegrationSyncRecord | null>;
 }
 
 export const SETTINGS_REPOSITORY = Symbol("SettingsRepository");
@@ -1257,11 +1470,10 @@ export const SETTINGS_REPOSITORY = Symbol("SettingsRepository");
 /**
  * What an organization has configured about itself.
  *
- * Every field here is stored. Only some are *enforced*, and the record says
- * which: `enforced` lists the settings that currently change the platform's
- * behaviour. The rest are kept because the schema models them and a future
- * release will act on them, but a console that let somebody set a retention
- * period nothing honours would be selling a control that does not exist.
+ * Every field here is stored. `enforced` lists the settings that currently
+ * change the platform's behaviour. Retention is enforced by the worker sweep;
+ * idle timeout and MFA at session time; IP allowlists at session establishment
+ * and on API keys. Inbound provider webhooks skip the allowlist.
  */
 export interface OrganizationSettingsRecord {
   organizationId: string;
@@ -1278,11 +1490,23 @@ export interface OrganizationSettingsRecord {
    * and the session revoked.
    */
   sessionIdleMinutes: number;
+  /**
+   * CIDR ranges that may establish console sessions or present API keys.
+   *
+   * Empty means unrestricted. A missing client address against a non-empty
+   * list is a refusal. Provider webhooks never consult this.
+   */
+  allowedCidrs: string[];
   updatedAt: number;
 }
 
 /** The settings a caller may currently change, because they currently do something. */
-export type WritableSetting = "sessionIdleMinutes";
+export type WritableSetting =
+  | "sessionIdleMinutes"
+  | "requireMfa"
+  | "eventRetentionDays"
+  | "signalRetentionDays"
+  | "allowedCidrs";
 
 export interface SettingsRepository {
   /** Returns the row, creating it with defaults if the organization has none. */
@@ -1375,8 +1599,40 @@ export interface PasswordResetRepository {
   invalidateOutstanding(userId: string, at: number): Promise<void>;
 }
 
+export const MFA_CHALLENGE_REPOSITORY = Symbol("MfaChallengeRepository");
+export const MFA_BACKUP_CODE_REPOSITORY = Symbol("MfaBackupCodeRepository");
+
+export type MfaChallengePurpose = "verify" | "enroll";
+
+export interface MfaChallengeRecord {
+  id: string;
+  userId: string;
+  organizationId: string;
+  tokenHash: string;
+  purpose: MfaChallengePurpose;
+  createdAt: number;
+  expiresAt: number;
+  consumedAt: number | null;
+  requestedIp: string | null;
+}
+
+export interface MfaChallengeRepository {
+  create(record: MfaChallengeRecord): Promise<void>;
+  findByTokenHash(tokenHash: string): Promise<MfaChallengeRecord | null>;
+  consume(id: string, at: number): Promise<void>;
+  invalidateOutstanding(userId: string, at: number): Promise<void>;
+}
+
+export interface MfaBackupCodeRepository {
+  /** Replaces unused codes. Consumed rows stay so a replay is a spent code, not an unknown one. */
+  replaceUnused(userId: string, codes: Array<{ id: string; codeHash: string; createdAt: number }>): Promise<void>;
+  consume(userId: string, codeHash: string, at: number): Promise<boolean>;
+  deleteAll(userId: string): Promise<void>;
+}
+
 export const ENCRYPTOR = Symbol("Encryptor");
 export const EMAIL_SENDER = Symbol("EmailSender");
+export const RATE_LIMITER = Symbol("RateLimiter");
 
 /**
  * Symmetric encryption for values that must survive a database dump unread.
@@ -1399,10 +1655,10 @@ export interface Encryptor {
 /**
  * What a person is told, and how.
  *
- * There is no email provider configured in this project yet — see
- * `NoopEmailSender`. The port exists so that the flows which need delivery
- * (verification, password reset) are written against an interface now and gain
- * real delivery by swapping one provider, rather than being written twice.
+ * Production boots only with a real sender (`EMAIL_FROM` plus `SMTP_HOST` or
+ * `EMAIL_WEBHOOK_URL`). Tests and local development keep `NoopEmailSender`,
+ * which captures the last message so a token can be redeemed without ever
+ * appearing in an HTTP body.
  */
 export interface OutboundEmail {
   to: string;
@@ -1416,9 +1672,7 @@ export interface EmailSendResult {
    * Whether the message actually left the building.
    *
    * False is not an error — it is the honest answer while no provider is
-   * configured, and callers use it to decide whether the token has to be shown
-   * on screen instead. A sender that returned true unconditionally would make a
-   * dead-end flow look like a working one.
+   * configured. Callers must not put the token on the HTTP response either way.
    */
   delivered: boolean;
   /** Why delivery did not happen, when it did not. */
@@ -1426,7 +1680,30 @@ export interface EmailSendResult {
 }
 
 export interface EmailSender {
+  /**
+   * Whether this sender is a real mailer.
+   *
+   * Password-reset uses this for the uniform `delivered` flag so a known and an
+   * unknown address get the same JSON. It is not a claim that *this* address
+   * received anything.
+   */
+  readonly configured: boolean;
   send(message: OutboundEmail): Promise<EmailSendResult>;
+  /** Last captured message. Real providers return null; tests read the no-op. */
+  lastSent(): OutboundEmail | null;
+}
+
+export interface RateLimitResult {
+  allowed: boolean;
+  retryAfterSeconds: number;
+}
+
+/**
+ * Shared counter. In-process for tests; Redis in production so N replicas share
+ * one budget rather than multiplying it.
+ */
+export interface RateLimiter {
+  hit(key: string, limit: number, windowMs: number): Promise<RateLimitResult>;
 }
 
 /**
@@ -1653,3 +1930,116 @@ export interface MlPredictionRepository {
 
   list(query: MlPredictionQuery): Promise<MlPredictionRecord[]>;
 }
+ * One-shot OAuth `nonce` values.
+ *
+ * The encrypted `state` blob is replayable until its TTL unless the nonce
+ * inside it is reserved at `begin` and deleted on the first `complete`.
+ */
+export const OAUTH_NONCE_STORE = Symbol("OAuthNonceStore");
+
+export interface OAuthNonceStore {
+  /** False if this nonce is already reserved. */
+  reserve(nonce: string, ttlMs: number): Promise<boolean>;
+  /** False if missing, expired, or already consumed. */
+  consume(nonce: string): Promise<boolean>;
+}
+
+export const BILLING_STORE = Symbol("BillingStore");
+export const BILLING_PROVIDER = Symbol("BillingProvider");
+
+export type SubscriptionStatusPort =
+  | "trialing"
+  | "active"
+  | "past_due"
+  | "canceled"
+  | "incomplete"
+  | "incomplete_expired"
+  | "unpaid";
+
+export interface SubscriptionRecord {
+  id: string;
+  organizationId: string;
+  plan: Plan;
+  status: SubscriptionStatusPort;
+  billingProvider: "none" | "stripe" | "contract";
+  interval: "month" | "year";
+  externalCustomerId: string | null;
+  externalSubscriptionId: string | null;
+  currentPeriodStart: number | null;
+  currentPeriodEnd: number | null;
+  cancelAtPeriodEnd: boolean;
+  trialEndsAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface EntitlementOverrideRecord {
+  id: string;
+  organizationId: string;
+  key: string;
+  numberValue: number | null;
+  boolValue: boolean | null;
+}
+
+export interface BillingStore {
+  findSubscription(organizationId: string): Promise<SubscriptionRecord | null>;
+  findSubscriptionByExternalId(externalSubscriptionId: string): Promise<SubscriptionRecord | null>;
+  upsertSubscription(record: SubscriptionRecord): Promise<SubscriptionRecord>;
+  listOverrides(organizationId: string): Promise<EntitlementOverrideRecord[]>;
+  upsertOverride(record: EntitlementOverrideRecord): Promise<EntitlementOverrideRecord>;
+  /** Returns false when the event id was already stored. */
+  claimWebhookEvent(id: string, type: string): Promise<boolean>;
+}
+
+export interface CheckoutSessionInput {
+  organizationId: string;
+  organizationName: string;
+  email: string;
+  plan: "starter" | "growth" | "business";
+  interval: "month" | "year";
+  trialDays: number | null;
+  successUrl: string;
+  cancelUrl: string;
+  customerId: string | null;
+}
+
+export interface BillingInvoice {
+  id: string;
+  amountPaidCents: number;
+  currency: string;
+  status: string;
+  createdAt: number;
+  hostedInvoiceUrl: string | null;
+  periodStart: number | null;
+  periodEnd: number | null;
+}
+
+export interface BillingProvider {
+  readonly configured: boolean;
+  createCheckoutSession(input: CheckoutSessionInput): Promise<{ url: string; sessionId: string }>;
+  /** Replaces the price on an existing subscription. */
+  updateSubscriptionPlan(
+    externalSubscriptionId: string,
+    plan: "starter" | "growth" | "business",
+    interval: "month" | "year",
+  ): Promise<void>;
+  createPortalSession(input: {
+    customerId: string;
+    returnUrl: string;
+  }): Promise<{ url: string }>;
+  cancelSubscription(externalSubscriptionId: string, atPeriodEnd: boolean): Promise<void>;
+  resumeSubscription(externalSubscriptionId: string): Promise<void>;
+  listInvoices(customerId: string): Promise<BillingInvoice[]>;
+  /**
+   * Verifies the Stripe signature and returns the event payload.
+   * Memory provider accepts a JSON body when the signature is `whsec_test`.
+   */
+  parseWebhook(rawBody: Buffer, signature: string | undefined): BillingWebhookEvent;
+}
+
+export interface BillingWebhookEvent {
+  id: string;
+  type: string;
+  data: Record<string, unknown>;
+}
+

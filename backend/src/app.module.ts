@@ -1,5 +1,5 @@
-import { Module, type DynamicModule, type MiddlewareConsumer, type NestModule } from "@nestjs/common";
-import { APP_GUARD } from "@nestjs/core";
+import { Module, type MiddlewareConsumer, type NestModule } from "@nestjs/common";
+import { APP_GUARD, APP_INTERCEPTOR } from "@nestjs/core";
 
 import { RequestContextMiddleware } from "./common/middleware/request-context.middleware";
 import { AppConfigModule } from "./config/config.module";
@@ -10,10 +10,12 @@ import { LatencyDetector } from "./domain/detection/detectors/latency.detector";
 import { SlaBreachDetector } from "./domain/detection/detectors/sla-breach.detector";
 import { GenericWebhookAdapter } from "./domain/events/adapters/generic.adapter";
 import { GitHubAdapter } from "./domain/events/adapters/github.adapter";
+import { PostgresAdapter } from "./domain/events/adapters/postgres.adapter";
 import { SlackAdapter } from "./domain/events/adapters/slack.adapter";
 import { SourceAdapterRegistry } from "./domain/events/adapters/source-adapter";
 import { StripeAdapter } from "./domain/events/adapters/stripe.adapter";
 import { InfrastructureModule } from "./infrastructure/infrastructure.module";
+import { RlsInterceptor } from "./infrastructure/prisma/rls.interceptor";
 import { AccountsController } from "./modules/accounts/accounts.controller";
 import { AccountsService } from "./modules/accounts/accounts.service";
 import { ApiKeyAuthenticator } from "./modules/auth/api-key.authenticator";
@@ -21,6 +23,8 @@ import { ApiKeyService } from "./modules/auth/api-key.service";
 import { AuthController } from "./modules/auth/auth.controller";
 import { AuthService } from "./modules/auth/auth.service";
 import { AuthenticationGuard } from "./modules/auth/authentication.guard";
+import { IpAllowlistService } from "./modules/auth/ip-allowlist.service";
+import { MfaService } from "./modules/auth/mfa.service";
 import { PasswordService } from "./modules/auth/password.service";
 import { PasswordResetService } from "./modules/auth/password-reset.service";
 import { OAuthController } from "./modules/auth/oauth/oauth.controller";
@@ -29,6 +33,7 @@ import { OAuthProviderRegistry } from "./modules/auth/oauth/providers";
 import { ProvisioningGuard } from "./modules/auth/provisioning.guard";
 import { TokenService } from "./modules/auth/token.service";
 import { WebhookGuard } from "./modules/auth/webhook.guard";
+import { SlackWebhookGuard } from "./modules/auth/slack-webhook.guard";
 import { WebhookSignatureService } from "./modules/auth/webhook-signature.service";
 import { PublicRateLimitGuard } from "./common/guards/public-rate-limit.guard";
 import { RateLimitGuard } from "./common/guards/rate-limit.guard";
@@ -46,8 +51,20 @@ import { IntegrationsController } from "./modules/integrations/integrations.cont
 import { IntegrationsService } from "./modules/integrations/integrations.service";
 import { IntegrationsOAuthService } from "./modules/integrations/integrations-oauth.service";
 import { ConnectorRegistry } from "./modules/integrations/connectors/connector.registry";
+import { GitHubConnector } from "./modules/integrations/connectors/github.connector";
+import { PostgresConnector } from "./modules/integrations/connectors/postgres.connector";
+import { SlackConnector } from "./modules/integrations/connectors/slack.connector";
+import { AppConfigService } from "./config/config.service";
 import { OrganizationController } from "./modules/organization/organization.controller";
 import { OrganizationService } from "./modules/organization/organization.service";
+import { EntitlementsService } from "./modules/entitlements/entitlements.service";
+import { RetentionService } from "./modules/entitlements/retention.service";
+import { BillingService } from "./modules/billing/billing.service";
+import {
+  BillingController,
+  BillingWebhookController,
+  PlansController,
+} from "./modules/billing/billing.controller";
 import { NotificationsController } from "./modules/notifications/notifications.controller";
 import { OverviewService } from "./modules/overview/overview.service";
 import { AiController } from "./modules/ai/ai.controller";
@@ -61,6 +78,7 @@ import { MlClient } from "./modules/ai/ml/ml.client";
 import { MlController } from "./modules/ai/ml/ml.controller";
 import { MlService } from "./modules/ai/ml/ml.service";
 import { EventWorkerService } from "./modules/processing/event-worker.service";
+import { ConnectorLifecycleService } from "./modules/integrations/connector-lifecycle.service";
 import { ProcessingService } from "./modules/processing/processing.service";
 import { SignalDispatcherService } from "./modules/processing/signal-dispatcher.service";
 import { EventsController } from "./modules/events/events.controller";
@@ -80,7 +98,115 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
  * ships unguarded: nothing fails, nothing warns, and the omission is invisible
  * in review.
  */
-@Module({})
+@Module({
+  imports: [AppConfigModule, InfrastructureModule.forRoot()],
+  controllers: [
+    AuthController,
+    OAuthController,
+    HealthController,
+    AccountsController,
+    IngestionController,
+    EventsController,
+    SignalsController,
+    OverviewController,
+    ProcessesController,
+    RecommendationsController,
+    SimulationsController,
+    IntegrationsController,
+    OrganizationController,
+    NotificationsController,
+    BillingController,
+    BillingWebhookController,
+    PlansController,
+  ],
+  providers: [
+    { provide: APP_GUARD, useClass: AuthenticationGuard },
+    { provide: APP_INTERCEPTOR, useClass: RlsInterceptor },
+    ApiKeyService,
+    ApiKeyAuthenticator,
+    PasswordService,
+    PasswordResetService,
+    MfaService,
+    OAuthService,
+    TokenService,
+    AuthService,
+    WebhookSignatureService,
+    AuthenticationGuard,
+    IpAllowlistService,
+    WebhookGuard,
+    SlackWebhookGuard,
+    ProvisioningGuard,
+    RateLimitGuard,
+    PublicRateLimitGuard,
+    AccountsService,
+    IngestionService,
+    ProcessingService,
+    SignalDispatcherService,
+    EventWorkerService,
+    OverviewService,
+    ProcessesService,
+    RecommendationsService,
+    SimulationsService,
+    IntegrationsService,
+    IntegrationsOAuthService,
+    ConnectorLifecycleService,
+    EntitlementsService,
+    RetentionService,
+    BillingService,
+    {
+      // Same reason as `OAuthProviderRegistry` below: the constructor takes its
+      // list as an argument with a default, which DI would try to resolve.
+      provide: ConnectorRegistry,
+      useFactory: (config: AppConfigService) =>
+        new ConnectorRegistry([
+          new GitHubConnector(),
+          new SlackConnector(),
+          new PostgresConnector({
+            allowPrivate: config.get("POSTGRES_CONNECTOR_ALLOW_PRIVATE") === "true",
+            allowLoopback: config.get("NODE_ENV") !== "production",
+            allowInsecureSsl: config.get("NODE_ENV") !== "production",
+          }),
+        ]),
+      inject: [AppConfigService],
+    },
+    OrganizationService,
+    {
+      // A factory, because the registry takes its provider list as a
+      // constructor argument with a default — which Nest's DI would otherwise
+      // try to resolve as an injectable.
+      provide: OAuthProviderRegistry,
+      useFactory: () => new OAuthProviderRegistry(),
+    },
+    {
+      provide: SourceAdapterRegistry,
+      useFactory: () =>
+        new SourceAdapterRegistry([
+          new GenericWebhookAdapter(),
+          new StripeAdapter(),
+          new GitHubAdapter(),
+          new SlackAdapter(),
+          new PostgresAdapter(),
+        ]),
+    },
+    {
+      provide: DetectionEngine,
+      useFactory: (ids: IdGenerator) =>
+        new DetectionEngine(
+          [
+            new ErrorRateDetector(),
+            new LatencyDetector(),
+            new SlaBreachDetector(),
+            // Calibrated for CI's shape rather than transactional traffic; the
+            // gates the other three use are unreachable at a repository's volume.
+            new CiHealthDetector(),
+          ],
+          ids,
+        ),
+      inject: [ID_GENERATOR],
+    },
+  ],
+  exports: [EventWorkerService, ProcessingService],
+})
 export class AppModule implements NestModule {
   /**
    * Assembles the graph.

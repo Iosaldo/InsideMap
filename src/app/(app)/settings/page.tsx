@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { redirect } from "next/navigation";
 import { ArrowUpRight } from "lucide-react";
 
 import { PageContainer } from "@/components/layout/app-shell";
@@ -9,7 +10,6 @@ import { PermissionMatrix } from "@/features/team/permission-matrix";
 import { TeamTable } from "@/features/team/team-table";
 import { IntegrationGrid } from "@/features/integrations/integration-grid";
 import {
-  BillingSettings,
   DangerZone,
   GeneralSettings,
   SecuritySettings,
@@ -29,10 +29,17 @@ const TABS = [
   { value: "integrations", label: "Integrations" },
   { value: "security", label: "Security" },
   { value: "audit", label: "Audit" },
-  { value: "billing", label: "Billing" },
 ];
 
-export default function SettingsPage() {
+export default async function SettingsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ tab?: string }>;
+}) {
+  const { tab } = await searchParams;
+  if (tab === "billing") redirect("/settings/billing");
+  const initial = TABS.find((item) => item.value === tab)?.value ?? "general";
+
   return (
     <PageContainer className="space-y-4">
       <PageHeader
@@ -48,11 +55,11 @@ export default function SettingsPage() {
         }
       />
 
-      <Tabs defaultValue="general" className="space-y-4">
+      <Tabs defaultValue={initial} className="space-y-4">
         <TabsList className="overflow-x-auto">
-          {TABS.map((tab) => (
-            <TabsTrigger key={tab.value} value={tab.value}>
-              {tab.label}
+          {TABS.map((item) => (
+            <TabsTrigger key={item.value} value={item.value}>
+              {item.label}
             </TabsTrigger>
           ))}
         </TabsList>
@@ -75,9 +82,6 @@ export default function SettingsPage() {
         </TabsContent>
         <TabsContent value="audit">
           <AuditLog />
-        </TabsContent>
-        <TabsContent value="billing">
-          <BillingSettings />
         </TabsContent>
       </Tabs>
     </PageContainer>

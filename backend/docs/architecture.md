@@ -113,9 +113,10 @@ is reclaimed. A queue double that delivered exactly once would let every
 at-least-once bug — the entire reason idempotency exists — pass the suite
 untouched.
 
-It is also why 437 tests run with no Postgres, no Redis and no Docker. The cost
-is stated plainly in `security.md`: the Postgres and Redis adapters themselves
-are not covered by that suite.
+It is also why the default suite runs with no Postgres, no Redis and no Docker.
+Redis stream reclaim and poison-message DLQ run in CI when `REDIS_URL` is set.
+The cost that remains is stated in `security.md`: the Postgres adapters are
+not covered by that suite.
 
 ## The event pipeline
 
@@ -202,7 +203,7 @@ as a measurement, and every result carries the assumptions it rests on.
 - **The full correlation engine.** Process correlation is a deterministic prefix
   rule, stated as a rule and carrying no confidence score, precisely so it is not
   mistaken for one.
-- **Email delivery**, and therefore enforced email verification.
-- **MFA.** The columns are modelled; nothing enforces them.
+- **SSO, SCIM and WebAuthn.** Entitlements already expose `can(org, "sso"|"scim")`
+  on enterprise. The protocol surfaces are not built.
 
 See the README for the sequence.

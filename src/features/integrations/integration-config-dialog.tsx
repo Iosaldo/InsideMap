@@ -157,6 +157,16 @@ export function IntegrationConfigDialog({
                   : formatRelative(integration.lastEventAt, now)}
               </span>
             </DefinitionRow>
+            <DefinitionRow label="Last pull" align="stack">
+              <span className="text-xs">
+                {integration.lastSyncAt === null
+                  ? "Never"
+                  : formatRelative(integration.lastSyncAt, now)}
+              </span>
+            </DefinitionRow>
+            <DefinitionRow label="Auth" align="stack">
+              <span className="text-xs capitalize">{integration.authType.replace("_", " ")}</span>
+            </DefinitionRow>
           </dl>
 
           {integration.mappedProcesses.length > 0 && (

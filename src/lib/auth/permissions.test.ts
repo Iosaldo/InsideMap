@@ -21,6 +21,7 @@ function profileWith(permissions: SessionProfile["permissions"], role: SessionPr
     organization: null,
     team: null,
     mfaEnabled: false,
+    emailVerified: true,
     permissions,
   };
 }
