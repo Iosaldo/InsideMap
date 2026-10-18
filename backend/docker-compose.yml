@@ -8,7 +8,12 @@ name: insightos
 
 services:
   postgres:
-    image: postgres:17-alpine
+    # pgvector/pgvector ships Postgres 17 with the pgvector extension already
+    # installed in the image, so the first-run migration can run
+    # `CREATE EXTENSION vector` without a sidecar install step. The data
+    # format is identical to upstream Postgres, so an existing volume from
+    # `postgres:17-alpine` keeps working after switching to this image.
+    image: pgvector/pgvector:pg17
     environment:
       POSTGRES_USER: insightos
       POSTGRES_PASSWORD: insightos
@@ -129,6 +134,11 @@ services:
       LLM_BASE_URL: http://ollama:11434/v1
       LLM_MODEL: ${LLM_MODEL:-qwen2.5:7b-instruct}
       LLM_API_KEY: local
+      # Phase 2 (RAG). Disabled by default: Phase 1 chat works without this.
+      # The embedding model is pulled by `ollama-pull`.
+      RAG_ENABLED: ${RAG_ENABLED:-false}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
     ports:
       - "4000:4000"
     depends_on:

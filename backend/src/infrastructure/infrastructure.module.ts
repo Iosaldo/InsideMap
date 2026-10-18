@@ -24,6 +24,7 @@ import {
   MemorySessionRepository,
   MemorySignalRepository,
   MemoryUserRepository,
+  MemoryRagDocumentRepository,
 } from "./memory/memory.adapters";
 import {
   PrismaAccountRepository,
@@ -47,6 +48,7 @@ import {
   PrismaSessionRepository,
   PrismaSignalRepository,
   PrismaUserRepository,
+  PrismaRagDocumentRepository,
 } from "./prisma/prisma.adapters";
 import { PrismaService } from "./prisma/prisma.service";
 import { RedisEventStream } from "./redis/redis-event-stream";
@@ -80,6 +82,7 @@ import {
   SESSION_REPOSITORY,
   SIGNAL_REPOSITORY,
   USER_REPOSITORY,
+  RAG_DOCUMENT_REPOSITORY,
 } from "../ports";
 
 /**
@@ -118,6 +121,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
       MemoryPasswordResetRepository,
   MemorySettingsRepository,
       MemoryWebhookRepository,
+      MemoryRagDocumentRepository,
       { provide: EVENT_REPOSITORY, useExisting: MemoryEventRepository },
       { provide: SIGNAL_REPOSITORY, useExisting: MemorySignalRepository },
       { provide: BASELINE_STORE, useExisting: MemoryBaselineStore },
@@ -142,6 +146,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
       { provide: PASSWORD_RESET_REPOSITORY, useExisting: MemoryPasswordResetRepository },
       { provide: FEDERATED_ACCOUNT_REPOSITORY, useExisting: MemoryFederatedAccountRepository },
       { provide: SETTINGS_REPOSITORY, useExisting: MemorySettingsRepository },
+      { provide: RAG_DOCUMENT_REPOSITORY, useExisting: MemoryRagDocumentRepository },
     ];
   }
 
@@ -168,6 +173,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
     PrismaPasswordResetRepository,
   PrismaSettingsRepository,
     PrismaWebhookRepository,
+    PrismaRagDocumentRepository,
     { provide: EVENT_REPOSITORY, useExisting: PrismaEventRepository },
     { provide: SIGNAL_REPOSITORY, useExisting: PrismaSignalRepository },
     { provide: BASELINE_STORE, useExisting: PrismaBaselineStore },
@@ -192,6 +198,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
     { provide: PASSWORD_RESET_REPOSITORY, useExisting: PrismaPasswordResetRepository },
     { provide: FEDERATED_ACCOUNT_REPOSITORY, useExisting: PrismaFederatedAccountRepository },
     { provide: SETTINGS_REPOSITORY, useExisting: PrismaSettingsRepository },
+    { provide: RAG_DOCUMENT_REPOSITORY, useExisting: PrismaRagDocumentRepository },
   ];
 }
 
@@ -251,6 +258,7 @@ export class InfrastructureModule {
         PASSWORD_RESET_REPOSITORY,
         FEDERATED_ACCOUNT_REPOSITORY,
         SETTINGS_REPOSITORY,
+        RAG_DOCUMENT_REPOSITORY,
         EVENT_STREAM,
         // Concrete classes are exported too so that seeding and tests can reach
         // adapter-specific helpers (`MemoryApiKeyRepository.seed`) without

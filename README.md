@@ -347,3 +347,6 @@ from external registries can be added with
 - [`backend/docs/ai-local.md`](backend/docs/ai-local.md) — **IA Local (pt-PT)**:
   Fase 1 (PoC) do plano de IA auto-hospedada, com assistente conversacional
   sobre dados do InsideMap via Ollama/vLLM
+- [`backend/docs/ai-rag.md`](backend/docs/ai-rag.md) — **RAG Local (pt-PT)**:
+  Fase 2 do plano, com pesquisa documental privada (pgvector + BGE-M3) e
+  citação automática de fontes pelo assistente

@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { z } from "zod";
 
 import {
@@ -11,6 +11,7 @@ import { OverviewService } from "../overview/overview.service";
 import { ProcessesService } from "../processes/processes.service";
 import type { TenantContext } from "../auth/tenant-context";
 import type { ToolDefinition } from "./llm.client";
+import { RagService } from "./rag/rag.service";
 
 /**
  * Read-only tools the local AI assistant can call to answer questions about
@@ -80,6 +81,22 @@ const listEventsSchema = z.object({
   limit: z.number().int().min(1).max(50).default(20),
 });
 
+const searchKnowledgeBaseSchema = z.object({
+  query: z
+    .string()
+    .trim()
+    .min(1)
+    .max(500)
+    .describe("A natural-language query to retrieve relevant document chunks."),
+  topK: z
+    .number()
+    .int()
+    .min(1)
+    .max(10)
+    .optional()
+    .describe("How many chunks to return. Defaults to RAG_SEARCH_TOP_K."),
+});
+
 @Injectable()
 export class AiToolsService {
   private readonly registry: Map<string, RegisteredTool>;
@@ -89,6 +106,10 @@ export class AiToolsService {
     @Inject(SIGNAL_REPOSITORY) private readonly signals: SignalRepository,
     private readonly overview: OverviewService,
     private readonly processes: ProcessesService,
+    // `@Optional()` lets the AI module load even when RAG is not registered
+    // in the composition root, which would otherwise force Phase 2 to be
+    // all-or-nothing for anyone wiring the application manually in tests.
+    @Optional() private readonly rag?: RagService,
   ) {
     this.registry = this.buildRegistry();
   }
@@ -331,6 +352,73 @@ export class AiToolsService {
         );
       },
     });
+
+    if (this.rag?.isEnabled()) {
+      map.set("searchKnowledgeBase", {
+        definition: {
+          type: "function",
+          function: {
+            name: "searchKnowledgeBase",
+            description:
+              "Searches the organisation's internal document corpus (SOPs, runbooks, " +
+              "policies, lessons learned) and returns the most relevant chunks for a " +
+              "natural-language query. Use this whenever the user asks a 'how do we…', " +
+              "'what is the policy for…' or 'what does the procedure say about…' " +
+              "style question. Answer the user by SUMMARISING the returned chunks and " +
+              "CITING the document titles — never present a chunk's text as your own, " +
+              "and never answer from this tool if it returns zero chunks.",
+            parameters: {
+              type: "object",
+              properties: {
+                query: {
+                  type: "string",
+                  description: "A natural-language query. Pass the user's question, lightly rephrased if needed.",
+                },
+                topK: {
+                  type: "integer",
+                  minimum: 1,
+                  maximum: 10,
+                  description: "How many chunks to return. Default comes from server configuration.",
+                },
+              },
+              required: ["query"],
+              additionalProperties: false,
+            },
+          },
+        },
+        execute: async (args, { tenant }) => {
+          const parsed = searchKnowledgeBaseSchema.safeParse(args);
+          if (!parsed.success) return errorResult(formatZodError(parsed.error));
+          const rag = this.rag!;
+          const outcome = await rag.search(tenant.organizationId, parsed.data.query, {
+            ...(parsed.data.topK !== undefined ? { topK: parsed.data.topK } : {}),
+          });
+          const trimmed = outcome.hits.map((hit) => ({
+            documentId: hit.documentId,
+            documentTitle: hit.title,
+            chunkIndex: hit.chunkIndex,
+            score: Number(hit.score.toFixed(4)),
+            vectorScore: Number(hit.vectorScore.toFixed(4)),
+            lexicalScore: Number(hit.lexicalScore.toFixed(4)),
+            tags: hit.tags,
+            content: hit.content,
+          }));
+          return jsonResult(
+            {
+              model: outcome.model,
+              query: outcome.queryEcho,
+              count: trimmed.length,
+              chunks: trimmed,
+              citationHint:
+                trimmed.length === 0
+                  ? "No matching chunks were found. Tell the user you cannot answer from the knowledge base."
+                  : "Cite each used document by title and chunk index, e.g. [Política de Refund, §2].",
+            },
+            `${trimmed.length} chunk(s) over ${outcome.model}`,
+          );
+        },
+      });
+    }
 
     map.set("listRecentEvents", {
       definition: {
