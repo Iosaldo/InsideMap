@@ -5,6 +5,8 @@ import {
   EVENT_REPOSITORY,
   SIGNAL_REPOSITORY,
   type EventRepository,
+  type MlPredictionKind,
+  type MlPredictionRecord,
   type SignalRepository,
 } from "../../ports";
 import { OverviewService } from "../overview/overview.service";
@@ -12,6 +14,7 @@ import { ProcessesService } from "../processes/processes.service";
 import type { TenantContext } from "../auth/tenant-context";
 import type { ToolDefinition } from "./llm.client";
 import { RagService } from "./rag/rag.service";
+import { MlService } from "./ml/ml.service";
 
 /**
  * Read-only tools the local AI assistant can call to answer questions about
@@ -81,6 +84,10 @@ const listEventsSchema = z.object({
   limit: z.number().int().min(1).max(50).default(20),
 });
 
+const mlProcessSchema = z.object({
+  processId: z.string().trim().min(1),
+});
+
 const searchKnowledgeBaseSchema = z.object({
   query: z
     .string()
@@ -110,6 +117,10 @@ export class AiToolsService {
     // in the composition root, which would otherwise force Phase 2 to be
     // all-or-nothing for anyone wiring the application manually in tests.
     @Optional() private readonly rag?: RagService,
+    // Same pattern for the Phase 3 predictive layer: the ML tools only
+    // appear in the catalogue when ML_ENABLED is true, so a deployment that
+    // never stood up the Python service never sees them.
+    @Optional() private readonly ml?: MlService,
   ) {
     this.registry = this.buildRegistry();
   }
@@ -420,6 +431,103 @@ export class AiToolsService {
       });
     }
 
+    if (this.ml?.isEnabled()) {
+      map.set("getProcessRisk", {
+        definition: {
+          type: "function",
+          function: {
+            name: "getProcessRisk",
+            description:
+              "Returns the most recent cached SLA-risk snapshot for a process, computed " +
+              "by the local LightGBM predictor. The result includes per-case risk " +
+              "scores, an aggregate figure, and the model metadata (name, version, " +
+              "framework, training-data fingerprint). CITE the model name and version " +
+              "when quoting any number from this tool.",
+            parameters: {
+              type: "object",
+              properties: {
+                processId: { type: "string", description: "The process id or slug." },
+              },
+              required: ["processId"],
+              additionalProperties: false,
+            },
+          },
+        },
+        execute: async (args, { tenant }) => {
+          const parsed = mlProcessSchema.safeParse(args);
+          if (!parsed.success) return errorResult(formatZodError(parsed.error));
+          const record = await this.ml!.latest(tenant.organizationId, "sla-risk", parsed.data.processId);
+          return trimPredictionForModel(record, "No SLA-risk snapshot yet for this process. Ask an operator to refresh it via POST /ai/ml/refresh/sla-risk.");
+        },
+      });
+
+      map.set("getProcessConformance", {
+        definition: {
+          type: "function",
+          function: {
+            name: "getProcessConformance",
+            description:
+              "Returns the most recent cached conformance report for a process. Lists " +
+              "the reference (modal) activity sequence and how closely other variants " +
+              "match it, with a per-variant conformance score in [0, 1]. CITE the model " +
+              "name and version when answering.",
+            parameters: {
+              type: "object",
+              properties: {
+                processId: { type: "string" },
+              },
+              required: ["processId"],
+              additionalProperties: false,
+            },
+          },
+        },
+        execute: async (args, { tenant }) => {
+          const parsed = mlProcessSchema.safeParse(args);
+          if (!parsed.success) return errorResult(formatZodError(parsed.error));
+          const record = await this.ml!.latest(tenant.organizationId, "conformance", parsed.data.processId);
+          return trimPredictionForModel(record, "No conformance snapshot yet for this process.");
+        },
+      });
+
+      map.set("listAnomalyPoints", {
+        definition: {
+          type: "function",
+          function: {
+            name: "listAnomalyPoints",
+            description:
+              "Returns the most recent cached anomaly-series snapshot for this " +
+              "organisation. Each point has observed vs expected event counts, a " +
+              "deviation in sigma, and an `isAnomaly` flag. Focus on the flagged " +
+              "points and quote their timestamps when answering.",
+            parameters: { type: "object", properties: {}, additionalProperties: false },
+          },
+        },
+        execute: async (_args, { tenant }) => {
+          const record = await this.ml!.latest(tenant.organizationId, "anomaly-series", null);
+          return trimPredictionForModel(record, "No anomaly snapshot yet for this organisation.");
+        },
+      });
+
+      map.set("getEventVolumeForecast", {
+        definition: {
+          type: "function",
+          function: {
+            name: "getEventVolumeForecast",
+            description:
+              "Returns the most recent cached event-volume forecast for this " +
+              "organisation with 95% prediction intervals. Use for questions like " +
+              "'how many events do we expect next hour?' and quote the interval, not " +
+              "just the point forecast.",
+            parameters: { type: "object", properties: {}, additionalProperties: false },
+          },
+        },
+        execute: async (_args, { tenant }) => {
+          const record = await this.ml!.latest(tenant.organizationId, "forecast", null);
+          return trimPredictionForModel(record, "No forecast snapshot yet for this organisation.");
+        },
+      });
+    }
+
     map.set("listRecentEvents", {
       definition: {
         type: "function",
@@ -492,4 +600,87 @@ function errorResult(message: string): ToolExecutionResult {
 
 function formatZodError(error: z.ZodError): string {
   return error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
+}
+
+/**
+ * Shrinks a cached ML prediction before shipping it to the LLM.
+ *
+ * The payload can be hundreds of forecast points or anomaly buckets — the
+ * context window would run out long before the user's question did. We
+ * keep the structural metadata (counts, timestamps, model provenance) and
+ * the top rows the agent needs to answer, and we tell the model
+ * explicitly how to cite.
+ */
+function trimPredictionForModel(
+  record: MlPredictionRecord | null,
+  absentMessage: string,
+): ToolExecutionResult {
+  if (!record) {
+    return jsonResult({ error: absentMessage }, "no snapshot");
+  }
+
+  const payload = record.payload as Record<string, unknown>;
+  const trimmed = compactPayload(record.kind, payload);
+  return jsonResult(
+    {
+      kind: record.kind,
+      processId: record.processId,
+      computedAt: new Date(record.computedAt).toISOString(),
+      summary: record.summary,
+      model: {
+        name: record.modelName,
+        version: record.modelVersion,
+        framework: record.modelFramework,
+        dataFingerprint: record.dataFingerprint,
+      },
+      citationHint: `Cite as "${record.modelName} ${record.modelVersion} (${record.modelFramework})"; always quote the computedAt timestamp.`,
+      ...trimmed,
+    },
+    `${record.kind}: ${record.summary}`,
+  );
+}
+
+function compactPayload(
+  kind: MlPredictionKind,
+  payload: Record<string, unknown>,
+): Record<string, unknown> {
+  switch (kind) {
+    case "sla-risk": {
+      const cases = Array.isArray(payload.cases) ? (payload.cases as Array<Record<string, unknown>>) : [];
+      const top = [...cases]
+        .sort((a, b) => Number(b.risk ?? 0) - Number(a.risk ?? 0))
+        .slice(0, 10);
+      return { aggregateRisk: payload.aggregateRisk ?? null, caseCount: cases.length, topCases: top };
+    }
+    case "anomaly-series": {
+      const points = Array.isArray(payload.points) ? (payload.points as Array<Record<string, unknown>>) : [];
+      const flagged = points.filter((p) => p.isAnomaly === true).slice(0, 10);
+      return {
+        bucketMinutes: payload.bucketMinutes ?? null,
+        bucketCount: points.length,
+        flaggedAnomalies: flagged,
+      };
+    }
+    case "forecast": {
+      const points = Array.isArray(payload.points) ? (payload.points as Array<Record<string, unknown>>) : [];
+      return {
+        bucketMinutes: payload.bucketMinutes ?? null,
+        horizonBuckets: payload.horizonBuckets ?? null,
+        firstPoints: points.slice(0, 12),
+      };
+    }
+    case "conformance": {
+      const variants = Array.isArray(payload.variants) ? (payload.variants as Array<Record<string, unknown>>) : [];
+      return {
+        totalCases: payload.totalCases ?? 0,
+        distinctVariants: payload.distinctVariants ?? 0,
+        referenceVariant: payload.referenceVariant ?? [],
+        referenceSupport: payload.referenceSupport ?? 0,
+        conformanceScore: payload.conformanceScore ?? 0,
+        topVariants: variants.slice(0, 5),
+      };
+    }
+    default:
+      return {};
+  }
 }
