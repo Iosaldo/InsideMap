@@ -1,4 +1,4 @@
-import { coerceTimestamp, readPath, readString, redactSensitive } from "../payload";
+import { coerceTimestamp, omitSlackMessageText, readPath, readString, redactSensitive } from "../payload";
 import {
   buildNormalizedEvent,
   inferOutcome,
@@ -66,8 +66,11 @@ export class SlackAdapter implements SourceAdapter {
       correlationId:
         readString(body, "event", "thread_ts") ?? readString(body, "event", "ts"),
       outcome: inferOutcome([subtype, innerType]),
-      message: readString(body, "event", "text") ?? innerType,
-      payload: redactSensitive(body) as Record<string, unknown>,
+      // Message bodies are SENSITIVE and off by default. The operational event
+      // is the channel and type; the words stay with Slack until a connector
+      // setting opts them in.
+      message: innerType,
+      payload: omitSlackMessageText(redactSensitive(body)) as Record<string, unknown>,
       metadata: {
         teamId: readString(body, "team_id") ?? undefined,
         apiAppId: readString(body, "api_app_id") ?? undefined,

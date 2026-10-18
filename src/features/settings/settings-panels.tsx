@@ -4,11 +4,15 @@ import { useState } from "react";
 import Link from "next/link";
 import { toast } from "sonner";
 import {
+  Archive,
   AlertTriangle,
   ArrowUpRight,
+  Check,
+  ChevronDown,
   Copy,
   KeyRound,
   Loader2,
+  Search,
   ShieldCheck,
   Trash2,
   Webhook,
@@ -17,7 +21,7 @@ import {
 import { WebhookDialog } from "./webhook-dialog";
 import { CopyableCode } from "@/components/common/json-viewer";
 import { DefinitionRow, SectionHeader } from "@/components/common/page-header";
-import { CardSkeleton, ErrorState, RowSkeleton } from "@/components/common/states";
+import { CardSkeleton, EmptyState, ErrorState, RowSkeleton } from "@/components/common/states";
 // Aliased: `Webhook` is already the lucide icon imported above.
 import type { Webhook as WebhookTarget } from "@/types/organization";
 import { Can } from "@/components/common/can";
@@ -25,26 +29,45 @@ import { ConfirmDialog } from "@/components/common/confirm-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Input } from "@/components/ui/input";
+import { Input, Textarea } from "@/components/ui/input";
 import { Label, Separator, Switch } from "@/components/ui/primitives";
 import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
   Select,
   SelectContent,
   SelectItem,
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/overlays";
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@/components/ui/command";
 import { useAppState } from "@/hooks/use-app-state";
 import {
   useApiKeys,
+  useBilling,
   useCurrentUser,
   useSettings,
   useUpdateSettings,
   useWebhooks,
   useDeleteWebhook,
+  useBeginMfaEnrolment,
+  useConfirmMfaEnrolment,
+  useDisableMfa,
 } from "@/hooks/use-insight-queries";
 import { ApiError } from "@/lib/api/client";
-import { formatDate, formatRelative } from "@/lib/format";
+import * as billingApi from "@/lib/api/billing.api";
+import { DATA_REGIONS } from "@/lib/constants";
+import { formatDate, formatNumber, formatPercent, formatRelative } from "@/lib/format";
+import { isExternalHref, PLAN_CATALOGUE, planById, planCtaHref } from "@/lib/plans";
+import { PlanBadge, SubscriptionStatusBadge, UpgradePrompt, UsageBar } from "@/components/billing/entitlements";
 import { cn } from "@/lib/utils";
 
 /* --------------------------------------------------------------- general -- */
@@ -78,25 +101,17 @@ export function GeneralSettings() {
               Used in URLs and API paths. Changing it breaks existing integrations.
             </p>
           </div>
-          <div className="space-y-1.5">
-            <Label htmlFor="org-region">Data region</Label>
-            <Select defaultValue={organization?.region ?? "eu-west-1"}>
-              <SelectTrigger id="org-region">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="eu-west-1">EU West · Ireland</SelectItem>
-                <SelectItem value="eu-central-1">EU Central · Frankfurt</SelectItem>
-                <SelectItem value="us-east-1">US East · Virginia</SelectItem>
-              </SelectContent>
-            </Select>
-            <p className="text-2xs text-faint-foreground">
-              Region is fixed after the first event is ingested.
-            </p>
-          </div>
+          <DataRegionField region={organization?.region ?? ""} loading={!user} />
           <div className="space-y-1.5">
             <Label htmlFor="org-plan">Plan</Label>
             <Input id="org-plan" defaultValue={organization?.plan ?? ""} disabled />
+            <p className="text-2xs text-faint-foreground">
+              Usage and comparison live under{" "}
+              <Link href="/settings/billing" className="text-foreground underline-offset-2 hover:underline">
+                Billing
+              </Link>
+              .
+            </p>
           </div>
         </CardContent>
         <div className="flex justify-end gap-2 border-t border-border px-4 py-2.5">
@@ -110,6 +125,69 @@ export function GeneralSettings() {
       </Card>
 
       <DataRetentionCard />
+    </div>
+  );
+}
+
+function DataRegionField({ region, loading }: { region: string; loading: boolean }) {
+  const [open, setOpen] = useState(false);
+  const options =
+    region && !DATA_REGIONS.some((option) => option.value === region)
+      ? [...DATA_REGIONS, { value: region, label: region }]
+      : DATA_REGIONS;
+  const current = options.find((option) => option.value === region);
+
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor="org-region">Data region</Label>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <button
+            id="org-region"
+            type="button"
+            className={cn(
+              "flex h-8 w-full items-center gap-2 rounded-md border border-input bg-surface-inset px-2.5 text-[0.8125rem] outline-none transition-colors",
+              "hover:border-border-strong focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-1",
+            )}
+          >
+            <Search className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="min-w-0 flex-1 truncate text-left">
+              {current?.label ?? (loading ? "Loading…" : region || "Not set")}
+            </span>
+            <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
+          </button>
+        </PopoverTrigger>
+        <PopoverContent className="w-[var(--radix-popover-trigger-width)] p-0" align="start">
+          <Command>
+            <CommandInput placeholder="Search regions…" />
+            <CommandList className="max-h-64">
+              <CommandEmpty>No regions match.</CommandEmpty>
+              <CommandGroup>
+                {options.map((option) => (
+                  <CommandItem
+                    key={option.value}
+                    value={`${option.label} ${option.value}`}
+                    onSelect={() => setOpen(false)}
+                  >
+                    <Check
+                      className={cn(
+                        "size-3.5 shrink-0",
+                        option.value === region ? "opacity-100" : "opacity-0",
+                      )}
+                    />
+                    <span className="min-w-0 flex-1 truncate">{option.label}</span>
+                    <span className="shrink-0 font-mono text-2xs text-faint-foreground">{option.value}</span>
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </CommandList>
+          </Command>
+        </PopoverContent>
+      </Popover>
+      <p className="text-2xs text-faint-foreground">
+        Where this workspace stores data. It is set at signup and is not changed
+        from here.
+      </p>
     </div>
   );
 }
@@ -184,6 +262,10 @@ export function SecuritySettings() {
   return (
     <div className="space-y-4">
       <SessionTimeoutCard />
+      <RetentionCard />
+      <PersonalMfaCard />
+      <RequireMfaCard />
+      <IpAllowlistCard />
 
       <Card>
         <CardHeader>
@@ -194,24 +276,13 @@ export function SecuritySettings() {
           <span className="text-2xs text-faint-foreground">Shown for transparency</span>
         </CardHeader>
         <CardContent className="divide-y divide-border p-0">
-          {/*
-            Listed and visibly inert rather than omitted. An administrator
-            evaluating InsideMap needs to know these controls do not exist yet;
-            a screen that simply hid them would let somebody assume the platform
-            enforces things it does not.
-          */}
           <ToggleRow
             title="Enforce SSO"
-            description="Would require every member to authenticate through a SAML provider. No SAML integration exists yet."
+            description="Connect your organization's identity provider with SAML SSO. Not built yet."
           />
-          <ToggleRow
-            title="Require multi-factor authentication"
-            description="Would block members without a second factor. There is no enrolment flow yet, so switching this on would lock everybody out."
-          />
-          <ToggleRow
-            title="Restrict access by IP range"
-            description="Would refuse sessions from outside the configured ranges. Not implemented."
-          />
+          <div className="px-4 py-3">
+            <UpgradePrompt feature="SSO" requiredPlan="enterprise" />
+          </div>
         </CardContent>
       </Card>
 
@@ -222,12 +293,11 @@ export function SecuritySettings() {
 }
 
 /**
- * The one security setting that currently does something.
+ * Idle timeout, from the organization's `enforced` list.
  *
- * The API returns an `enforced` list with every settings response, and this
- * card renders only from that — so if the backend stops enforcing the timeout,
- * or starts enforcing something else, the console follows without a change
- * here.
+ * The API names what it actually honours. This card and Require MFA both
+ * render from that list, so a setting that stops being enforced disappears
+ * from looking like a working control.
  */
 function SessionTimeoutCard() {
   const { data, isLoading, error, refetch } = useSettings();
@@ -278,7 +348,7 @@ function SessionTimeoutCard() {
             />
           </div>
 
-          <Can permission="members.manage">
+          <Can permission="security.manage">
             <Button
               size="sm"
               disabled={!changed || invalid || update.isPending}
@@ -310,6 +380,422 @@ function SessionTimeoutCard() {
         {invalid && (
           <p className="text-2xs text-critical">Between 5 minutes and 30 days.</p>
         )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function RetentionCard() {
+  const { data, isLoading, error, refetch } = useSettings();
+  const update = useUpdateSettings();
+  const [eventDraft, setEventDraft] = useState("");
+  const [signalDraft, setSignalDraft] = useState("");
+
+  const enforcedEvents = data?.enforced.includes("eventRetentionDays") ?? false;
+  const enforcedSignals = data?.enforced.includes("signalRetentionDays") ?? false;
+  const eventCap = data?.entitlements.eventRetentionDays ?? 30;
+  const signalCap = data?.entitlements.signalRetentionDays ?? 90;
+
+  const eventCurrent = data?.eventRetentionDays;
+  const signalCurrent = data?.signalRetentionDays;
+  const eventValue = eventDraft === "" ? String(eventCurrent ?? "") : eventDraft;
+  const signalValue = signalDraft === "" ? String(signalCurrent ?? "") : signalDraft;
+  const eventParsed = Number(eventValue);
+  const signalParsed = Number(signalValue);
+  const eventInvalid = !Number.isFinite(eventParsed) || eventParsed < 1 || eventParsed > eventCap;
+  const signalInvalid =
+    !Number.isFinite(signalParsed) || signalParsed < 1 || signalParsed > signalCap;
+  const eventChanged = eventCurrent !== undefined && eventParsed !== eventCurrent;
+  const signalChanged = signalCurrent !== undefined && signalParsed !== signalCurrent;
+
+  if (isLoading) return <CardSkeleton height={200} />;
+  if (error) return <ErrorState error={error} onRetry={() => refetch()} compact />;
+  if (!data) return null;
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center gap-2">
+          <Archive className="size-3.5 text-ok" />
+          <CardTitle>Data retention</CardTitle>
+        </div>
+        <span className="text-2xs text-ok">Enforced</span>
+      </CardHeader>
+
+      <CardContent className="space-y-3 p-4">
+        <p className="max-w-prose text-2xs leading-relaxed text-muted-foreground">
+          Events and signals older than these windows are deleted. Audit history
+          is not covered — it has a longer floor that cannot be shortened here.
+          Caps come from the {data.entitlements.plan} plan.
+        </p>
+
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="space-y-1.5">
+            <Label htmlFor="event-retention">Event days</Label>
+            <Input
+              id="event-retention"
+              type="number"
+              min={1}
+              max={eventCap}
+              value={eventValue}
+              onChange={(event) => setEventDraft(event.target.value)}
+              aria-invalid={eventInvalid}
+              className="w-32"
+              disabled={!enforcedEvents}
+            />
+          </div>
+          <div className="space-y-1.5">
+            <Label htmlFor="signal-retention">Signal days</Label>
+            <Input
+              id="signal-retention"
+              type="number"
+              min={1}
+              max={signalCap}
+              value={signalValue}
+              onChange={(event) => setSignalDraft(event.target.value)}
+              aria-invalid={signalInvalid}
+              className="w-32"
+              disabled={!enforcedSignals}
+            />
+          </div>
+
+          <Can permission="security.manage">
+            <Button
+              size="sm"
+              disabled={
+                (!eventChanged && !signalChanged) ||
+                eventInvalid ||
+                signalInvalid ||
+                update.isPending
+              }
+              onClick={() =>
+                update.mutate(
+                  {
+                    ...(eventChanged ? { eventRetentionDays: eventParsed } : {}),
+                    ...(signalChanged ? { signalRetentionDays: signalParsed } : {}),
+                  },
+                  {
+                    onSuccess: () => {
+                      setEventDraft("");
+                      setSignalDraft("");
+                      toast.success("Retention updated");
+                    },
+                    onError: (mutationError) =>
+                      toast.error("Not saved", {
+                        description:
+                          mutationError instanceof ApiError
+                            ? (mutationError.detail ?? mutationError.message)
+                            : undefined,
+                      }),
+                  },
+                )
+              }
+            >
+              {update.isPending && <Loader2 className="animate-spin" />}
+              {update.isPending ? "Saving…" : "Save"}
+            </Button>
+          </Can>
+        </div>
+
+        {(eventInvalid || signalInvalid) && (
+          <p className="text-2xs text-critical">
+            Events 1–{eventCap} days, signals 1–{signalCap} days.
+          </p>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function PersonalMfaCard() {
+  const { data: user } = useCurrentUser();
+  const begin = useBeginMfaEnrolment();
+  const confirm = useConfirmMfaEnrolment();
+  const disable = useDisableMfa();
+
+  const [secret, setSecret] = useState<string | null>(null);
+  const [otpauthUrl, setOtpauthUrl] = useState<string | null>(null);
+  const [code, setCode] = useState("");
+  const [backupCodes, setBackupCodes] = useState<string[] | null>(null);
+  const [disableCode, setDisableCode] = useState("");
+
+  const enabled = user?.mfaEnabled ?? false;
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center gap-2">
+          <ShieldCheck className={`size-3.5 ${enabled ? "text-ok" : "text-muted-foreground"}`} />
+          <CardTitle>Authenticator app</CardTitle>
+        </div>
+        <span className={`text-2xs ${enabled ? "text-ok" : "text-faint-foreground"}`}>
+          {enabled ? "Enabled on this account" : "Not configured"}
+        </span>
+      </CardHeader>
+
+      <CardContent className="space-y-3 p-4">
+        <p className="max-w-prose text-2xs leading-relaxed text-muted-foreground">
+          A TOTP code from an authenticator app, plus one-time backup codes. Email
+          is not a second factor here — there is still no mail delivery.
+        </p>
+
+        {backupCodes && (
+          <div className="space-y-2 rounded-md border border-ok-border bg-ok-bg/40 p-3">
+            <p className="text-2xs font-medium">Save these backup codes. They will not be shown again.</p>
+            <ul className="grid grid-cols-2 gap-1.5 font-mono text-2xs">
+              {backupCodes.map((backup) => (
+                <li key={backup}>{backup}</li>
+              ))}
+            </ul>
+            <Button size="xs" variant="outline" onClick={() => setBackupCodes(null)}>
+              Done
+            </Button>
+          </div>
+        )}
+
+        {!enabled && !secret && (
+          <Button
+            size="sm"
+            disabled={begin.isPending}
+            onClick={() =>
+              begin.mutate(undefined, {
+                onSuccess: (data) => {
+                  setSecret(data.secret);
+                  setOtpauthUrl(data.otpauthUrl);
+                },
+                onError: (error) =>
+                  toast.error("Enrolment did not start", {
+                    description: error instanceof ApiError ? (error.detail ?? error.message) : undefined,
+                  }),
+              })
+            }
+          >
+            {begin.isPending ? <Loader2 className="animate-spin" /> : null}
+            Set up authenticator
+          </Button>
+        )}
+
+        {!enabled && secret && otpauthUrl && (
+          <div className="space-y-3">
+            <p className="break-all font-mono text-2xs tracking-wider">{secret.match(/.{1,4}/g)?.join(" ")}</p>
+            <CopyableCode value={secret} />
+            <a href={otpauthUrl} className="block text-2xs font-medium text-primary hover:underline">
+              Open in authenticator
+            </a>
+            <div className="flex flex-wrap items-end gap-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="mfa-confirm">Code from the app</Label>
+                <Input
+                  id="mfa-confirm"
+                  value={code}
+                  onChange={(event) => setCode(event.target.value)}
+                  className="w-40 tracking-[0.2em]"
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                />
+              </div>
+              <Button
+                size="sm"
+                disabled={confirm.isPending || code.trim().length < 6}
+                onClick={() =>
+                  confirm.mutate(code, {
+                    onSuccess: (data) => {
+                      setSecret(null);
+                      setOtpauthUrl(null);
+                      setCode("");
+                      setBackupCodes(data.backupCodes);
+                      toast.success("Authenticator enabled");
+                    },
+                    onError: (error) =>
+                      toast.error("Code not accepted", {
+                        description: error instanceof ApiError ? (error.detail ?? error.message) : undefined,
+                      }),
+                  })
+                }
+              >
+                Confirm
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {enabled && (
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="mfa-disable">Code to disable</Label>
+              <Input
+                id="mfa-disable"
+                value={disableCode}
+                onChange={(event) => setDisableCode(event.target.value)}
+                className="w-40 tracking-[0.2em]"
+                autoComplete="one-time-code"
+              />
+            </div>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={disable.isPending || disableCode.trim().length === 0}
+              onClick={() =>
+                disable.mutate(disableCode, {
+                  onSuccess: () => {
+                    setDisableCode("");
+                    toast.success("Authenticator removed");
+                  },
+                  onError: (error) =>
+                    toast.error("Not disabled", {
+                      description: error instanceof ApiError ? (error.detail ?? error.message) : undefined,
+                    }),
+                })
+              }
+            >
+              Disable
+            </Button>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+function RequireMfaCard() {
+  const { data, isLoading, error, refetch } = useSettings();
+  const update = useUpdateSettings();
+  const { data: user } = useCurrentUser();
+
+  const enforced = data?.enforced.includes("requireMfa") ?? false;
+  const required = data?.requireMfa ?? false;
+
+  if (isLoading) return <CardSkeleton height={140} />;
+  if (error) return <ErrorState error={error} onRetry={() => refetch()} compact />;
+  if (!data) return null;
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center gap-2">
+          <ShieldCheck className={`size-3.5 ${enforced ? "text-ok" : "text-faint-foreground"}`} />
+          <CardTitle>Require multi-factor authentication</CardTitle>
+        </div>
+        <span className={`text-2xs ${enforced ? "text-ok" : "text-faint-foreground"}`}>
+          {enforced ? "Enforced at sign-in" : "Not enforced"}
+        </span>
+      </CardHeader>
+
+      <CardContent className="flex items-start justify-between gap-4 p-4">
+        <p className="max-w-prose text-2xs leading-relaxed text-muted-foreground">
+          Members without a second factor must enrol one after their password,
+          before a session is issued. Turning this on signs out anyone in this
+          organization who has not enrolled. You must have MFA on your own
+          account first.
+        </p>
+        <Can permission="security.manage">
+          <Switch
+            checked={required}
+            disabled={!enforced || update.isPending || (!user?.mfaEnabled && !required)}
+            aria-label="Require multi-factor authentication"
+            onCheckedChange={(checked) =>
+              update.mutate(
+                { requireMfa: checked },
+                {
+                  onSuccess: () =>
+                    toast.success(checked ? "MFA is now required" : "MFA is no longer required"),
+                  onError: (mutationError) =>
+                    toast.error("Not saved", {
+                      description:
+                        mutationError instanceof ApiError
+                          ? (mutationError.detail ?? mutationError.message)
+                          : undefined,
+                    }),
+                },
+              )
+            }
+          />
+        </Can>
+      </CardContent>
+    </Card>
+  );
+}
+
+function IpAllowlistCard() {
+  const { data, isLoading, error, refetch } = useSettings();
+  const update = useUpdateSettings();
+  const [draft, setDraft] = useState("");
+
+  const enforced = data?.enforced.includes("allowedCidrs") ?? false;
+  const current = data?.allowedCidrs ?? [];
+  const value = draft === "" ? current.join("\n") : draft;
+  const parsed = value
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const changed = draft !== "" && parsed.join("\n") !== current.join("\n");
+
+  if (isLoading) return <CardSkeleton height={180} />;
+  if (error) return <ErrorState error={error} onRetry={() => refetch()} compact />;
+  if (!data) return null;
+
+  return (
+    <Card>
+      <CardHeader>
+        <div className="flex items-center gap-2">
+          <ShieldCheck className={`size-3.5 ${enforced ? "text-ok" : "text-faint-foreground"}`} />
+          <CardTitle>IP allowlist</CardTitle>
+        </div>
+        <span className={`text-2xs ${enforced ? "text-ok" : "text-faint-foreground"}`}>
+          {enforced ? "Enforced on sessions and API keys" : "Not enforced"}
+        </span>
+      </CardHeader>
+
+      <CardContent className="space-y-3 p-4">
+        <p className="max-w-prose text-2xs leading-relaxed text-muted-foreground">
+          Console sessions and first-party API keys must come from one of these
+          CIDR ranges. An empty list is unrestricted. Inbound provider webhooks
+          are never checked against this list — they arrive from the provider&apos;s
+          own addresses.
+        </p>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="allowed-cidrs">CIDR ranges</Label>
+          <Textarea
+            id="allowed-cidrs"
+            rows={4}
+            value={value}
+            onChange={(event) => setDraft(event.target.value)}
+            placeholder={"10.0.0.0/8\n203.0.113.4/32"}
+            disabled={!enforced}
+            className="font-mono text-2xs"
+          />
+        </div>
+
+        <Can permission="security.manage">
+          <Button
+            size="sm"
+            disabled={!changed || update.isPending}
+            onClick={() =>
+              update.mutate(
+                { allowedCidrs: parsed },
+                {
+                  onSuccess: () => {
+                    setDraft("");
+                    toast.success(
+                      parsed.length === 0 ? "IP allowlist cleared" : "IP allowlist updated",
+                    );
+                  },
+                  onError: (mutationError) =>
+                    toast.error("Not saved", {
+                      description:
+                        mutationError instanceof ApiError
+                          ? (mutationError.detail ?? mutationError.message)
+                          : undefined,
+                    }),
+                },
+              )
+            }
+          >
+            {update.isPending && <Loader2 className="animate-spin" />}
+            {update.isPending ? "Saving…" : "Save"}
+          </Button>
+        </Can>
       </CardContent>
     </Card>
   );
@@ -452,13 +938,23 @@ function WebhooksCard() {
 
       {isLoading && <RowSkeleton rows={3} />}
 
-      {data && (
+      {data && data.length === 0 && (
+        <EmptyState
+          compact
+          icon={Webhook}
+          title="No webhook endpoints"
+          description="Deliver signals to Slack, Teams or an HTTPS URL when they fire."
+          className="m-4"
+        />
+      )}
+
+      {data && data.length > 0 && (
         <ul className="divide-y divide-border">
           {data.map((webhook) => (
             <li key={webhook.id} className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3">
               <div className="min-w-0 flex-1">
                 <p className="truncate text-xs font-medium">
-                  {webhook.name || hostOf(webhook.url)}
+                  {webhook.name || webhook.urlHost}
                   <span className="ml-2 font-normal capitalize text-faint-foreground">
                     {webhook.format}
                   </span>
@@ -467,7 +963,7 @@ function WebhooksCard() {
                     itself the credential, so rendering it in full would put a
                     working secret on a settings screen. */}
                 <p className="truncate font-mono text-2xs text-muted-foreground">
-                  {hostOf(webhook.url)}/…
+                  {webhook.urlHost}/…
                 </p>
                 <ul className="mt-1 flex flex-wrap gap-1">
                   {webhook.events.map((event) => (
@@ -520,7 +1016,7 @@ function WebhooksCard() {
                 <Button
                   variant="ghost"
                   size="xs"
-                  aria-label={`Remove ${webhook.name || hostOf(webhook.url)}`}
+                  aria-label={`Remove ${webhook.name || webhook.urlHost}`}
                   className="text-muted-foreground hover:text-critical"
                   onClick={() => setRemoving(webhook)}
                 >
@@ -560,57 +1056,240 @@ function WebhooksCard() {
   );
 }
 
-/** The host alone — the path of an incoming-webhook URL is the credential. */
-function hostOf(raw: string): string {
-  try {
-    return new URL(raw).hostname;
-  } catch {
-    return raw;
-  }
-}
-
 /* --------------------------------------------------------------- billing -- */
 
 export function BillingSettings() {
   return (
+    <Can
+      permission="billing.manage"
+      fallback={
+        <Card>
+          <CardContent className="p-4">
+            <p className="text-sm text-muted-foreground">
+              Plan and usage are visible to the workspace owner.
+            </p>
+          </CardContent>
+        </Card>
+      }
+    >
+      <BillingPanel />
+    </Can>
+  );
+}
+
+function BillingPanel() {
+  const { data, isLoading, error, refetch } = useBilling();
+  const [interval, setInterval] = useState<"month" | "year">("month");
+  const [busy, setBusy] = useState<string | null>(null);
+
+  if (isLoading) return <CardSkeleton height={280} />;
+  if (error) return <ErrorState error={error} onRetry={() => refetch()} compact />;
+  if (!data) return null;
+
+  const current = planById(data.subscription.plan);
+  const usage = data.usage;
+  const lastDay = usage.periodEnd - 1;
+  const salesHref = planCtaHref("enterprise");
+  const salesExternal = isExternalHref(salesHref);
+
+  async function go(label: string, run: () => Promise<{ url?: string } | { subscription?: unknown } | void>) {
+    setBusy(label);
+    try {
+      const result = await run();
+      if (result && "url" in result && result.url) {
+        window.location.assign(result.url);
+        return;
+      }
+      await refetch();
+      toast.success("Subscription updated");
+    } catch (cause) {
+      toast.error(cause instanceof Error ? cause.message : "Billing request failed");
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  return (
     <div className="space-y-4">
+      {data.subscription.trialLabel && (
+        <div className="rounded-md border border-border px-3 py-2 text-sm" role="status">
+          {data.subscription.trialLabel}
+        </div>
+      )}
+
       <Card>
         <CardHeader>
-          <CardTitle>Plan &amp; usage</CardTitle>
-          <Badge variant="primary">Enterprise</Badge>
+          <CardTitle>Current plan</CardTitle>
+          <div className="flex items-center gap-2">
+            <PlanBadge plan={data.subscription.plan} />
+            <SubscriptionStatusBadge
+              status={data.subscription.status}
+              writeAccess={data.subscription.writeAccess}
+            />
+          </div>
         </CardHeader>
         <CardContent className="p-4">
-          <dl className="divide-y divide-border">
-            <DefinitionRow label="Billing period">1 Aug 2026 – 31 Aug 2026</DefinitionRow>
-            <DefinitionRow label="Events ingested">184.2M of 250M</DefinitionRow>
-            <DefinitionRow label="Monitored processes">124 of unlimited</DefinitionRow>
-            <DefinitionRow label="Seats">148 of 200</DefinitionRow>
-            <DefinitionRow label="Next invoice">€18,400 on 1 Sep 2026</DefinitionRow>
-          </dl>
-
-          <div className="mt-4 space-y-1.5">
-            <div className="flex items-baseline justify-between">
-              <span className="eyebrow">Event quota</span>
-              <span data-numeric className="text-2xs text-muted-foreground">
-                73.7% used
-              </span>
-            </div>
-            <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-              <div className="h-full rounded-full bg-chart-1" style={{ width: "73.7%" }} />
-            </div>
+          <p className="mb-4 max-w-prose text-2xs leading-relaxed text-muted-foreground">
+            Effective write limits follow {planById(data.subscription.effectivePlan).name}.
+            Quota period {formatDate(usage.periodStart)} – {formatDate(lastDay)} (UTC month).
+            Event usage is stored ingest, not operational health.
+          </p>
+          {data.subscription.currentPeriodEnd && (
+            <p className="mb-4 text-2xs text-muted-foreground">
+              Current period ends {formatDate(data.subscription.currentPeriodEnd)}
+              {data.subscription.cancelAtPeriodEnd ? " · cancels at period end" : ""}.
+            </p>
+          )}
+          <div className="space-y-3">
+            <UsageBar label="Users" quota={usage.members} />
+            <UsageBar label="Processes" quota={usage.processes} />
+            <UsageBar label="Events" quota={usage.eventsThisMonth} />
+            <UsageBar label="Integrations" quota={usage.integrations} />
+            <UsageBar label="Simulations" quota={usage.simulationsThisMonth} />
           </div>
         </CardContent>
-        <div className="flex items-center gap-2 border-t border-border px-4 py-2.5">
-          <Button variant="outline" size="sm">
-            View invoices
-          </Button>
-          <Button variant="ghost" size="sm" className="ml-auto" asChild>
-            <Link href="/settings">
-              Contact billing
-              <ArrowUpRight />
-            </Link>
-          </Button>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Change plan</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3 p-4">
+          <div className="flex gap-2">
+            <Button
+              size="sm"
+              variant={interval === "month" ? "default" : "outline"}
+              onClick={() => setInterval("month")}
+            >
+              Monthly
+            </Button>
+            <Button
+              size="sm"
+              variant={interval === "year" ? "default" : "outline"}
+              onClick={() => setInterval("year")}
+            >
+              Annual
+            </Button>
+          </div>
+          <div className="grid gap-px overflow-hidden rounded-md border border-border bg-border sm:grid-cols-2 xl:grid-cols-5">
+            {PLAN_CATALOGUE.map((plan) => {
+              const active = plan.id === current.id;
+              return (
+                <div key={plan.id} className={cn("bg-surface p-4", active && "bg-surface-inset")}>
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-sm font-semibold">{plan.name}</h3>
+                    {active && <span className="text-2xs text-muted-foreground">Current</span>}
+                  </div>
+                  <p className="mt-1 text-2xs text-muted-foreground">
+                    {interval === "year" && plan.yearlyLabel ? plan.yearlyLabel : plan.monthlyLabel}
+                  </p>
+                  {!active && plan.commercial === "selfServe" && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="mt-3"
+                      disabled={busy !== null}
+                      onClick={() =>
+                        void go(plan.id, () =>
+                          billingApi.startCheckout({
+                            plan: plan.id as "starter" | "growth" | "business",
+                            interval,
+                          }),
+                        )
+                      }
+                    >
+                      {busy === plan.id ? "Updating…" : "Change"}
+                    </Button>
+                  )}
+                  {!active && plan.id === "free" && data.subscription.billingProvider === "stripe" && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="mt-3"
+                      disabled={busy !== null}
+                      onClick={() => void go("free", () => billingApi.cancelSubscription(true))}
+                    >
+                      {busy === "free" ? "Updating…" : "Move to Free"}
+                    </Button>
+                  )}
+                  {!active && plan.commercial === "contactSales" && (
+                    <Button variant="outline" size="sm" className="mt-3" asChild>
+                      <Link href={salesHref} {...(salesExternal ? { target: "_blank", rel: "noreferrer" } : {})}>
+                        Contact Sales
+                      </Link>
+                    </Button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          {!data.stripeConfigured && (
+            <p className="text-2xs text-muted-foreground">
+              Stripe is not configured in this environment, so Change cannot start a payment yet. Enterprise stays on Contact Sales.
+            </p>
+          )}
+        </CardContent>
+        <div className="flex flex-wrap gap-2 border-t border-border px-4 py-2.5">
+          {data.subscription.billingProvider === "stripe" && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy !== null}
+              onClick={() => void go("portal", () => billingApi.openBillingPortal())}
+            >
+              Open billing portal
+            </Button>
+          )}
+          {data.subscription.billingProvider === "stripe" &&
+            !data.subscription.cancelAtPeriodEnd &&
+            data.subscription.status !== "canceled" && (
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busy !== null}
+                onClick={() => void go("cancel", () => billingApi.cancelSubscription(true))}
+              >
+                Cancel at period end
+              </Button>
+            )}
+          {data.subscription.cancelAtPeriodEnd && (
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={busy !== null}
+              onClick={() => void go("reactivate", () => billingApi.reactivateSubscription())}
+            >
+              Reactivate
+            </Button>
+          )}
         </div>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Billing history</CardTitle>
+        </CardHeader>
+        <CardContent className="p-4">
+          {data.invoices.length === 0 ? (
+            <p className="text-sm text-muted-foreground">No invoices from the billing provider yet.</p>
+          ) : (
+            <ul className="divide-y divide-border">
+              {data.invoices.map((invoice) => (
+                <li key={invoice.id} className="flex items-center justify-between gap-3 py-2 text-sm">
+                  <span data-numeric>
+                    {(invoice.amountPaidCents / 100).toFixed(2)} {invoice.currency.toUpperCase()}
+                  </span>
+                  <span className="text-2xs text-muted-foreground">{invoice.status}</span>
+                  {invoice.hostedInvoiceUrl && (
+                    <a className="text-2xs underline-offset-4 hover:underline" href={invoice.hostedInvoiceUrl}>
+                      Invoice
+                    </a>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </CardContent>
       </Card>
     </div>
   );

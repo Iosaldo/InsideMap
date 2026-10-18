@@ -5,6 +5,7 @@ import {
   type ArgumentsHost,
   type ExceptionFilter,
 } from "@nestjs/common";
+import { Prisma } from "@prisma/client";
 import type { Request, Response } from "express";
 
 import { AppError } from "../errors/app-error";
@@ -60,6 +61,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
             message: exception.message,
             detail: exception.detail,
             requestId,
+            ...(exception.extra ?? {}),
           },
         },
         logAsError: false,
@@ -81,6 +83,30 @@ export class AllExceptionsFilter implements ExceptionFilter {
       };
     }
 
+    const pool = prismaPoolFailure(exception);
+    if (pool) {
+      this.logger.error({
+        kind: "pool_wait",
+        requestId,
+        code: pool.code,
+        connectionLimit: pool.connectionLimit,
+        timeout: pool.timeout,
+      });
+      const unavailable = AppError.databaseUnavailable();
+      return {
+        status: unavailable.status,
+        body: {
+          error: {
+            code: unavailable.code,
+            message: unavailable.message,
+            detail: unavailable.detail,
+            requestId,
+          },
+        },
+        logAsError: false,
+      };
+    }
+
     if (exception instanceof HttpException) {
       const status = exception.getStatus();
       const serverFault = status >= 500;
@@ -89,13 +115,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
         status,
         body: {
           error: {
-            // Express and Nest raise these for malformed JSON, oversized bodies
-            // and unmatched routes; they are client errors, not our failures.
             code: status === 404 ? "not_found" : serverFault ? "internal_error" : "validation_failed",
-            // A 4xx message tells the caller what to fix. A 5xx one describes
-            // something that went wrong inside — a framework message here can
-            // name a provider, a driver or an internal route — so it is logged
-            // and replaced, exactly as an unrecognised exception is.
             message: serverFault ? "An unexpected error occurred" : exception.message,
             requestId,
           },
@@ -116,4 +136,23 @@ export class AllExceptionsFilter implements ExceptionFilter {
       logAsError: true,
     };
   }
+}
+
+function prismaPoolFailure(exception: unknown): {
+  code: string;
+  connectionLimit?: number;
+  timeout?: number;
+} | null {
+  if (exception instanceof Prisma.PrismaClientKnownRequestError && exception.code === "P2024") {
+    const meta = exception.meta as { connection_limit?: number; timeout?: number } | undefined;
+    return {
+      code: exception.code,
+      connectionLimit: meta?.connection_limit,
+      timeout: meta?.timeout,
+    };
+  }
+  if (exception instanceof Prisma.PrismaClientInitializationError) {
+    return { code: exception.errorCode ?? "P1001" };
+  }
+  return null;
 }

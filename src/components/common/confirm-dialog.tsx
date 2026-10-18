@@ -81,28 +81,30 @@ export function ConfirmDialog({
         onOpenChange(next);
       }}
     >
-      <DialogContent className="max-w-md">
-        <DialogTitle>{title}</DialogTitle>
-        <DialogDescription asChild>
-          <div className="mt-2 text-[0.8125rem] leading-relaxed text-muted-foreground">
-            {consequence}
-          </div>
-        </DialogDescription>
+      <DialogContent className="max-w-md overflow-hidden p-0">
+        <div className="px-5 pb-4 pt-5 pr-12">
+          <DialogTitle className="text-balance leading-snug">{title}</DialogTitle>
+          <DialogDescription asChild>
+            <div className="mt-2 text-[0.8125rem] leading-relaxed text-muted-foreground">
+              {consequence}
+            </div>
+          </DialogDescription>
 
-        {failure && (
-          <p
-            role="alert"
-            className="mt-4 flex items-start gap-2 rounded-md border border-critical-border bg-critical-bg px-3 py-2.5 text-[0.8125rem] text-critical"
-          >
-            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-            <span>
-              {failure.message}
-              {failure.detail && <span className="mt-0.5 block opacity-80">{failure.detail}</span>}
-            </span>
-          </p>
-        )}
+          {failure && (
+            <p
+              role="alert"
+              className="mt-4 flex items-start gap-2 rounded-md border border-critical-border bg-critical-bg px-3 py-2.5 text-[0.8125rem] text-critical"
+            >
+              <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                {failure.message}
+                {failure.detail && <span className="mt-0.5 block opacity-80">{failure.detail}</span>}
+              </span>
+            </p>
+          )}
+        </div>
 
-        <div className="mt-6 flex justify-end gap-2">
+        <div className="flex justify-end gap-2 border-t border-border bg-surface-sunken px-5 py-3">
           <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)} disabled={pending}>
             Cancel
           </Button>

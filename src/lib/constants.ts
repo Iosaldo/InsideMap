@@ -154,3 +154,28 @@ export function confidenceBand(confidence: number) {
 export const DEFAULT_CURRENCY = "EUR" as const;
 
 export const PAGE_SIZE = 25;
+
+/**
+ * Regions the console names. The API accepts any `eu-west-1`-shaped code rather
+ * than this list, so a stored value that is missing here is still shown — it is
+ * not rewritten to the first item.
+ */
+export const DATA_REGIONS: Array<{ value: string; label: string }> = [
+  { value: "eu-west-1", label: "EU West · Ireland" },
+  { value: "eu-west-2", label: "EU West · London" },
+  { value: "eu-west-3", label: "EU West · Paris" },
+  { value: "eu-central-1", label: "EU Central · Frankfurt" },
+  { value: "eu-north-1", label: "EU North · Stockholm" },
+  { value: "us-east-1", label: "US East · N. Virginia" },
+  { value: "us-east-2", label: "US East · Ohio" },
+  { value: "us-west-1", label: "US West · N. California" },
+  { value: "us-west-2", label: "US West · Oregon" },
+  { value: "ca-central-1", label: "Canada · Montreal" },
+  { value: "sa-east-1", label: "South America · São Paulo" },
+  { value: "ap-south-1", label: "Asia Pacific · Mumbai" },
+  { value: "ap-southeast-1", label: "Asia Pacific · Singapore" },
+  { value: "ap-southeast-2", label: "Asia Pacific · Sydney" },
+  { value: "ap-northeast-1", label: "Asia Pacific · Tokyo" },
+  { value: "me-south-1", label: "Middle East · Bahrain" },
+  { value: "af-south-1", label: "Africa · Cape Town" },
+];

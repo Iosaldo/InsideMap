@@ -1,9 +1,10 @@
-import { Controller, Get, Param, Query, Redirect, Req } from "@nestjs/common";
+import { Controller, Get, Param, Query, Redirect, Req, UseGuards } from "@nestjs/common";
 import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { z } from "zod";
 
 import { OAuthService } from "./oauth.service";
 import { Public } from "../decorators";
+import { PublicRateLimitGuard } from "../../../common/guards/public-rate-limit.guard";
 import { AppConfigService } from "../../../config/config.service";
 import { AppError } from "../../../common/errors/app-error";
 import type { AuthenticatedRequest } from "../tenant-context";
@@ -45,6 +46,7 @@ export class OAuthController {
 
   @Get(":provider")
   @Public()
+  @UseGuards(PublicRateLimitGuard)
   @Redirect()
   @ApiOperation({
     summary: "Begin signing in with an external provider",
@@ -57,17 +59,17 @@ export class OAuthController {
   @ApiResponse({ status: 302, description: "Redirect to the provider." })
   @ApiResponse({ status: 404, description: "No such provider." })
   @ApiResponse({ status: 503, description: "The provider is not configured on this deployment." })
-  start(
+  async start(
     @Param("provider") provider: string,
     @Query() query: unknown,
-  ): { url: string; statusCode: number } {
+  ): Promise<{ url: string; statusCode: number }> {
     const name = providerSchema.safeParse(provider);
     if (!name.success) throw AppError.notFound("provider");
 
     const parsed = startQuerySchema.safeParse(query);
     if (!parsed.success) throw AppError.validation("Invalid query");
 
-    const redirect = this.oauth.begin(name.data, parsed.data.redirectTo ?? "/dashboard");
+    const redirect = await this.oauth.begin(name.data, parsed.data.redirectTo ?? "/dashboard");
 
     // 302 rather than 307: this is a GET being redirected to a GET, and 307's
     // method-preserving semantics are irrelevant here.
@@ -76,6 +78,7 @@ export class OAuthController {
 
   @Get(":provider/callback")
   @Public()
+  @UseGuards(PublicRateLimitGuard)
   @Redirect()
   @ApiOperation({
     summary: "Complete the round trip",
@@ -111,6 +114,23 @@ export class OAuthController {
 
     switch (outcome.kind) {
       case "signed-in": {
+        if (outcome.session.status === "email_verification_required") {
+          return this.back("check_inbox");
+        }
+
+        if (outcome.session.status !== "authenticated") {
+          const fragment = new URLSearchParams({
+            mfa_token: outcome.session.mfaToken,
+            mfa_status: outcome.session.status,
+            expires_in: String(outcome.session.expiresIn),
+            next: redirectTo,
+          });
+          return {
+            url: `${this.config.get("CONSOLE_URL")}/login/callback#${fragment.toString()}`,
+            statusCode: 302,
+          };
+        }
+
         // The console exchanges this fragment for cookies and strips it from
         // the URL. A fragment never reaches the server, so unlike a query
         // parameter it cannot land in an access log.

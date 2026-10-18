@@ -11,6 +11,7 @@ import {
   safeRedirect,
   signInUrl,
 } from "@/lib/auth/session";
+import { PUBLIC_INFO_PATHS } from "@/lib/site";
 
 /**
  * Route protection for the console.
@@ -44,13 +45,15 @@ const PUBLIC_PATHS = new Set<string>([
   // way to sign in.
   "/forgot-password",
   "/reset-password",
+  "/pricing",
+  ...PUBLIC_INFO_PATHS,
 ]);
 
 /**
  * Prefixes this middleware does not gate.
  *
- * The three `/api/auth` routes exist to mint or clear a credential, so they
- * cannot require one. `/api/proxy` is different and is listed here for a
+ * The `/api/auth` routes that mint or clear a credential cannot require one.
+ * `/api/proxy` is different and is listed here for a
  * specific reason: it authenticates its own requests *and* recovers a session
  * whose access token has expired but whose refresh token is still good. Gating
  * it here on the access token alone would reject exactly the requests it exists
@@ -63,11 +66,17 @@ const PUBLIC_PREFIXES = [
   "/api/auth/verify-email",
   "/api/auth/refresh",
   "/api/auth/logout",
+  "/api/auth/mfa/verify",
+  "/api/auth/mfa/enroll-begin",
+  "/api/auth/mfa/enroll-complete",
   // Exchanges tokens the API already issued for cookies. It is how a session
   // begins, so it cannot require one.
   "/api/auth/session",
   "/api/auth/forgot-password",
   "/api/auth/reset-password",
+  // Starts the GitHub (and Google) round trip. It exists to produce a session,
+  // so it cannot require one.
+  "/api/auth/oauth",
   "/api/proxy",
 ];
 

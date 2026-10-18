@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger } from "@nestjs/common";
 
 import { ProcessingService } from "./processing.service";
 import { AppConfigService } from "../../config/config.service";
+import { RetentionService } from "../entitlements/retention.service";
 import { EVENT_STREAM, type EventStream } from "../../ports";
 import type { EventQueuedMessage } from "../ingestion/ingestion.service";
 
@@ -33,6 +34,7 @@ export class EventWorkerService {
     private readonly processing: ProcessingService,
     private readonly config: AppConfigService,
     @Inject(EVENT_STREAM) private readonly stream: EventStream,
+    private readonly retention: RetentionService,
   ) {}
 
   /**
@@ -89,7 +91,20 @@ export class EventWorkerService {
     this.logger.log("Event worker started");
 
     try {
+      const sweepEvery = this.config.get("RETENTION_SWEEP_INTERVAL_MS");
+      let lastSweep = 0;
+
       while (!signal?.aborted) {
+        const now = Date.now();
+        if (now - lastSweep >= sweepEvery) {
+          lastSweep = now;
+          try {
+            await this.retention.sweep();
+          } catch (error) {
+            this.logger.error({ err: error }, "Retention sweep failed");
+          }
+        }
+
         const result = await this.drainOnce(32, 2000);
 
         // Nothing waiting: pause briefly so an idle worker does not spin. With a

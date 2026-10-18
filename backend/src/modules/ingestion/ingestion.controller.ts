@@ -6,28 +6,42 @@ import {
   Param,
   Post,
   Req,
+  Res,
   UseGuards,
 } from "@nestjs/common";
 import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
+import type { Response } from "express";
 
 import { IngestionService } from "./ingestion.service";
 import { Public, RequireScopes } from "../auth/decorators";
+import { SlackWebhookGuard } from "../auth/slack-webhook.guard";
 import { WebhookGuard } from "../auth/webhook.guard";
-import { Tenant, type AuthenticatedRequest, type TenantContext } from "../auth/tenant-context";
+import {
+  SLACK_URL_VERIFICATION_KEY,
+  TENANT_CONTEXT_KEY,
+  Tenant,
+  type AuthenticatedRequest,
+  type TenantContext,
+} from "../auth/tenant-context";
 import { RateLimitGuard } from "../../common/guards/rate-limit.guard";
+import { PublicRateLimitGuard } from "../../common/guards/public-rate-limit.guard";
+import { AppError } from "../../common/errors/app-error";
 import { success, type SuccessEnvelope } from "../../common/http/envelope";
 
 /**
  * Event ingestion.
  *
- * Two doors into the same pipeline:
+ * Three doors into the same pipeline:
  *
- *  - `POST /events` for first-party collectors, authenticated by API key; and
- *  - `POST /webhooks/:source/:integrationId` for third-party providers, which
- *    cannot hold our key and instead prove themselves with an HMAC signature.
+ *  - `POST /events` for first-party collectors, authenticated by API key;
+ *  - `POST /webhooks/:source/:integrationId` for providers that post per
+ *    integration (Stripe, GitHub, generic), authenticated by HMAC over the
+ *    raw body with a per-integration secret; and
+ *  - `POST /webhooks/slack` for Slack Events API, which has one Request URL
+ *    per app and identifies the workspace in the body.
  *
- * Both converge on `IngestionService.ingest` so that validation, normalization,
- * idempotency and tenancy cannot drift apart between the two entry points.
+ * All converge on `IngestionService.ingest` so that validation, normalization,
+ * idempotency and tenancy cannot drift apart between the entry points.
  */
 @ApiTags("ingestion")
 @Controller()
@@ -56,6 +70,44 @@ export class IngestionController {
     @Req() request: AuthenticatedRequest,
   ): Promise<SuccessEnvelope<{ eventId: string; duplicate: boolean; processId: string | null }>> {
     const result = await this.ingestion.ingest(tenant, "generic", { body, headers });
+    return success(result, this.meta(request));
+  }
+
+  @Post("webhooks/slack")
+  @Public()
+  @UseGuards(PublicRateLimitGuard, SlackWebhookGuard, RateLimitGuard)
+  @ApiOperation({
+    summary: "Receive a Slack Events API delivery",
+    description:
+      "One Request URL per Slack app. Authenticated by the app Signing Secret " +
+      "(`v0:`), then routed by `team_id` to the connected integration. " +
+      "`url_verification` is answered here and never stored as an event.",
+  })
+  @ApiResponse({ status: 200, description: "URL verification challenge echoed." })
+  @ApiResponse({ status: 202, description: "Delivery accepted." })
+  @ApiResponse({ status: 401, description: "Signature missing, stale, or incorrect." })
+  async ingestSlack(
+    @Body() body: unknown,
+    @Headers() headers: Record<string, string | undefined>,
+    @Req() request: AuthenticatedRequest,
+    @Res({ passthrough: true }) response: Response,
+  ): Promise<
+    | { challenge: string }
+    | SuccessEnvelope<{ eventId: string; duplicate: boolean; processId: string | null }>
+  > {
+    const challenge = request[SLACK_URL_VERIFICATION_KEY];
+    if (challenge) {
+      response.status(200);
+      return { challenge };
+    }
+
+    const tenant = request[TENANT_CONTEXT_KEY];
+    if (!tenant) {
+      throw AppError.unauthenticated("Tenant context missing — endpoint is not guarded.");
+    }
+
+    const result = await this.ingestion.ingest(tenant, "slack", { body, headers });
+    response.status(202);
     return success(result, this.meta(request));
   }
 

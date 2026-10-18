@@ -25,10 +25,25 @@ export type ErrorCode =
   | "email_taken"
   | "invalid_verification_token"
   | "rate_limited"
+  | "quota_exceeded"
+  | "entitlement_limit_reached"
+  | "entitlement_required"
+  | "email_not_verified"
+  | "ip_not_allowed"
   | "clock_skew"
   | "invalid_state"
   | "dependency_unavailable"
+  | "database_unavailable"
   | "internal_error";
+
+export type EntitlementErrorFields = {
+  resource?: string;
+  feature?: string;
+  limit?: number | null;
+  current?: number;
+  plan?: string;
+  upgradeRequired?: boolean;
+};
 
 export class AppError extends Error {
   constructor(
@@ -40,6 +55,7 @@ export class AppError extends Error {
      * contain internal identifiers, secrets or stack information.
      */
     readonly detail?: string,
+    readonly extra?: EntitlementErrorFields,
   ) {
     super(message);
     this.name = "AppError";
@@ -193,12 +209,100 @@ export class AppError extends Error {
     return new AppError("dependency_unavailable", "This capability is unavailable", 503, detail);
   }
 
+  static databaseUnavailable(): AppError {
+    return new AppError(
+      "database_unavailable",
+      "This data is temporarily unavailable",
+      503,
+      "The database could not accept the request. Retry shortly.",
+    );
+  }
+
   static rateLimited(retryAfterSeconds: number): AppError {
     return new AppError(
       "rate_limited",
       "Rate limit exceeded",
       429,
       `Retry after ${retryAfterSeconds} seconds.`,
+    );
+  }
+
+  /**
+   * The request is permitted, but this organization's plan has no remaining
+   * capacity for the resource.
+   *
+   * 403 rather than 429: this is not a transient flood, it is a commercial
+   * limit. Retrying without changing plan or deleting something will not help.
+   */
+  static quotaExceeded(resource: string, limit: number): AppError {
+    return AppError.entitlementLimitReached({
+      resource,
+      limit,
+      current: limit,
+      plan: "free",
+    });
+  }
+
+  static entitlementLimitReached(input: {
+    resource: string;
+    limit: number;
+    current: number;
+    plan: string;
+  }): AppError {
+    return new AppError(
+      "entitlement_limit_reached",
+      "Plan quota exceeded",
+      403,
+      `This plan allows ${input.limit} ${input.resource}.`,
+      {
+        resource: input.resource,
+        limit: input.limit,
+        current: input.current,
+        plan: input.plan,
+        upgradeRequired: true,
+      },
+    );
+  }
+
+  static entitlementRequired(feature: string, plan: string): AppError {
+    return new AppError(
+      "entitlement_required",
+      "This feature is not on the current plan",
+      403,
+      `${feature} requires a higher plan.`,
+      { feature, plan, upgradeRequired: true },
+    );
+  }
+
+  /**
+   * A console session exists, but the address has not been proven yet.
+   *
+   * 403 rather than 401: the credential is valid. The person can still call
+   * `/auth/me`, reissue a verification link, and log out. API keys are not
+   * gated on this — collectors are not people.
+   */
+  static emailNotVerified(): AppError {
+    return new AppError(
+      "email_not_verified",
+      "Confirm your email address to continue",
+      403,
+      "Open the link we sent, or ask for a new one. Machine credentials are not affected.",
+    );
+  }
+
+  /**
+   * The credential is valid, but this address is outside the organization's
+   * allowlist.
+   *
+   * Provider webhooks never hit this check: they authenticate by HMAC and
+   * arrive from ranges the customer cannot list.
+   */
+  static ipNotAllowed(): AppError {
+    return new AppError(
+      "ip_not_allowed",
+      "This address is not allowed",
+      403,
+      "Console sessions and API keys must come from an address in this organization's allowlist. Inbound provider webhooks are not checked against it.",
     );
   }
 

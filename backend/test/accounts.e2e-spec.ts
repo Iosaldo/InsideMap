@@ -2,6 +2,7 @@ import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createHarness, eventBody, type Harness } from "./harness";
+import { tokenFromEmail } from "./mail";
 
 /**
  * Account provisioning, end to end.
@@ -63,7 +64,7 @@ describe("account provisioning", () => {
 
     expect(organization.id).toMatch(/^org_/);
     expect(organization.slug).toBe("northwind-traders");
-    expect(organization.plan).toBe("trial");
+    expect(organization.plan).toBe("free");
     expect(organization.region).toBe("eu-west-1");
 
     expect(apiKey.id).toMatch(/^key_/);
@@ -170,13 +171,24 @@ describe("the owner of a new account", () => {
       .send({ email: "dana@northwind.test", password })
       .expect(200);
 
-    expect(session.body.data.profile.organizationId).toBe(organization.id);
-    expect(session.body.data.profile.role).toBe("owner");
+    expect(session.body.data.status).toBe("email_verification_required");
+    expect(session.body.data.accessToken).toBeUndefined();
+
+    const token = tokenFromEmail(harness.lastOutboundEmail());
+    await request(harness.app.getHttpServer()).post(`${BASE}/auth/verify-email`).send({ token }).expect(200);
+
+    const verified = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/login`)
+      .send({ email: "dana@northwind.test", password })
+      .expect(200);
+
+    expect(verified.body.data.profile.organizationId).toBe(organization.id);
+    expect(verified.body.data.profile.role).toBe("owner");
 
     // And the session actually works against a tenant-scoped endpoint.
     const signals = await request(harness.app.getHttpServer())
       .get(`${BASE}/signals`)
-      .set("Authorization", `Bearer ${session.body.data.accessToken}`)
+      .set("Authorization", `Bearer ${verified.body.data.accessToken}`)
       .expect(200);
     expect(signals.body.data).toEqual([]);
   });
@@ -204,9 +216,10 @@ describe("the owner of a new account", () => {
       },
     }).expect(201);
 
-    const { token, expiresAt } = response.body.data.emailVerification;
+    expect(response.body.data.emailVerification.token).toBeUndefined();
+    const token = tokenFromEmail(harness.lastOutboundEmail());
     expect(typeof token).toBe("string");
-    expect(expiresAt).toBeGreaterThan(Date.now());
+    expect(response.body.data.emailVerification.expiresAt).toBeGreaterThan(Date.now());
 
     await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/verify-email`)
@@ -233,7 +246,15 @@ describe("the owner of a new account", () => {
     const second = await createAccount({ name: "Second Tenant", owner }).expect(409);
     expect(second.body.error.code).toBe("email_taken");
 
-    // The rejected attempt must not have left a half-built tenant behind.
+    const pending = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/login`)
+      .send({ email: owner.email, password: owner.password })
+      .expect(200);
+    expect(pending.body.data.status).toBe("email_verification_required");
+
+    const token = tokenFromEmail(harness.lastOutboundEmail());
+    await request(harness.app.getHttpServer()).post(`${BASE}/auth/verify-email`).send({ token }).expect(200);
+
     const organizations = await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/login`)
       .send({ email: owner.email, password: owner.password })

@@ -17,7 +17,7 @@ const BASE = "/api/v1";
 let harness: Harness;
 
 beforeEach(async () => {
-  harness = await createHarness();
+  harness = await createHarness({ plan: "growth" });
 });
 
 afterEach(async () => {

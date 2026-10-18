@@ -3,10 +3,9 @@
 import { MetricChart } from "@/components/charts/metric-chart";
 import { HealthScore } from "@/components/common/health-score";
 import { DeltaBadge } from "@/components/common/indicators";
-import { CardSkeleton, ErrorState } from "@/components/common/states";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { InfoTooltip } from "@/components/ui/overlays";
-import { useOperationalHealth } from "@/hooks/use-insight-queries";
+import { useDashboardSlice } from "@/features/dashboard/dashboard-overview-context";
 import { formatNumber } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import type { OperationalHealth } from "@/types/overview";
@@ -40,15 +39,8 @@ const UNKNOWN_COPY = {
 } as const;
 
 export function OperationalHealthPanel() {
-  const { data, isLoading, error, refetch } = useOperationalHealth();
+  const { health: data } = useDashboardSlice();
 
-  if (isLoading) return <CardSkeleton height={168} />;
-  if (error) return <ErrorState error={error} onRetry={() => refetch()} compact />;
-  if (!data) return null;
-
-  // A missing score is rendered as missing. Substituting a number here — 0, or
-  // last known, or 100 — is exactly the failure this product is built to catch,
-  // and it would be catching it everywhere except on its own dashboard.
   if (data.score === null) return <UnknownHealth data={data} />;
 
   const delta = data.previousScore === null ? null : data.score - data.previousScore;

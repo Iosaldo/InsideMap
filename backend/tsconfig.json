@@ -3,7 +3,13 @@
     "module": "commonjs",
     "target": "ES2023",
     "lib": ["ES2023"],
-    "moduleResolution": "node",
+    /**
+     * TypeScript 6 only allows `moduleResolution: "bundler"` with `module` set
+     * to `preserve` or an ES2015+ emit. Nest still needs CommonJS for
+     * `emitDecoratorMetadata`, so resolution stays Node-classic.
+     */
+    "moduleResolution": "node10",
+    "ignoreDeprecations": "6.0",
 
     /* NestJS dependency injection reads constructor parameter types at runtime. */
     "experimentalDecorators": true,
@@ -13,10 +19,6 @@
     "removeComments": false,
     "sourceMap": true,
     "outDir": "./dist",
-    "baseUrl": "./",
-    "paths": {
-      "@/*": ["src/*"]
-    },
 
     /* The domain core carries the correctness burden, so the compiler is strict. */
     "strict": true,

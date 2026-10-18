@@ -52,7 +52,7 @@ function json(body: unknown, status = 200) {
 }
 
 describe("allowlist", () => {
-  it.each(["signals", "processes/proc_1", "overview/kpis", "auth/me"])(
+  it.each(["signals", "processes/proc_1", "overview/kpis", "auth/me", "auth/mfa/enroll", "billing", "plans"])(
     "forwards %s",
     async (path) => {
       fetchMock.mockResolvedValue(json({ data: [] }));
@@ -75,9 +75,14 @@ describe("allowlist", () => {
     "accounts",
     // Ingestion. A session must never be able to write events.
     "ingest",
-    // The OAuth callback the API composes. It begins with `api`, which is not a
-    // prefix on the list — the reason OAuth is unreachable from the console.
+    // Sign-in OAuth callbacks land on the API host, not this proxy. A path that
+    // begins with `api` is not an allowed prefix, and must stay that way.
     "api/v1/auth/oauth/google/callback",
+    // Path traversal must not walk out of an allowed prefix.
+    "integrations/../auth/refresh",
+    "../auth/refresh",
+    "signals/./me",
+    "auth/me/..",
   ])("refuses %s", async (path) => {
     const response = await call(GET, path);
 

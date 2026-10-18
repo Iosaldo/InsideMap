@@ -13,9 +13,9 @@ import { MIN_PASSWORD_LENGTH } from "@/lib/auth/session";
 /**
  * Registration.
  *
- * Creates the organization and its owner in one submit, and the person lands in
- * their console signed in — the API issues a session with the account, so there
- * is no second form asking for the password they just chose.
+ * Creates the organization and its owner in one submit. No session is issued
+ * until the address is verified — the credentials panel is the last step on
+ * this page, then sign-in.
  *
  * The credentials that come back exist exactly once. They are handed to the
  * caller through `onCreated` rather than rendered here, because what to do with
@@ -26,7 +26,7 @@ export interface CreatedCredentials {
   organizationName: string;
   apiKey: { prefix: string; plaintext: string };
   webhookSecret: string;
-  emailVerification: { token: string; expiresAt: number };
+  emailVerification: { delivered: boolean; expiresAt: number };
 }
 
 interface Failure {
@@ -62,14 +62,11 @@ export function SignUpForm({ onCreated }: { onCreated: (created: CreatedCredenti
       });
 
       /**
-       * Deliberately no `router.refresh()` here.
+       * Deliberately no session cookies and no `router.refresh()` here.
        *
-       * Signup sets the session cookies, and the middleware sends a signed-in
-       * visitor away from this page — so re-rendering it would redirect to the
-       * console and take the API key, which exists exactly once, with it. The
-       * credentials panel is client-side and needs no server round trip; the
-       * person leaves by clicking Continue, once they have copied what they
-       * need.
+       * Signup no longer issues a session. The credentials panel is client-side
+       * and needs no server round trip; the person leaves by clicking Continue
+       * once they have copied what they need, then signs in after verifying.
        */
     } catch (error) {
       if (!(error instanceof ApiError)) {

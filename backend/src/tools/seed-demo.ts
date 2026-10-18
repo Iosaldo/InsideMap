@@ -6,6 +6,7 @@ import { NestFactory } from "@nestjs/core";
 import { AppModule } from "../app.module";
 import { EventWorkerService } from "../modules/processing/event-worker.service";
 import { IngestionService } from "../modules/ingestion/ingestion.service";
+import { runWithRls } from "../infrastructure/prisma/rls-context";
 import { PrismaService } from "../infrastructure/prisma/prisma.service";
 import type { TenantContext } from "../modules/auth/tenant-context";
 
@@ -109,11 +110,28 @@ async function main(): Promise<void> {
     const ingestion = app.get(IngestionService);
     const worker = app.get(EventWorkerService);
 
-    const organization = await prisma.organization.findFirst({ orderBy: { createdAt: "asc" } });
+    const organization = await runWithRls({ bypass: true }, () =>
+      prisma.organization.findFirst({ orderBy: { createdAt: "asc" } }),
+    );
     if (!organization) {
       throw new Error("No organization found. Run `npm run db:seed` first.");
     }
 
+    await runWithRls({ organizationId: organization.id }, () => seedOrganization(prisma, ingestion, worker, organization, fresh, runId, random));
+  } finally {
+    await app.close();
+  }
+}
+
+async function seedOrganization(
+  prisma: PrismaService,
+  ingestion: IngestionService,
+  worker: EventWorkerService,
+  organization: { id: string; name: string },
+  fresh: boolean,
+  runId: string,
+  random: () => number,
+): Promise<void> {
     // The seeder runs inside the trusted process, like the worker does, so it
     // constructs its own tenant context instead of presenting a credential.
     const tenant: TenantContext = {
@@ -299,9 +317,6 @@ async function main(): Promise<void> {
           : "",
       ].join("\n"),
     );
-  } finally {
-    await app.close();
-  }
 }
 
 /** Processes everything queued, in batches, until the stream is empty. */

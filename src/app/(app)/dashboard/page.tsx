@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 
 import { PageContainer } from "@/components/layout/app-shell";
 import { DashboardHeader } from "@/features/dashboard/dashboard-header";
+import { DashboardOverviewProvider } from "@/features/dashboard/dashboard-overview-context";
 import { EmergingRisksPanel } from "@/features/dashboard/emerging-risks";
 import { EventVolumeStrip } from "@/features/dashboard/event-volume-strip";
 import { KpiRow } from "@/features/dashboard/kpi-row";
@@ -25,22 +26,23 @@ export default function DashboardPage() {
   return (
     <PageContainer className="space-y-5">
       <DashboardHeader />
+      <DashboardOverviewProvider>
+        <div className="grid gap-3 xl:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
+          <OperationalHealthPanel />
+          <EmergingRisksPanel />
+        </div>
 
-      <div className="grid gap-3 xl:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-        <OperationalHealthPanel />
-        <EmergingRisksPanel />
-      </div>
+        <KpiRow />
 
-      <KpiRow />
+        <EventVolumeStrip />
 
-      <EventVolumeStrip />
+        <div className="grid gap-3 xl:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
+          <ProcessPerformancePanel />
+          <RecentSignalsPanel />
+        </div>
 
-      <div className="grid gap-3 xl:grid-cols-[minmax(0,1.55fr)_minmax(0,1fr)]">
-        <ProcessPerformancePanel />
-        <RecentSignalsPanel />
-      </div>
-
-      <PriorityRecommendations />
+        <PriorityRecommendations />
+      </DashboardOverviewProvider>
     </PageContainer>
   );
 }

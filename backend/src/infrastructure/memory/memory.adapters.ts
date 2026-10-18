@@ -1,8 +1,9 @@
 import { Injectable } from "@nestjs/common";
 
 import { clampLimit, decodeCursor, encodeCursor } from "../pagination";
+import { DETECTION_WINDOW_EVENT_LIMIT } from "../../ports";
 import { SEVERITY_RANK } from "../../domain/shared/vocabulary";
-import type { Organization } from "../../domain/accounts/account";
+import type { Organization, Plan } from "../../domain/accounts/account";
 import type { Baseline, BaselineMetric } from "../../domain/detection/baseline";
 import type { CanonicalEvent, ProcessingStatus } from "../../domain/events/canonical-event";
 import type { Signal, SignalFilters } from "../../domain/signals/signal";
@@ -31,6 +32,12 @@ import type {
   IntegrationCredentialRecord,
   IntegrationCredentialRepository,
   IntegrationDraft,
+  IntegrationResourceRecord,
+  IntegrationResourceRepository,
+  IntegrationSyncKind,
+  IntegrationSyncRecord,
+  IntegrationSyncRepository,
+  IntegrationSyncStatus,
   ProvisionedProcess,
   DeliverableWebhook,
   NewWebhook,
@@ -61,8 +68,12 @@ import type {
   ProcessRepository,
   SessionRecord,
   SessionRepository,
+  UserMfaRecord,
   UserRecord,
   UserRepository,
+  MfaBackupCodeRepository,
+  MfaChallengeRecord,
+  MfaChallengeRepository,
   BaselineStore,
   ConditionRecord,
   ConditionStore,
@@ -120,7 +131,7 @@ export class MemoryEventRepository implements EventRepository {
     to: number,
     processId?: string | null,
   ): Promise<CanonicalEvent[]> {
-    return [...this.byId.values()]
+    const matching = [...this.byId.values()]
       .filter(
         (event) =>
           event.organizationId === organizationId &&
@@ -128,7 +139,11 @@ export class MemoryEventRepository implements EventRepository {
           event.timestamp <= to &&
           (processId === undefined || processId === null || event.processId === processId),
       )
-      .sort((a, b) => a.timestamp - b.timestamp);
+      .sort((a, b) => a.timestamp - b.timestamp || (a.id < b.id ? -1 : 1));
+
+    return matching.length <= DETECTION_WINDOW_EVENT_LIMIT
+      ? matching
+      : matching.slice(-DETECTION_WINDOW_EVENT_LIMIT);
   }
 
   async list(query: EventQuery): Promise<EventPage> {
@@ -184,6 +199,33 @@ export class MemoryEventRepository implements EventRepository {
       if (event.organizationId === organizationId) count += 1;
     }
     return count;
+  }
+
+  async hasAny(organizationId: string): Promise<boolean> {
+    for (const event of this.byId.values()) {
+      if (event.organizationId === organizationId) return true;
+    }
+    return false;
+  }
+
+  async countReceivedBetween(organizationId: string, fromMs: number, toMs: number): Promise<number> {
+    let count = 0;
+    for (const event of this.byId.values()) {
+      if (event.organizationId !== organizationId) continue;
+      if (event.receivedAt >= fromMs && event.receivedAt < toMs) count += 1;
+    }
+    return count;
+  }
+
+  async deleteOlderThan(organizationId: string, beforeMs: number): Promise<number> {
+    let removed = 0;
+    for (const [id, event] of this.byId) {
+      if (event.organizationId !== organizationId || event.timestamp >= beforeMs) continue;
+      this.byId.delete(id);
+      this.byIdempotencyKey.delete(`${event.organizationId}|${event.idempotencyKey}`);
+      removed += 1;
+    }
+    return removed;
   }
 
   async lastEventAtByProcess(
@@ -333,6 +375,17 @@ export class MemorySignalRepository implements SignalRepository {
   ): Promise<number> {
     const key = `${organizationId}|${fingerprint}`;
     return this.occurrences.filter((entry) => entry.key === key && entry.at >= since).length;
+  }
+
+  async deleteOlderThan(organizationId: string, beforeMs: number): Promise<number> {
+    let removed = 0;
+    for (const [id, signal] of this.byId) {
+      if (signal.organizationId !== organizationId || signal.lastSeenAt >= beforeMs) continue;
+      this.byId.delete(id);
+      this.byFingerprint.delete(`${signal.organizationId}|${signal.fingerprint}`);
+      removed += 1;
+    }
+    return removed;
   }
 }
 
@@ -528,8 +581,16 @@ export class MemoryApiKeyRepository implements ApiKeyRepository {
    * `integration` is not part of what is seeded: the link is resolved live at
    * lookup, so storing one here would only be a copy to go stale.
    */
-  seed(record: Omit<ApiKeyRecord, "integration">): void {
-    this.byPrefix.set(record.prefix, { ...record, integration: null });
+  seed(
+    record: Omit<ApiKeyRecord, "integration" | "webhookSecretPrevious" | "webhookSecretPreviousExpiresAt"> &
+      Partial<Pick<ApiKeyRecord, "webhookSecretPrevious" | "webhookSecretPreviousExpiresAt">>,
+  ): void {
+    this.byPrefix.set(record.prefix, {
+      ...record,
+      webhookSecretPrevious: record.webhookSecretPrevious ?? null,
+      webhookSecretPreviousExpiresAt: record.webhookSecretPreviousExpiresAt ?? null,
+      integration: null,
+    });
   }
 
   async findByPrefix(prefix: string): Promise<ApiKeyRecord | null> {
@@ -558,7 +619,14 @@ export class MemoryApiKeyRepository implements ApiKeyRepository {
     // leak one by widening a response.
     return [...this.byPrefix.values()]
       .filter((key) => key.organizationId === organizationId)
-      .map((key) => ({ ...key, hash: "", webhookSecret: null, integration: null }))
+      .map((key) => ({
+        ...key,
+        hash: "",
+        webhookSecret: null,
+        webhookSecretPrevious: null,
+        webhookSecretPreviousExpiresAt: null,
+        integration: null,
+      }))
       .sort((a, b) => b.createdAt - a.createdAt);
   }
 
@@ -572,10 +640,16 @@ export class MemoryApiKeyRepository implements ApiKeyRepository {
    * Rotation, for `MemoryIntegrationCredentialRepository`. Not on the port.
    * Returns the key's prefix, matching what the Postgres adapter reports.
    */
-  setWebhookSecret(id: string, secret: string): string | null {
+  setWebhookSecret(id: string, secret: string, previousExpiresAt: number): string | null {
     for (const [prefix, record] of this.byPrefix) {
       if (record.id === id) {
-        this.byPrefix.set(prefix, { ...record, webhookSecret: secret });
+        this.byPrefix.set(prefix, {
+          ...record,
+          webhookSecretPrevious: record.webhookSecret,
+          webhookSecretPreviousExpiresAt:
+            record.webhookSecret === null ? null : previousExpiresAt,
+          webhookSecret: secret,
+        });
         return prefix;
       }
     }
@@ -611,6 +685,7 @@ export class MemoryApiKeyRepository implements ApiKeyRepository {
 export class MemoryUserRepository implements UserRepository {
   private readonly users = new Map<string, UserRecord>();
   private readonly memberships = new Map<string, MembershipRecord>();
+  private readonly mfa = new Map<string, Omit<UserMfaRecord, "userId" | "enabled">>();
 
   async findById(id: string): Promise<UserRecord | null> {
     return this.users.get(id) ?? null;
@@ -643,6 +718,35 @@ export class MemoryUserRepository implements UserRepository {
   async markEmailVerified(id: string, at: number): Promise<void> {
     const user = this.users.get(id);
     if (user) this.users.set(id, { ...user, emailVerifiedAt: at });
+  }
+
+  async findMfa(userId: string): Promise<UserMfaRecord | null> {
+    const user = this.users.get(userId);
+    if (!user) return null;
+    const stored = this.mfa.get(userId);
+    return {
+      userId,
+      enabled: user.mfaEnabled,
+      secretEncrypted: stored?.secretEncrypted ?? null,
+      pendingSecretEncrypted: stored?.pendingSecretEncrypted ?? null,
+    };
+  }
+
+  async setMfaPendingSecret(userId: string, encrypted: string | null): Promise<void> {
+    const current = this.mfa.get(userId) ?? { secretEncrypted: null, pendingSecretEncrypted: null };
+    this.mfa.set(userId, { ...current, pendingSecretEncrypted: encrypted });
+  }
+
+  async confirmMfa(userId: string, secretEncrypted: string): Promise<void> {
+    const user = this.users.get(userId);
+    if (user) this.users.set(userId, { ...user, mfaEnabled: true });
+    this.mfa.set(userId, { secretEncrypted, pendingSecretEncrypted: null });
+  }
+
+  async disableMfa(userId: string): Promise<void> {
+    const user = this.users.get(userId);
+    if (user) this.users.set(userId, { ...user, mfaEnabled: false });
+    this.mfa.delete(userId);
   }
 
   async findMembership(userId: string, organizationId: string): Promise<MembershipRecord | null> {
@@ -809,9 +913,31 @@ export class MemorySessionRepository implements SessionRepository {
     }
   }
 
-  async markRotated(id: string, rotatedToId: string, at: number): Promise<void> {
+  async revokeAllForUserInOrganization(userId: string, organizationId: string, at: number): Promise<void> {
+    for (const [id, session] of this.byId) {
+      if (session.userId === userId && session.organizationId === organizationId && session.revokedAt === null) {
+        this.byId.set(id, { ...session, revokedAt: at });
+      }
+    }
+  }
+
+  async markRotated(
+    id: string,
+    rotatedToId: string,
+    at: number,
+    successorRefreshToken: string,
+    graceExpiresAt: number,
+  ): Promise<void> {
     const session = this.byId.get(id);
-    if (session) this.byId.set(id, { ...session, rotatedToId, revokedAt: at });
+    if (session) {
+      this.byId.set(id, {
+        ...session,
+        rotatedToId,
+        revokedAt: at,
+        graceRefreshToken: successorRefreshToken,
+        graceExpiresAt,
+      });
+    }
   }
 }
 
@@ -990,6 +1116,18 @@ export class MemoryAccountRepository implements AccountRepository {
 
   async findOrganizationById(id: string): Promise<Organization | null> {
     return this.byId.get(id) ?? null;
+  }
+
+  async updatePlan(organizationId: string, plan: Plan): Promise<void> {
+    const organization = this.byId.get(organizationId);
+    if (!organization) return;
+    const updated = { ...organization, plan };
+    this.byId.set(organizationId, updated);
+    this.bySlug.set(updated.slug, updated);
+  }
+
+  async listOrganizationIds(): Promise<string[]> {
+    return [...this.byId.keys()];
   }
 
   /** Registers a tenant that was not created through this repository. */
@@ -1340,6 +1478,15 @@ export class MemorySimulationRepository implements SimulationRepository {
     this.simulations.set(record.id, record);
     return record;
   }
+
+  async countCreatedBetween(organizationId: string, fromMs: number, toMs: number): Promise<number> {
+    let count = 0;
+    for (const simulation of this.simulations.values()) {
+      if (simulation.organizationId !== organizationId) continue;
+      if (simulation.createdAt >= fromMs && simulation.createdAt < toMs) count += 1;
+    }
+    return count;
+  }
 }
 
 /** Integrations, in memory. Same tenant scoping as the Postgres adapter. */
@@ -1382,6 +1529,12 @@ export class MemoryIntegrationRepository implements IntegrationRepository {
     this.integrations.set(integrationId, { ...integration, lastEventAt: at });
   }
 
+  async listForOutboundWork(): Promise<IntegrationRecord[]> {
+    return [...this.integrations.values()].filter(
+      (integration) => integration.state === "connected" || integration.state === "degraded",
+    );
+  }
+
   async create(draft: IntegrationDraft): Promise<IntegrationCreation> {
     const { integration, apiKey } = draft;
 
@@ -1396,7 +1549,9 @@ export class MemoryIntegrationRepository implements IntegrationRepository {
     );
     if (clash) return { created: false, conflict: "vendor" };
 
-    this.apiKeys.seed({ ...apiKey, lastUsedAt: null, expiresAt: null, revokedAt: null });
+    if (apiKey) {
+      this.apiKeys.seed({ ...apiKey, lastUsedAt: null, expiresAt: null, revokedAt: null });
+    }
 
     const record: IntegrationRecord = { ...integration, mappedProcessIds: [] };
     this.integrations.set(record.id, record);
@@ -1421,6 +1576,25 @@ export class MemoryIntegrationRepository implements IntegrationRepository {
     const integration = this.integrations.get(id);
     if (!integration || integration.organizationId !== organizationId) return null;
     return integration;
+  }
+
+  async findByVendorExternalId(
+    vendor: string,
+    externalId: string,
+  ): Promise<IntegrationRecord | null> {
+    const matches = [...this.integrations.values()].filter(
+      (integration) => integration.vendor === vendor && integration.externalId === externalId,
+    );
+    return (
+      matches.find((integration) => integration.state === "connected" || integration.state === "degraded") ??
+      matches[0] ??
+      null
+    );
+  }
+
+  /** Unscoped by org — credential refresh joins this way. */
+  lookupById(id: string): IntegrationRecord | null {
+    return this.integrations.get(id) ?? null;
   }
 
   async setState(
@@ -1488,7 +1662,7 @@ export class MemoryIntegrationCredentialRepository implements IntegrationCredent
     private readonly apiKeys: MemoryApiKeyRepository,
   ) {}
 
-  async save(integrationId: string, draft: IntegrationCredentialDraft): Promise<void> {
+  async save(integrationId: string, draft: IntegrationCredentialDraft, _at: number): Promise<void> {
     this.credentials.set(integrationId, { integrationId, ...draft });
   }
 
@@ -1500,11 +1674,164 @@ export class MemoryIntegrationCredentialRepository implements IntegrationCredent
     organizationId: string,
     integrationId: string,
     secret: string,
+    previousExpiresAt: number,
   ): Promise<string | null> {
     const integration = await this.integrations.find(organizationId, integrationId);
     if (!integration?.apiKeyId) return null;
 
-    return this.apiKeys.setWebhookSecret(integration.apiKeyId, secret);
+    return this.apiKeys.setWebhookSecret(integration.apiKeyId, secret, previousExpiresAt);
+  }
+
+  async listRefreshable(beforeMs: number): Promise<
+    Array<IntegrationCredentialRecord & { organizationId: string; vendor: string }>
+  > {
+    const rows: Array<IntegrationCredentialRecord & { organizationId: string; vendor: string }> =
+      [];
+
+    for (const credential of this.credentials.values()) {
+      if (credential.refreshToken === null) continue;
+      if (credential.expiresAt !== null && credential.expiresAt > beforeMs) continue;
+
+      const match = this.integrations.lookupById(credential.integrationId);
+      if (!match) continue;
+      if (match.state !== "connected" && match.state !== "degraded") continue;
+
+      rows.push({
+        ...credential,
+        organizationId: match.organizationId,
+        vendor: match.vendor,
+      });
+    }
+
+    return rows;
+  }
+}
+
+@Injectable()
+export class MemoryIntegrationResourceRepository implements IntegrationResourceRepository {
+  private readonly resources = new Map<string, IntegrationResourceRecord>();
+
+  async list(organizationId: string, integrationId: string): Promise<IntegrationResourceRecord[]> {
+    return [...this.resources.values()]
+      .filter(
+        (resource) =>
+          resource.organizationId === organizationId && resource.integrationId === integrationId,
+      )
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  async listSelected(
+    organizationId: string,
+    integrationId: string,
+  ): Promise<IntegrationResourceRecord[]> {
+    return (await this.list(organizationId, integrationId)).filter((resource) => resource.selected);
+  }
+
+  async upsert(record: IntegrationResourceRecord): Promise<IntegrationResourceRecord> {
+    const existing = [...this.resources.values()].find(
+      (resource) =>
+        resource.integrationId === record.integrationId &&
+        resource.externalId === record.externalId,
+    );
+    const stored = existing ? { ...existing, ...record, id: existing.id } : record;
+    this.resources.set(stored.id, stored);
+    return stored;
+  }
+}
+
+@Injectable()
+export class MemoryIntegrationSyncRepository implements IntegrationSyncRepository {
+  private readonly syncs = new Map<string, IntegrationSyncRecord>();
+
+  async create(
+    record: Omit<
+      IntegrationSyncRecord,
+      "status" | "startedAt" | "completedAt" | "recordsProcessed" | "recordsFailed" | "error"
+    > & { status?: IntegrationSyncStatus },
+  ): Promise<IntegrationSyncRecord> {
+    const stored: IntegrationSyncRecord = {
+      ...record,
+      status: record.status ?? "pending",
+      startedAt: null,
+      completedAt: null,
+      recordsProcessed: 0,
+      recordsFailed: 0,
+      error: null,
+    };
+    this.syncs.set(stored.id, stored);
+    return stored;
+  }
+
+  async list(organizationId: string, integrationId: string): Promise<IntegrationSyncRecord[]> {
+    return [...this.syncs.values()]
+      .filter(
+        (sync) => sync.organizationId === organizationId && sync.integrationId === integrationId,
+      )
+      .sort((a, b) => b.createdAt - a.createdAt);
+  }
+
+  async find(organizationId: string, id: string): Promise<IntegrationSyncRecord | null> {
+    const sync = this.syncs.get(id);
+    if (!sync || sync.organizationId !== organizationId) return null;
+    return sync;
+  }
+
+  async listPending(limit: number): Promise<IntegrationSyncRecord[]> {
+    return [...this.syncs.values()]
+      .filter((sync) => sync.status === "pending")
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .slice(0, limit);
+  }
+
+  async latestSucceeded(
+    organizationId: string,
+    integrationId: string,
+    kind: IntegrationSyncKind,
+  ): Promise<IntegrationSyncRecord | null> {
+    return (
+      (await this.list(organizationId, integrationId)).find(
+        (sync) => sync.kind === kind && sync.status === "succeeded",
+      ) ?? null
+    );
+  }
+
+  async markRunning(
+    organizationId: string,
+    id: string,
+    at: number,
+  ): Promise<IntegrationSyncRecord | null> {
+    const sync = await this.find(organizationId, id);
+    if (!sync || sync.status !== "pending") return null;
+    const updated = { ...sync, status: "running" as const, startedAt: at };
+    this.syncs.set(id, updated);
+    return updated;
+  }
+
+  async complete(
+    organizationId: string,
+    id: string,
+    at: number,
+    result: {
+      status: "succeeded" | "failed";
+      cursor: string | null;
+      recordsProcessed: number;
+      recordsFailed: number;
+      error: string | null;
+    },
+  ): Promise<IntegrationSyncRecord | null> {
+    const sync = await this.find(organizationId, id);
+    if (!sync) return null;
+    const updated: IntegrationSyncRecord = {
+      ...sync,
+      status: result.status,
+      cursor: result.cursor,
+      recordsProcessed: result.recordsProcessed,
+      recordsFailed: result.recordsFailed,
+      error: result.error,
+      completedAt: at,
+    };
+    this.syncs.set(id, updated);
+    return updated;
   }
 }
 
@@ -1744,6 +2071,69 @@ export class MemoryPasswordResetRepository implements PasswordResetRepository {
   }
 }
 
+@Injectable()
+export class MemoryMfaChallengeRepository implements MfaChallengeRepository {
+  private readonly byId = new Map<string, MfaChallengeRecord>();
+  private readonly byTokenHash = new Map<string, string>();
+
+  async create(record: MfaChallengeRecord): Promise<void> {
+    this.byId.set(record.id, record);
+    this.byTokenHash.set(record.tokenHash, record.id);
+  }
+
+  async findByTokenHash(tokenHash: string): Promise<MfaChallengeRecord | null> {
+    const id = this.byTokenHash.get(tokenHash);
+    return id ? (this.byId.get(id) ?? null) : null;
+  }
+
+  async consume(id: string, at: number): Promise<void> {
+    const record = this.byId.get(id);
+    if (!record || record.consumedAt !== null) return;
+    this.byId.set(id, { ...record, consumedAt: at });
+  }
+
+  async invalidateOutstanding(userId: string, at: number): Promise<void> {
+    for (const [id, record] of this.byId) {
+      if (record.userId !== userId || record.consumedAt !== null) continue;
+      this.byId.set(id, { ...record, consumedAt: at });
+    }
+  }
+}
+
+@Injectable()
+export class MemoryMfaBackupCodeRepository implements MfaBackupCodeRepository {
+  private readonly codes: Array<{ id: string; userId: string; codeHash: string; createdAt: number; consumedAt: number | null }> =
+    [];
+
+  async replaceUnused(
+    userId: string,
+    incoming: Array<{ id: string; codeHash: string; createdAt: number }>,
+  ): Promise<void> {
+    for (let i = this.codes.length - 1; i >= 0; i -= 1) {
+      const row = this.codes[i]!;
+      if (row.userId === userId && row.consumedAt === null) this.codes.splice(i, 1);
+    }
+    for (const code of incoming) {
+      this.codes.push({ ...code, userId, consumedAt: null });
+    }
+  }
+
+  async consume(userId: string, codeHash: string, at: number): Promise<boolean> {
+    const row = this.codes.find(
+      (code) => code.userId === userId && code.codeHash === codeHash && code.consumedAt === null,
+    );
+    if (!row) return false;
+    row.consumedAt = at;
+    return true;
+  }
+
+  async deleteAll(userId: string): Promise<void> {
+    for (let i = this.codes.length - 1; i >= 0; i -= 1) {
+      if (this.codes[i]!.userId === userId) this.codes.splice(i, 1);
+    }
+  }
+}
+
 /** External identities, in memory. Keyed by provider and provider account id. */
 @Injectable()
 export class MemoryFederatedAccountRepository implements FederatedAccountRepository {
@@ -1785,7 +2175,7 @@ export class MemorySettingsRepository implements SettingsRepository {
     const existing = this.settings.get(organizationId);
     if (existing) return existing;
 
-    const created: OrganizationSettingsRecord = {
+    return {
       organizationId,
       timezone: "UTC",
       defaultCurrency: "EUR",
@@ -1794,16 +2184,23 @@ export class MemorySettingsRepository implements SettingsRepository {
       alertMinimumSeverity: "high",
       requireMfa: false,
       sessionIdleMinutes: 720,
-      updatedAt: Date.now(),
+      allowedCidrs: [],
+      updatedAt: 0,
     };
-
-    this.settings.set(organizationId, created);
-    return created;
   }
 
   async update(
     organizationId: string,
-    changes: Partial<Pick<OrganizationSettingsRecord, "sessionIdleMinutes">>,
+    changes: Partial<
+      Pick<
+        OrganizationSettingsRecord,
+        | "sessionIdleMinutes"
+        | "requireMfa"
+        | "eventRetentionDays"
+        | "signalRetentionDays"
+        | "allowedCidrs"
+      >
+    >,
     at: number,
   ): Promise<OrganizationSettingsRecord> {
     const current = await this.find(organizationId);

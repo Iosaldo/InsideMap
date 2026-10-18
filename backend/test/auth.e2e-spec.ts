@@ -2,6 +2,7 @@ import request from "supertest";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createHarness, eventBody, type Harness } from "./harness";
+import { tokenFromEmail } from "./mail";
 
 /**
  * Route protection, end to end.
@@ -196,7 +197,7 @@ describe("sessions", () => {
     expect(after.status).toBe(401);
   });
 
-  it("rotates refresh tokens and treats reuse as theft", async () => {
+  it("rotates refresh tokens and serves a replay inside the grace window", async () => {
     const person = await harness.createUser();
     const session = await harness.signIn(person.email, person.password);
 
@@ -207,8 +208,31 @@ describe("sessions", () => {
     expect(rotated.status).toBe(200);
     expect(rotated.body.data.refreshToken).not.toBe(session.refreshToken);
 
-    // Presenting the spent token means two copies exist. Both are assumed
-    // compromised, so the new one dies with it.
+    // Two console instances sharing a cookie spend the same token milliseconds
+    // apart. That is a retry, not theft: they must get the same successor.
+    const replay = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/refresh`)
+      .send({ refreshToken: session.refreshToken });
+    expect(replay.status).toBe(200);
+    expect(replay.body.data.refreshToken).toBe(rotated.body.data.refreshToken);
+
+    const afterReuse = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/refresh`)
+      .send({ refreshToken: rotated.body.data.refreshToken as string });
+    expect(afterReuse.status).toBe(200);
+  });
+
+  it("treats refresh reuse after the grace window as theft", async () => {
+    const person = await harness.createUser();
+    const session = await harness.signIn(person.email, person.password);
+
+    const rotated = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/refresh`)
+      .send({ refreshToken: session.refreshToken });
+    expect(rotated.status).toBe(200);
+
+    harness.advanceClock(25_000);
+
     const replay = await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/refresh`)
       .send({ refreshToken: session.refreshToken });
@@ -245,7 +269,7 @@ describe("sessions", () => {
 });
 
 describe("signup", () => {
-  it("creates a tenant and lands the person inside it", async () => {
+  it("creates a tenant and does not issue a session", async () => {
     const response = await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/signup`)
       .send({
@@ -256,28 +280,33 @@ describe("signup", () => {
       })
       .expect(201);
 
-    const { profile, organization, apiKey, webhookSecret, accessToken } = response.body.data;
+    const { profile, organization, apiKey, webhookSecret } = response.body.data;
 
+    expect(response.body.data.status).toBe("email_verification_required");
+    expect(response.body.data.accessToken).toBeUndefined();
+    expect(response.body.data.refreshToken).toBeUndefined();
     expect(organization.slug).toBe("contoso-logistics");
     expect(profile.role).toBe("owner");
     expect(profile.organizationId).toBe(organization.id);
+    expect(profile.user.emailVerified).toBe(false);
 
     // The tenant's first credential, returned once.
     expect(apiKey.plaintext).toMatch(/^iok_/);
     expect(webhookSecret).toMatch(/^whsec_/);
 
-    // The session works immediately — no second sign-in to prove the password
-    // that was just chosen.
+    const session = await verifyThenLogin("dana@contoso.test", "correct-horse-battery-staple");
     const me = await request(harness.app.getHttpServer())
       .get(`${BASE}/auth/me`)
-      .set("Authorization", `Bearer ${accessToken}`)
+      .set("Authorization", `Bearer ${session.body.data.accessToken}`)
       .expect(200);
     expect(me.body.data.user.email).toBe("dana@contoso.test");
+    expect(me.body.data.user.emailVerified).toBe(true);
     expect(me.body.data.permissions).toContain("billing.manage");
+    expect(me.body.data.permissions).toContain("security.manage");
   });
 
   it("keeps a new tenant's data out of every other tenant", async () => {
-    const signup = await request(harness.app.getHttpServer())
+    await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/signup`)
       .send({
         organizationName: "Isolated Industries",
@@ -287,10 +316,12 @@ describe("signup", () => {
       })
       .expect(201);
 
+    const session = await verifyThenLogin("dana@isolated.test", "correct-horse-battery-staple");
+
     // The harness tenant has signals; this brand-new one must see none of them.
     const signals = await request(harness.app.getHttpServer())
       .get(`${BASE}/signals`)
-      .set("Authorization", `Bearer ${signup.body.data.accessToken}`)
+      .set("Authorization", `Bearer ${session.body.data.accessToken}`)
       .expect(200);
 
     expect(signals.body.data).toEqual([]);
@@ -376,7 +407,7 @@ describe("signup", () => {
     expect(JSON.stringify(response.body)).not.toContain("correct-horse-battery-staple");
   });
 
-  it("issues a verification link, and the account works before it is used", async () => {
+  it("issues a verification link, and login refuses a session until it is used", async () => {
     const response = await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/signup`)
       .send({
@@ -387,25 +418,33 @@ describe("signup", () => {
       })
       .expect(201);
 
-    const { accessToken, emailVerification } = response.body.data;
-    expect(emailVerification.token).toBeTypeOf("string");
+    const { emailVerification } = response.body.data;
+    expect(emailVerification.token).toBeUndefined();
+    expect(emailVerification.delivered).toBe(false);
+    expect(JSON.stringify(response.body)).not.toMatch(/Use this token/);
+    expect(response.body.data.accessToken).toBeUndefined();
 
-    // Unverified is a recorded state, not a locked door: a new tenant that
-    // cannot open its own console until a link is clicked — with no email to
-    // deliver that link — would simply be unusable.
-    await request(harness.app.getHttpServer())
-      .get(`${BASE}/signals`)
-      .set("Authorization", `Bearer ${accessToken}`)
+    const login = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/login`)
+      .send({ email: "dana@unverified.test", password: "correct-horse-battery-staple" })
       .expect(200);
 
-    await request(harness.app.getHttpServer())
-      .post(`${BASE}/auth/verify-email`)
-      .send({ token: emailVerification.token })
+    expect(login.body.data.status).toBe("email_verification_required");
+    expect(login.body.data.accessToken).toBeUndefined();
+
+    const token = tokenFromEmail(harness.lastOutboundEmail());
+    await request(harness.app.getHttpServer()).post(`${BASE}/auth/verify-email`).send({ token }).expect(200);
+
+    const session = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/login`)
+      .send({ email: "dana@unverified.test", password: "correct-horse-battery-staple" })
       .expect(200);
+    expect(session.body.data.status).toBe("authenticated");
+    expect(session.body.data.accessToken).toBeTypeOf("string");
   });
 
-  it("reissues a link, and the replaced one stops working", async () => {
-    const signup = await request(harness.app.getHttpServer())
+  it("reissues a link on login, and the replaced one stops working", async () => {
+    await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/signup`)
       .send({
         organizationName: "Reissue Co",
@@ -415,14 +454,14 @@ describe("signup", () => {
       })
       .expect(201);
 
-    const first = signup.body.data.emailVerification.token as string;
+    const first = tokenFromEmail(harness.lastOutboundEmail());
 
-    const reissued = await request(harness.app.getHttpServer())
-      .post(`${BASE}/auth/verification-link`)
-      .set("Authorization", `Bearer ${signup.body.data.accessToken}`)
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/login`)
+      .send({ email: "dana@reissue.test", password: "correct-horse-battery-staple" })
       .expect(200);
 
-    const second = reissued.body.data.token as string;
+    const second = tokenFromEmail(harness.lastOutboundEmail());
     expect(second).not.toBe(first);
 
     // The old link must die with the new one's issue, or a link pasted into a
@@ -438,3 +477,66 @@ describe("signup", () => {
       .expect(200);
   });
 });
+
+describe("email verification gate", () => {
+  it("lets leftover unverified sessions reach me, reissue and logout, not the console", async () => {
+    const person = await harness.createUser({
+      email: "leftover@example.test",
+      verified: false,
+      role: "operator",
+    });
+    const leftover = await harness.issueSession(person.userId);
+
+    const blocked = await request(harness.app.getHttpServer())
+      .get(`${BASE}/signals`)
+      .set("Authorization", `Bearer ${leftover.accessToken}`)
+      .expect(403);
+    expect(blocked.body.error.code).toBe("email_not_verified");
+
+    await request(harness.app.getHttpServer())
+      .get(`${BASE}/auth/me`)
+      .set("Authorization", `Bearer ${leftover.accessToken}`)
+      .expect(200);
+
+    const reissued = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/verification-link`)
+      .set("Authorization", `Bearer ${leftover.accessToken}`)
+      .expect(200);
+    expect(reissued.body.data.token).toBeUndefined();
+    expect(tokenFromEmail(harness.lastOutboundEmail())).toBeTruthy();
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/logout`)
+      .set("Authorization", `Bearer ${leftover.accessToken}`)
+      .expect(204);
+  });
+
+  it("does not gate ingest API keys on the owner's verification", async () => {
+    const person = await harness.createUser({ verified: false, role: "owner" });
+    void person;
+
+    const response = await request(harness.app.getHttpServer())
+      .post(`${BASE}/events`)
+      .set("X-API-Key", harness.apiKey)
+      .send(eventBody());
+
+    expect(response.status).toBe(202);
+  });
+
+  it("refuses to refresh an unverified session", async () => {
+    const person = await harness.createUser({ verified: false, role: "operator" });
+    const leftover = await harness.issueSession(person.userId);
+
+    const response = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/refresh`)
+      .send({ refreshToken: leftover.refreshToken })
+      .expect(401);
+    expect(response.body.error.code).toBe("unauthenticated");
+  });
+});
+
+async function verifyThenLogin(email: string, password: string) {
+  const token = tokenFromEmail(harness.lastOutboundEmail());
+  await request(harness.app.getHttpServer()).post(`${BASE}/auth/verify-email`).send({ token }).expect(200);
+  return request(harness.app.getHttpServer()).post(`${BASE}/auth/login`).send({ email, password }).expect(200);
+}

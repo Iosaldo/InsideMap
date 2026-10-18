@@ -45,6 +45,9 @@ export interface Integration {
   errorRatePct: number | null;
   ingestLagSeconds: number | null;
   mappedProcesses: string[];
+  authType: "oauth" | "github_app" | "api_key" | "connection" | "webhook_handover";
+  lastSyncAt: number | null;
+  capabilities: { sync: boolean };
   /** Non-secret provider configuration. Credentials are never returned. */
   settings: Record<string, unknown>;
 }
@@ -91,6 +94,7 @@ export interface SessionProfile extends Actor {
   organization: Organization | null;
   team: string | null;
   mfaEnabled: boolean;
+  emailVerified: boolean;
   permissions: PermissionKey[];
 }
 
@@ -105,6 +109,7 @@ export type PermissionKey =
   | "integrations.manage"
   | "members.manage"
   | "billing.manage"
+  | "security.manage"
   | "audit.view"
   | "api-keys.manage";
 
@@ -183,7 +188,7 @@ export interface Webhook {
   /** Human label, so a list of URLs is readable. Defaults to the host. */
   name: string;
   format: WebhookFormat;
-  url: string;
+  urlHost: string;
   events: string[];
   state: "active" | "paused" | "failing";
   lastDeliveryAt: number | null;

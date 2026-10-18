@@ -1,51 +1,39 @@
-import { CanActivate, Inject, Injectable, type ExecutionContext } from "@nestjs/common";
+import { Inject, Injectable, type ExecutionContext, CanActivate } from "@nestjs/common";
 
 import { AppError } from "../errors/app-error";
 import { AppConfigService } from "../../config/config.service";
-import { CLOCK, type Clock } from "../../ports";
+import { RATE_LIMITER, type RateLimiter } from "../../ports";
 import type { AuthenticatedRequest } from "../../modules/auth/tenant-context";
 
 /**
  * Rate limiting for the endpoints that have no tenant yet.
  *
  * `RateLimitGuard` keys on the organization, which is exactly what sign-in,
- * signup and verification do not have — they run before a credential exists, so
- * that guard has nothing to count and lets everything through. The result was a
- * gap in the obvious place: unlimited password guesses, and unlimited account
- * creation.
+ * signup, OAuth callbacks and unsigned webhooks do not have. This one keys on
+ * the client address.
  *
- * This one keys on the client address instead. That is a weaker key — a NAT
- * shares one, and an attacker with addresses to spare evades it — but the point
- * is not to make abuse impossible, it is to make a script that tries ten
- * thousand passwords stop being free. Anything stronger belongs at the edge,
- * where the real client address is actually known.
+ * Counters live on `RATE_LIMITER` (Redis when the stream driver is Redis) so N
+ * replicas share one budget. A Redis blip fails closed: a 503 is better than
+ * multiplying the budget by the replica count.
  */
 
 const WINDOW_MS = 60_000;
 
-/** Bounds memory under a burst of distinct addresses. */
-const MAX_TRACKED_CLIENTS = 20_000;
-
-interface Window {
-  count: number;
-  resetAt: number;
-}
-
 @Injectable()
 export class PublicRateLimitGuard implements CanActivate {
-  private readonly windows = new Map<string, Window>();
-
   constructor(
     private readonly config: AppConfigService,
-    @Inject(CLOCK) private readonly clock: Clock,
+    @Inject(RATE_LIMITER) private readonly limiter: RateLimiter,
   ) {}
 
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     if (context.getType() !== "http") return true;
 
     const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
-    const limit = this.config.get("AUTH_RATE_LIMIT_PER_MINUTE");
-    const now = this.clock.now();
+    const path = request.path ?? "";
+    const limit = path.endsWith("/accounts")
+      ? this.config.get("ACCOUNTS_RATE_LIMIT_PER_MINUTE")
+      : this.config.get("AUTH_RATE_LIMIT_PER_MINUTE");
 
     /**
      * `req.ip` honours Express's `trust proxy`, which is off unless a
@@ -53,27 +41,19 @@ export class PublicRateLimitGuard implements CanActivate {
      * any caller pick their own key and opt out of the limit entirely — which
      * is worse than not having one, because it looks like protection.
      */
-    const key = `${request.ip ?? "unknown"}|${request.path}`;
-    const existing = this.windows.get(key);
+    const key = `${request.ip ?? "unknown"}|${path}`;
 
-    if (!existing || existing.resetAt <= now) {
-      this.evictIfNeeded(now);
-      this.windows.set(key, { count: 1, resetAt: now + WINDOW_MS });
-      return true;
+    let result;
+    try {
+      result = await this.limiter.hit(key, limit, WINDOW_MS);
+    } catch {
+      throw AppError.dependencyUnavailable("Rate limiter is unavailable.");
     }
 
-    if (existing.count >= limit) {
-      throw AppError.rateLimited(Math.max(1, Math.ceil((existing.resetAt - now) / 1000)));
+    if (!result.allowed) {
+      throw AppError.rateLimited(result.retryAfterSeconds);
     }
 
-    existing.count += 1;
     return true;
-  }
-
-  private evictIfNeeded(now: number): void {
-    if (this.windows.size < MAX_TRACKED_CLIENTS) return;
-    for (const [key, window] of this.windows) {
-      if (window.resetAt <= now) this.windows.delete(key);
-    }
   }
 }

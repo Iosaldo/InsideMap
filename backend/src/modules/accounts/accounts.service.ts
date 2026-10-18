@@ -7,14 +7,17 @@ import { ApiKeyService } from "../auth/api-key.service";
 import { PasswordService } from "../auth/password.service";
 import { AppError } from "../../common/errors/app-error";
 import type { Organization } from "../../domain/accounts/account";
+import { BillingService } from "../billing/billing.service";
 import {
   ACCOUNT_REPOSITORY,
   CLOCK,
+  EMAIL_SENDER,
   EMAIL_VERIFICATION_REPOSITORY,
   ID_GENERATOR,
   USER_REPOSITORY,
   type AccountRepository,
   type Clock,
+  type EmailSender,
   type EmailVerificationRepository,
   type IdGenerator,
   type UserRepository,
@@ -72,14 +75,13 @@ export interface CreatedAccount {
    */
   webhookSecret: string;
   /**
-   * One-time link proving the owner controls the address.
+   * Whether a verification message was handed to the mailer.
    *
-   * Returned rather than emailed because there is no email infrastructure yet.
-   * Saying so in the type is the honest version: a field named `verificationUrl`
-   * that the caller must deliver cannot be mistaken for a message that was sent.
+   * The token itself never appears here. Tests read it from the captured
+   * outbound message; a person reads it from their inbox.
    */
   emailVerification: {
-    token: string;
+    delivered: boolean;
     expiresAt: number;
   };
 }
@@ -94,9 +96,11 @@ export class AccountsService {
     @Inject(ACCOUNT_REPOSITORY) private readonly accounts: AccountRepository,
     @Inject(EMAIL_VERIFICATION_REPOSITORY)
     private readonly verifications: EmailVerificationRepository,
+    @Inject(EMAIL_SENDER) private readonly email: EmailSender,
     @Inject(USER_REPOSITORY) private readonly users: UserRepository,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
     @Inject(CLOCK) private readonly clock: Clock,
+    private readonly billing: BillingService,
   ) {}
 
   async create(request: CreateAccountRequest): Promise<CreatedAccount> {
@@ -147,6 +151,8 @@ export class AccountsService {
       throw AppError.slugTaken(organization.slug);
     }
 
+    await this.billing.ensureDefaultSubscription(organization.id, organization.plan);
+
     const verification = await this.issueVerification(owner.userId, owner.email, now);
 
     // Identifiers only. The key and the webhook secret are on their way to the
@@ -193,7 +199,7 @@ export class AccountsService {
     userId: string,
     email: string,
     now: number,
-  ): Promise<{ token: string; expiresAt: number }> {
+  ): Promise<{ delivered: boolean; expiresAt: number }> {
     await this.verifications.invalidateOutstanding(userId, now);
 
     const token = randomBytes(32).toString("base64url");
@@ -210,7 +216,16 @@ export class AccountsService {
       consumedAt: null,
     });
 
-    return { token, expiresAt };
+    const delivery = await this.email.send({
+      to: email,
+      subject: "Verify your InsideMap address",
+      body:
+        `Confirm this address for your InsideMap account.\n\n` +
+        `Use this token within 24 hours: ${token}\n\n` +
+        `If you did not create an account, you can ignore this.`,
+    });
+
+    return { delivered: delivery.delivered, expiresAt };
   }
 
   /**

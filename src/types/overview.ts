@@ -1,4 +1,8 @@
 import type { Metric, Money, Severity, TimeSeriesPoint, UnknownReason } from "./common";
+import type { EventBucket } from "./event";
+import type { ProcessSummary } from "./process";
+import type { Recommendation } from "./recommendation";
+import type { Signal } from "./signal";
 
 export interface OperationalHealth {
   /**
@@ -50,4 +54,24 @@ export interface OverviewSnapshot {
   kpis: Metric[];
   health: OperationalHealth;
   risks: EmergingRisk[];
+}
+
+export interface DashboardKpi {
+  key: string;
+  label: string;
+  value: number | null;
+  unit: "count" | "percent" | "score";
+  polarity: "higher-is-better" | "lower-is-better" | "neutral";
+  status?: "unknown";
+  reason?: UnknownReason;
+}
+
+export interface DashboardOverview {
+  health: OperationalHealth;
+  kpis: DashboardKpi[];
+  volume: EventBucket[];
+  risks: EmergingRisk[];
+  processes: ProcessSummary[];
+  recentSignals: Signal[];
+  recommendations: Recommendation[];
 }

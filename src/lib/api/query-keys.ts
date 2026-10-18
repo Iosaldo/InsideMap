@@ -19,6 +19,7 @@ export const queryKeys = {
     health: () => [...queryKeys.overview.all, "health"] as const,
     risks: () => [...queryKeys.overview.all, "risks"] as const,
     volume: () => [...queryKeys.overview.all, "volume"] as const,
+    dashboard: () => [...queryKeys.overview.all, "dashboard"] as const,
   },
   processes: {
     all: ["processes"] as const,
@@ -72,6 +73,7 @@ export const queryKeys = {
     apiKeys: () => [...queryKeys.organization.all, "api-keys"] as const,
     webhooks: () => [...queryKeys.organization.all, "webhooks"] as const,
     settings: () => [...queryKeys.organization.all, "settings"] as const,
+    billing: () => [...queryKeys.organization.all, "billing"] as const,
   },
   search: (query: string) => ["search", query] as const,
 } as const;

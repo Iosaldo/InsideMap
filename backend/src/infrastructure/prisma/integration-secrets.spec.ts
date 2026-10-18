@@ -45,7 +45,9 @@ function stubPrisma() {
     },
     integration: {
       create: async ({ data }: { data: Record<string, unknown> }) => ({ ...data, processes: [] }),
-      findFirst: async () => ({ apiKey: { id: "key_1", prefix: "pfx_1" } }),
+      findFirst: async () => ({
+        apiKey: { id: "key_1", prefix: "pfx_1", webhookSecret: "v1.existing-ciphertext" },
+      }),
     },
     integrationCredential: {
       upsert: async ({ create }: { create: Record<string, unknown> }) => {
@@ -72,6 +74,7 @@ describe("integration secrets at rest", () => {
         vendor: "github",
         category: "development",
         state: "connected",
+        authType: "oauth",
         description: null,
         externalId: null,
         apiKeyId: "key_1",
@@ -116,9 +119,16 @@ describe("integration secrets at rest", () => {
 
     // Rotation hands back the public handle in the delivery URL, so registering
     // a webhook needs no second query — and no read path for the old secret.
-    const prefix = await repository.rotateWebhookSecret("org_1", "int_1", "fresh-secret");
+    const prefix = await repository.rotateWebhookSecret(
+      "org_1",
+      "int_1",
+      "fresh-secret",
+      Date.now() + 86_400_000,
+    );
 
     expect(prefix).toBe("pfx_1");
     expect(String(written["apiKeyUpdate"]?.["webhookSecret"])).toMatch(/^v1\./);
+    expect(written["apiKeyUpdate"]?.["webhookSecretPrevious"]).toBe("v1.existing-ciphertext");
+    expect(written["apiKeyUpdate"]?.["webhookSecretPreviousExpiresAt"]).toBeInstanceOf(Date);
   });
 });

@@ -18,6 +18,19 @@ means nothing instead of believing it worked.
 Cross-tenant reads return **404, never 403**. A 403 would confirm that the
 resource exists, which is exactly the fact being protected.
 
+Postgres row-level security is a second check on the same rule. Tenant tables
+have `FORCE ROW LEVEL SECURITY`: a query with no scope returns no rows, and an
+insert whose `organizationId` does not match the scope is rejected. The API sets
+`app.organization_id` inside the same transaction as the query, because a pooled
+connection (PgBouncer transaction mode) does not keep a session setting. A few
+lookups run before a tenant is known — an API key prefix, a refresh token, a
+verified Stripe webhook, a worker listing every organization — and those set
+`app.rls_bypass` for that statement only. `users` and the one-time token tables
+stay without policies, because they are resolved by email or secret hash before
+any organization is chosen. The database role must not be a superuser and must
+not have `BYPASSRLS`; the API logs a warning at startup when it is, because
+those roles ignore policies even when they are forced.
+
 ## Credentials
 
 **API keys** are `iok_<prefix>_<secret>`. The prefix is a non-secret lookup
@@ -98,7 +111,11 @@ event cannot collide and one tenant's delivery cannot suppress another's.
 
 Payloads are redacted **at normalization, before storage**. A secret that arrives
 in a webhook body is never written down; removing it later would still leave it
-in the write-ahead log. Redaction is key-pattern based and errs toward
+in the write-ahead log. Secret-bearing keys (`token`, `password`, `api_key`, …)
+are always stripped. Identity fields (email, address, phone, Stripe
+`billing_details` / `shipping`) and Slack `event.text` are dropped by default —
+`SENSITIVE`, not `SECRET`, and off until a connector setting opts them in. A
+fuller per-field taxonomy is still outstanding. Redaction errs toward
 over-redaction — a key named `tokens` has its entire subtree removed rather than
 being walked into. Losing a payload field costs debugging convenience; keeping
 one costs a credential in the database.
@@ -230,52 +247,67 @@ Redeeming a token **revokes every session the account holds**. A reset is usuall
 a response to a compromise, and leaving the attacker's session alive would defeat
 the point of the reset.
 
+## Multi-factor authentication
+
+TOTP (RFC 6238, SHA-1, 6 digits, 30-second steps) plus hashed backup codes. A
+correct password is not a session when the account has a factor: login returns a
+five-minute challenge token, and `POST /auth/mfa/verify` is what issues the
+session. The TOTP secret is encrypted at rest with `ENCRYPTION_KEY`; backup codes
+are SHA-256 digests, like every other one-time token.
+
+`organization_settings.requireMfa` is enforced at sign-in. An account without a
+factor must enrol before a session exists. The person turning the setting on
+must already have MFA, otherwise they would lock themselves out of the control
+that turns it off.
+
 ## Known gaps
 
 Stated plainly rather than left to be discovered:
 
-- **Rate limiting is per-process.** With N replicas the effective limit is N
-  times the configured one. It needs to move to a Redis counter before
-  horizontal scaling; the interface does not change.
-- **No MFA.** `users.mfaEnabled` and `organization_settings.requireMfa` are
-  modelled and neither is enforced yet; a second factor is not part of the
-  sign-in flow.
-- **No email delivery.** `NoopEmailSender` reports `delivered: false` and callers
-  fall back to returning the verification or reset link in the response for the
-  console to display. Nothing claims a message was sent that was not — but every
-  flow depending on delivery works differently from how it eventually should, and
-  a link in an API response is not a link in an inbox. Replacing the sender is
-  one line in `InfrastructureModule`.
-- **Email verification is not enforced.** An unverified address is recorded, not
-  blocked: with no way to deliver a link, gating the console behind one would
-  make a new tenant unusable. Enforcement belongs with the mail service.
-- **OAuth is not reachable from the console.** Both legs are implemented and
-  tested, but no sign-in button starts a round trip and the callback URL the API
-  builds is not on the console proxy's allowlist. Nothing is exposed by this —
-  the flow simply does not run.
-- **Public rate limiting is per-process and keyed by client address.**
-  `AUTH_RATE_LIMIT_PER_MINUTE` bounds sign-in, signup, verification and password
-  reset, which the tenant-keyed limiter could not: it runs after authentication
-  and has nothing to count before one exists. The key is weak by nature — a NAT
-  shares one and an attacker with addresses to spare evades it — and with N
-  replicas the effective limit is N times the configured one. It makes abuse cost
-  something; it does not make it impossible. Anything stronger belongs at the
-  edge, where the real client address is known.
+- **Email verification is enforced on console sessions.** Signup and unverified
+  login return `email_verification_required` and no tokens. Leftover sessions
+  may call `/auth/me`, `/auth/verification-link` and `/auth/logout`; everything
+  else is `403 email_not_verified`. API keys are not gated on this — collectors
+  are not people. Redeeming a password-reset link, or linking a provider that
+  asserted `emailVerified`, counts as proof of the inbox.
+- **GitHub sign-in does not create InsideMap accounts.** The console offers
+  the button; the API links a verified GitHub email to an existing seat of any
+  role. An unknown address is `no_account`. Google is the same linking rule.
+  The callback lives on the API host (`PUBLIC_API_URL`), not the console proxy,
+  because the proxy requires a session and this route exists to produce one.
+- **Public rate limiting is keyed by client address.**
+  `AUTH_RATE_LIMIT_PER_MINUTE` bounds sign-in, signup, verification, password
+  reset, refresh and OAuth start. `ACCOUNTS_RATE_LIMIT_PER_MINUTE` is a tighter
+  IP bucket for provisioning. Counters live in Redis when `STREAM_DRIVER=redis`,
+  so replicas share one budget. The key is still weak by nature — a NAT shares
+  one and an attacker with addresses to spare evades it. Anything stronger
+  belongs at the edge, where the real client address is known. Ingest fails
+  closed if Redis is down; public auth falls back to an in-process map so a
+  Redis blip does not freeze login. Ingest's per-minute budget is
+  `min(INGEST_RATE_LIMIT_PER_MINUTE, plan.eventsPerMinute)`; seats, integrations
+  and retention are the same entitlement map. SSO/SCIM `can()` is false below
+  enterprise; those features are not built yet (WP-5.2 / 5.3).
 - **Signup discloses whether an address is registered.** Unavoidably: an endpoint
   that creates accounts must either create one or refuse, and a uniform answer
   would mean silently doing neither. Sign-in and password reset stay uniform,
   which is where the disclosure would actually be worth something to someone
   probing.
-- **Webhook secret rotation** has no dual-secret grace period, so rotating one
-  requires brief coordination with the provider.
-- **Only one organization setting is enforced.** `PATCH /settings` accepts
-  `sessionIdleMinutes` and strips everything else, deliberately: a value nothing
-  honours must not reach the database, where it would later read as a control
-  that was configured. `requireMfa` is the notable one that looks like a security
-  control and is not one yet.
-- **The Postgres and Redis adapters are not covered by automated tests.** The
-  migration and the schema have been applied and exercised against a real
-  PostgreSQL 16 — sign-in, session revocation and audit writes were verified
-  end to end through the compiled API — but that run is manual and not part of
-  the suite. The in-memory adapters, which implement identical semantics, are
-  fully covered.
+- **Webhook secret rotation** keeps the previous inbound secret valid for
+  `WEBHOOK_SECRET_GRACE_HOURS` (default 24h) so a provider still signing with
+  the old value is not dropped mid-switch.
+- **Slack inbound** uses the Events API app Signing Secret and
+  `POST /webhooks/slack`, routed by `team_id`. Do not verify Slack deliveries
+  with the InsightOS or per-integration HMAC schemes.
+- **IP allowlists bind console sessions and first-party API keys.** Empty means
+  unrestricted. A missing client address against a non-empty list is a refusal.
+  Inbound provider webhooks skip this check — they authenticate by HMAC and
+  arrive from ranges the customer cannot list. `PATCH /settings` is
+  `security.manage` (owner), not `members.manage`.
+- **SSO, SCIM and WebAuthn are not built.** `EntitlementsService.can(org, "sso"|"scim")`
+  is true on enterprise; the protocol surfaces are not.
+- **The Postgres adapters are not covered by automated tests.** Redis stream
+  reclaim and poison-message dead-lettering run in CI against Redis 7 when
+  `REDIS_URL` is set. The rest of the suite uses in-memory adapters, which
+  implement identical semantics. Postgres has been exercised manually against a
+  real PostgreSQL — sign-in, session revocation and audit writes — but that run
+  is not part of the suite.

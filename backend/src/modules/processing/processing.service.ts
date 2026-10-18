@@ -1,12 +1,14 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 
 import { DetectionEngine, type ImpactBasis } from "../../domain/detection/engine";
+import { runWithRls } from "../../infrastructure/prisma/rls-context";
 import { buildDetectionWindow } from "../../domain/detection/window";
 import { scopeLabelFor } from "../../domain/processes/correlation";
 import {
   BASELINE_STORE,
   CLOCK,
   CONDITION_STORE,
+  DETECTION_WINDOW_EVENT_LIMIT,
   EVENT_REPOSITORY,
   PROCESS_CONFIG_REPOSITORY,
   SIGNAL_REPOSITORY,
@@ -160,6 +162,10 @@ export class ProcessingService {
   }
 
   async handle(message: EventQueuedMessage): Promise<ProcessingOutcome> {
+    return runWithRls({ organizationId: message.organizationId }, () => this.handleInScope(message));
+  }
+
+  private async handleInScope(message: EventQueuedMessage): Promise<ProcessingOutcome> {
     const event = await this.events.findById(message.organizationId, message.eventId);
 
     if (!event) {
@@ -200,6 +206,13 @@ export class ProcessingService {
       now,
       processId,
     );
+
+    if (events.length >= DETECTION_WINDOW_EVENT_LIMIT) {
+      this.logger.warn(
+        { organizationId, scopeKey, count: events.length, cap: DETECTION_WINDOW_EVENT_LIMIT },
+        "Detection window truncated to the most recent events",
+      );
+    }
 
     if (events.length === 0) {
       return { evaluated: false, signalsWritten: 0, signalsResolved: 0 };

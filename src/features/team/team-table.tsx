@@ -29,7 +29,13 @@ import {
   TableWrapper,
 } from "@/components/ui/table";
 import { useAppState } from "@/hooks/use-app-state";
-import { useChangeMemberRole, useMembers, useRemoveMember } from "@/hooks/use-insight-queries";
+import {
+  useChangeMemberRole,
+  useCurrentUser,
+  useMembers,
+  useRemoveMember,
+  useResetMemberMfa,
+} from "@/hooks/use-insight-queries";
 import { Can } from "@/components/common/can";
 import { ConfirmDialog } from "@/components/common/confirm-dialog";
 import { ApiError } from "@/lib/api/client";
@@ -66,11 +72,14 @@ export function TeamTable() {
   const [statuses, setStatuses] = useState<TeamMember["status"][]>([]);
 
   const { data, isLoading, error, refetch } = useMembers({ search, roles, statuses });
+  const { data: currentUser } = useCurrentUser();
   const changeRole = useChangeMemberRole();
   const removeMember = useRemoveMember();
+  const resetMfa = useResetMemberMfa();
 
   /** The member a revocation is being confirmed for, or null. */
   const [removing, setRemoving] = useState<TeamMember | null>(null);
+  const [resetting, setResetting] = useState<TeamMember | null>(null);
 
   const hasFilters = search !== "" || roles.length > 0 || statuses.length > 0;
   const reset = () => {
@@ -214,10 +223,9 @@ export function TeamTable() {
                         </DropdownMenuTrigger>
                         <DropdownMenuContent>
                           {/*
-                            Every role except the one they already hold. Nothing
-                            about MFA appears here: the product has no
-                            enrolment flow, and a "Reset MFA" item that only
-                            raised a toast is a control that does not exist.
+                            Role changes, then MFA reset for an account that
+                            actually has a factor, then revoke. Resetting your
+                            own MFA belongs in security settings.
                           */}
                           <DropdownMenuLabel>Change role</DropdownMenuLabel>
                           {ROLE_OPTIONS.map((option) => (
@@ -244,6 +252,11 @@ export function TeamTable() {
                               {option.label}
                             </DropdownMenuItem>
                           ))}
+                          {member.mfaEnabled && member.id !== currentUser?.id && (
+                            <DropdownMenuItem onSelect={() => setResetting(member)}>
+                              Reset MFA
+                            </DropdownMenuItem>
+                          )}
                           <DropdownMenuSeparator />
                           <DropdownMenuItem destructive onSelect={() => setRemoving(member)}>
                             Revoke access
@@ -285,6 +298,24 @@ export function TeamTable() {
           if (!removing) return;
           await removeMember.mutateAsync(removing.id);
           toast.success(`${removing.name} no longer has access`);
+        }}
+      />
+      <ConfirmDialog
+        open={resetting !== null}
+        onOpenChange={(open) => !open && setResetting(null)}
+        title={`Reset MFA for ${resetting?.name ?? ""}?`}
+        confirmLabel="Reset MFA"
+        consequence={
+          <>
+            Their authenticator and backup codes stop working. Sessions they
+            hold in this organization are signed out. The next sign-in asks
+            them to enrol a new factor if the organization requires one.
+          </>
+        }
+        onConfirm={async () => {
+          if (!resetting) return;
+          await resetMfa.mutateAsync(resetting.id);
+          toast.success(`MFA cleared for ${resetting.name}`);
         }}
       />
     </div>

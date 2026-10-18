@@ -46,17 +46,10 @@ const RESET_TTL_MS = 60 * 60 * 1000;
 
 export interface ForgotPasswordResult {
   /**
-   * The token, when it could not be delivered.
-   *
-   * Present only while no email provider is configured — the same compromise
-   * `AccountsService` already makes for verification links. It is surfaced so
-   * the flow is usable rather than a dead end, and its presence in a response is
-   * the visible reminder that delivery is still unimplemented. With a provider
-   * configured this is absent and the token never leaves the server.
+   * Whether this deployment has a mailer, not whether this address received
+   * anything. Known and unknown addresses get the same value, so the flag cannot
+   * be used to enumerate customers.
    */
-  token?: string;
-  expiresAt?: number;
-  /** False while no provider is configured. Never claimed falsely. */
   delivered: boolean;
 }
 
@@ -99,7 +92,7 @@ export class PasswordResetService {
       });
 
       // Deliberately the same shape as success. The caller learns nothing.
-      return { delivered: false };
+      return { delivered: this.email.configured };
     }
 
     // Only the newest link works. A link sitting in an old inbox — or in an
@@ -131,7 +124,7 @@ export class PasswordResetService {
       at: now,
     });
 
-    const delivery = await this.email.send({
+    await this.email.send({
       to: user.email,
       subject: "Reset your InsideMap password",
       body:
@@ -140,15 +133,7 @@ export class PasswordResetService {
         `If it was not you, nothing has changed and you can ignore this.`,
     });
 
-    if (delivery.delivered) return { delivered: true };
-
-    // No provider configured. The token is returned so the flow works at all,
-    // exactly as signup already does with its verification link.
-    this.logger.warn(
-      `Password reset for ${user.email} could not be delivered (${delivery.reason ?? "unknown"}); returning the token to the caller.`,
-    );
-
-    return { token, expiresAt, delivered: false };
+    return { delivered: this.email.configured };
   }
 
   /**
@@ -178,6 +163,10 @@ export class PasswordResetService {
     const passwordHash = await this.passwords.hash(newPassword);
 
     await this.resets.consume({ id: record.id, userId: user.id, passwordHash, at: now });
+
+    // Presenting the emailed token proved inbox control — the same bar as
+    // clicking a verification link. Invitees set their first password this way.
+    await this.users.markEmailVerified(user.id, now);
 
     await this.recordAudit({
       actorUserId: user.id,

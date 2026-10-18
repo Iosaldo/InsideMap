@@ -30,12 +30,25 @@ export interface CatalogueOAuth {
   grantSummary: string;
 }
 
+/** Operator guide from the catalogue. Rendered as-is — do not rewrite in the console. */
+export interface CatalogueDocs {
+  setup: string[];
+  events: string;
+  stores: string;
+  limits?: string;
+}
+
 /** One connector the platform can receive from. */
 export interface CatalogueEntry {
   vendor: string;
   name: string;
   category: IntegrationCategory;
   description: string;
+  /**
+   * How this vendor is connected. The wizard branches on this.
+   */
+  authMode: "oauth" | "github_app" | "api_key" | "connection" | "webhook_handover";
+  docs: CatalogueDocs;
   /**
    * Whether to stop offering this connector.
    *
@@ -72,18 +85,75 @@ export function getCatalogue(): Promise<CatalogueEntry[]> {
  */
 export interface CreatedIntegration {
   integration: Integration;
-  webhookUrl: string;
-  signingSecret: string;
+  webhookUrl: string | null;
+  signingSecret: string | null;
+}
+
+export interface PostgresConnectionInput {
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  password: string;
+  ssl: "require" | "disable";
+}
+
+export interface PostgresTableMapping {
+  occurredAtColumn: string;
+  entityIdColumn: string;
+  eventTypeMode: "static" | "column";
+  eventTypeValue: string;
+  watermarkColumn: string;
+  watermarkType: "timestamp" | "number" | "text";
+  payloadColumns: string[];
+  outcomeColumn?: string | null;
 }
 
 export function createIntegration(input: {
   vendor: string;
   name?: string;
   externalId?: string;
+  connection?: PostgresConnectionInput;
 }): Promise<CreatedIntegration> {
   return http<CreatedIntegration>("/integrations", {
     method: "POST",
     body: JSON.stringify(input),
+  });
+}
+
+export interface ConnectionProbe {
+  ok: boolean;
+  accountLabel: string | null;
+  detail: string;
+}
+
+export function probeIntegrationConnection(input: {
+  vendor: string;
+  connection: PostgresConnectionInput;
+}): Promise<ConnectionProbe> {
+  return http<ConnectionProbe>("/integrations/connection/probe", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateIntegrationConnection(
+  id: string,
+  connection: PostgresConnectionInput,
+): Promise<Integration> {
+  return http<Integration>(`/integrations/${encodeURIComponent(id)}/connection`, {
+    method: "POST",
+    body: JSON.stringify({ connection }),
+  });
+}
+
+export function mapIntegrationResources(
+  id: string,
+  resources: Array<{ resource: string; mapping: PostgresTableMapping }>,
+): Promise<Integration> {
+  return http<Integration>(`/integrations/${encodeURIComponent(id)}/resources`, {
+    method: "POST",
+    body: JSON.stringify({ resources }),
   });
 }
 
@@ -156,6 +226,10 @@ export interface ConnectorResource {
   label: string;
   description: string;
   private: boolean;
+  type?: string;
+  columns?: Array<{ name: string; dataType: string }>;
+  selected?: boolean;
+  mapping?: PostgresTableMapping;
 }
 
 export function listIntegrationResources(id: string): Promise<ConnectorResource[]> {
@@ -168,6 +242,31 @@ export function selectIntegrationResource(id: string, resource: string): Promise
     method: "POST",
     body: JSON.stringify({ resource }),
   });
+}
+
+export interface ConnectivityReport {
+  integrationId: string;
+  state: Integration["state"];
+  health: Integration["health"];
+  findings: string[];
+  lastEventAt: number | null;
+  checkedAt: number;
+}
+
+export function testIntegration(id: string): Promise<ConnectivityReport> {
+  return http<ConnectivityReport>(`/integrations/${encodeURIComponent(id)}/test`, {
+    method: "POST",
+  });
+}
+
+export interface EnqueuedSync {
+  id: string;
+  kind: string;
+  status: string;
+}
+
+export function syncIntegration(id: string): Promise<EnqueuedSync> {
+  return http<EnqueuedSync>(`/integrations/${encodeURIComponent(id)}/sync`, { method: "POST" });
 }
 
 /** Categories that exist in the catalogue, even when nothing is connected in them. */

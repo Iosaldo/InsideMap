@@ -23,7 +23,14 @@ import { http, queryString } from "./client";
  */
 export async function getCurrentUser(): Promise<SessionProfile> {
   const profile = await http<{
-    user: { id: string; email: string; name: string; avatarTone: number; mfaEnabled: boolean };
+    user: {
+      id: string;
+      email: string;
+      name: string;
+      avatarTone: number;
+      mfaEnabled: boolean;
+      emailVerified: boolean;
+    };
     organization: {
       id: string;
       name: string;
@@ -58,14 +65,14 @@ export async function getCurrentUser(): Promise<SessionProfile> {
       : null,
     team: profile.team,
     mfaEnabled: profile.user.mfaEnabled,
+    emailVerified: profile.user.emailVerified,
     permissions: profile.permissions,
   };
 }
 
-/** `trial` → `Trial`, matching the console's `Organization["plan"]` union. */
+/** Maps the API plan string onto the console's display union. */
 function capitalisePlan(plan: string): Organization["plan"] {
-  const label = plan.charAt(0).toUpperCase() + plan.slice(1).toLowerCase();
-  return label === "Enterprise" || label === "Business" ? label : "Trial";
+  return plan;
 }
 
 /**
@@ -139,8 +146,8 @@ export function createWebhook(input: {
   url: string;
   format: WebhookFormat;
   events?: string[];
-}): Promise<{ webhook: Webhook; signingSecret: string | null }> {
-  return http<{ webhook: Webhook; signingSecret: string | null }>("/webhooks", {
+}): Promise<{ webhook: Webhook; url: string; signingSecret: string | null }> {
+  return http<{ webhook: Webhook; url: string; signingSecret: string | null }>("/webhooks", {
     method: "POST",
     body: JSON.stringify(input),
   });
@@ -190,10 +197,15 @@ export function removeMember(id: string): Promise<void> {
 /**
  * What the organization has configured, and which of it applies.
  *
- * `enforced` names the settings that currently change behaviour. The console
- * renders the rest as stored-but-not-applied rather than as working switches —
- * a control that persists a value nothing honours is a control that lies.
+ * `enforced` names the settings that currently change behaviour, including
+ * retention. Caps for those values come from `entitlements`. `usage` is what
+ * the organization has spent against those caps this UTC month.
  */
+export interface QuotaUsage {
+  used: number;
+  limit: number | null;
+}
+
 export interface OrganizationSettings {
   organizationId: string;
   timezone: string;
@@ -203,8 +215,39 @@ export interface OrganizationSettings {
   alertMinimumSeverity: string;
   requireMfa: boolean;
   sessionIdleMinutes: number;
+  allowedCidrs: string[];
   updatedAt: number;
   enforced: readonly string[];
+  entitlements: {
+    plan: string;
+    effectivePlan?: string;
+    status?: string;
+    writeAccess?: boolean;
+    eventsPerMinute: number;
+    eventsPerMonth: number | null;
+    members: number | null;
+    processes?: number | null;
+    integrations: number | null;
+    simulationsPerMonth?: number | null;
+    eventRetentionDays: number;
+    signalRetentionDays: number;
+    auditRetentionDays?: number;
+    apiAccess?: boolean;
+    webhookAccess?: boolean;
+    advancedRbac?: boolean;
+    sso: boolean;
+    scim: boolean;
+    customRoles?: boolean;
+  };
+  usage: {
+    members: QuotaUsage;
+    processes?: QuotaUsage;
+    integrations: QuotaUsage;
+    eventsThisMonth: QuotaUsage;
+    simulationsThisMonth?: QuotaUsage;
+    periodStart: number;
+    periodEnd: number;
+  };
 }
 
 export function getSettings(): Promise<OrganizationSettings> {
@@ -212,10 +255,37 @@ export function getSettings(): Promise<OrganizationSettings> {
 }
 
 export function updateSettings(
-  changes: Partial<Pick<OrganizationSettings, "sessionIdleMinutes">>,
+  changes: Partial<
+    Pick<
+      OrganizationSettings,
+      "sessionIdleMinutes" | "requireMfa" | "eventRetentionDays" | "signalRetentionDays" | "allowedCidrs"
+    >
+  >,
 ): Promise<OrganizationSettings> {
   return http<OrganizationSettings>("/settings", {
     method: "PATCH",
     body: JSON.stringify(changes),
+  });
+}
+
+export function resetMemberMfa(id: string): Promise<TeamMember> {
+  return http<TeamMember>(`/members/${encodeURIComponent(id)}/mfa/reset`, { method: "POST" });
+}
+
+export function beginMfaEnrolment(): Promise<{ secret: string; otpauthUrl: string }> {
+  return http<{ secret: string; otpauthUrl: string }>("/auth/mfa/enroll", { method: "POST" });
+}
+
+export function confirmMfaEnrolment(code: string): Promise<{ backupCodes: string[]; mfaEnabled: boolean }> {
+  return http<{ backupCodes: string[]; mfaEnabled: boolean }>("/auth/mfa/confirm", {
+    method: "POST",
+    body: JSON.stringify({ code }),
+  });
+}
+
+export function disableMfa(code: string): Promise<{ mfaEnabled: boolean }> {
+  return http<{ mfaEnabled: boolean }>("/auth/mfa/disable", {
+    method: "POST",
+    body: JSON.stringify({ code }),
   });
 }

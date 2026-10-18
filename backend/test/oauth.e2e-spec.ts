@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createHarness, type Harness } from "./harness";
 import type { OAuthProfile, OAuthProvider } from "../src/modules/auth/oauth/providers";
+import type { FederatedProvider } from "../src/ports";
 
 /**
  * OAuth, end to end, against a stand-in provider.
@@ -23,17 +24,22 @@ let harness: Harness;
 
 /** A provider whose profile the test dictates. */
 class StubProvider implements OAuthProvider {
-  readonly name = "google" as const;
   readonly label = "Stub";
 
-  constructor(private profile: OAuthProfile) {}
+  constructor(
+    private profile: OAuthProfile,
+    readonly name: FederatedProvider = "google",
+  ) {}
 
   set(profile: OAuthProfile): void {
     this.profile = profile;
   }
 
-  authorizeUrl(input: { state: string }): string {
-    return `https://stub.invalid/authorize?state=${encodeURIComponent(input.state)}`;
+  authorizeUrl(input: { state: string; redirectUri: string }): string {
+    return (
+      `https://stub.invalid/authorize?state=${encodeURIComponent(input.state)}` +
+      `&redirect_uri=${encodeURIComponent(input.redirectUri)}`
+    );
   }
 
   async exchange(): Promise<OAuthProfile> {
@@ -57,15 +63,18 @@ function stateFrom(response: { headers: Record<string, string | undefined> }): s
 }
 
 /** Runs the round trip and returns where the browser is sent. */
-async function roundTrip(): Promise<{ location: string }> {
-  const start = await request(harness.app.getHttpServer())
-    .get(`${BASE}/auth/oauth/google`)
+async function roundTrip(
+  provider: FederatedProvider = "google",
+  host: Harness = harness,
+): Promise<{ location: string }> {
+  const start = await request(host.app.getHttpServer())
+    .get(`${BASE}/auth/oauth/${provider}`)
     .expect(302);
 
   const state = stateFrom(start);
 
-  const callback = await request(harness.app.getHttpServer())
-    .get(`${BASE}/auth/oauth/google/callback`)
+  const callback = await request(host.app.getHttpServer())
+    .get(`${BASE}/auth/oauth/${provider}/callback`)
     .query({ code: "stub-code", state })
     .expect(302);
 
@@ -208,6 +217,25 @@ describe("the state parameter", () => {
       .expect(401);
   });
 
+  it("refuses a second use of the same state", async () => {
+    await harness.createUser({ email: "oauth@example.test", role: "operator" });
+
+    const start = await request(harness.app.getHttpServer())
+      .get(`${BASE}/auth/oauth/google`)
+      .expect(302);
+    const state = stateFrom(start);
+
+    await request(harness.app.getHttpServer())
+      .get(`${BASE}/auth/oauth/google/callback`)
+      .query({ code: "stub-code", state })
+      .expect(302);
+
+    await request(harness.app.getHttpServer())
+      .get(`${BASE}/auth/oauth/google/callback`)
+      .query({ code: "stub-code", state })
+      .expect(401);
+  });
+
   it("carries a same-origin redirect through, and drops anything else", async () => {
     await harness.createUser({ email: "oauth@example.test", role: "operator" });
 
@@ -239,6 +267,84 @@ describe("tokens never reach a log", () => {
     // request, and in browser history. A fragment never leaves the browser.
     expect(beforeHash).not.toContain("access_token");
     expect(afterHash).toContain("access_token=");
+  });
+});
+
+describe("GitHub signs in any existing InsideMap account", () => {
+  let githubHarness: Harness;
+  let github: StubProvider;
+
+  beforeEach(async () => {
+    githubHarness = await createHarness({
+      scopes: ["signals:read"],
+      env: {
+        GITHUB_CLIENT_ID: "stub-github-id",
+        GITHUB_CLIENT_SECRET: "stub-github-secret",
+      },
+    });
+
+    github = new StubProvider(
+      {
+        providerAccountId: "github-account-1",
+        email: "member@example.test",
+        emailVerified: true,
+        name: "GitHub Member",
+      },
+      "github",
+    );
+    githubHarness.registerOAuthProvider(github);
+  });
+
+  afterEach(async () => {
+    await githubHarness.close();
+  });
+
+  it("points the callback at the API, not the console proxy", async () => {
+    const start = await request(githubHarness.app.getHttpServer())
+      .get(`${BASE}/auth/oauth/github`)
+      .expect(302);
+
+    const authorize = locationOf(start);
+    expect(authorize).toContain(encodeURIComponent("/auth/oauth/github/callback"));
+    expect(authorize).not.toContain("api/proxy");
+  });
+
+  it("signs in an owner", async () => {
+    await githubHarness.createUser({ email: "member@example.test", role: "owner" });
+
+    const { location } = await roundTrip("github", githubHarness);
+
+    expect(location).toContain("/login/callback#");
+    expect(location).toContain("access_token=");
+  });
+
+  it("signs in an operator", async () => {
+    await githubHarness.createUser({ email: "member@example.test", role: "operator" });
+
+    const { location } = await roundTrip("github", githubHarness);
+
+    expect(location).toContain("access_token=");
+  });
+
+  it("signs in a viewer", async () => {
+    await githubHarness.createUser({ email: "member@example.test", role: "viewer" });
+
+    const { location } = await roundTrip("github", githubHarness);
+
+    expect(location).toContain("access_token=");
+  });
+
+  it("does not create an account for a GitHub identity nobody has", async () => {
+    github.set({
+      providerAccountId: "stranger",
+      email: "stranger@example.test",
+      emailVerified: true,
+      name: "Stranger",
+    });
+
+    const { location } = await roundTrip("github", githubHarness);
+
+    expect(location).toContain("oauth_error=no_account");
   });
 });
 

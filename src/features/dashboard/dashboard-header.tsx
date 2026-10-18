@@ -16,6 +16,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/overlays";
 import { useAppState } from "@/hooks/use-app-state";
+import { queryKeys } from "@/lib/api/query-keys";
 import { TIME_RANGES } from "@/lib/constants";
 import { formatDateTime } from "@/lib/format";
 
@@ -59,8 +60,8 @@ export function DashboardHeader() {
             variant="ghost"
             size="sm"
             onClick={() => {
-              void queryClient.invalidateQueries();
-              toast.success("Refreshing", { description: "Pulling the latest data from every collector." });
+              void queryClient.invalidateQueries({ queryKey: queryKeys.overview.dashboard() });
+              toast.success("Refreshing", { description: "Pulling the latest dashboard snapshot." });
             }}
           >
             <RefreshCw />

@@ -2,12 +2,18 @@ import { Inject, Injectable } from "@nestjs/common";
 
 import {
   EVENT_REPOSITORY,
+  PROCESS_REPOSITORY,
+  RECOMMENDATION_REPOSITORY,
   SIGNAL_REPOSITORY,
   type EventRepository,
+  type ProcessRepository,
+  type RecommendationRecord,
+  type RecommendationRepository,
   type SignalRepository,
 } from "../../ports";
 import type { CanonicalEvent } from "../../domain/events/canonical-event";
 import type { Signal } from "../../domain/signals/signal";
+import { ProcessesService, type ProcessSummary } from "../processes/processes.service";
 
 /**
  * The dashboard's read model.
@@ -96,6 +102,16 @@ export interface EmergingRisk {
   velocity: number;
 }
 
+export interface DashboardOverview {
+  health: OperationalHealth;
+  kpis: Kpi[];
+  volume: EventBucket[];
+  risks: EmergingRisk[];
+  processes: ProcessSummary[];
+  recentSignals: Signal[];
+  recommendations: RecommendationRecord[];
+}
+
 const STATUS_LABELS: Record<HealthStatus, string> = {
   healthy: "healthy",
   "healthy-with-risks": "healthy with risks",
@@ -109,17 +125,74 @@ export class OverviewService {
   constructor(
     @Inject(EVENT_REPOSITORY) private readonly events: EventRepository,
     @Inject(SIGNAL_REPOSITORY) private readonly signals: SignalRepository,
+    @Inject(PROCESS_REPOSITORY) private readonly processConfigs: ProcessRepository,
+    @Inject(RECOMMENDATION_REPOSITORY) private readonly recommendations: RecommendationRepository,
+    private readonly processes: ProcessesService,
   ) {}
 
-  async kpis(organizationId: string, now = Date.now()): Promise<Kpi[]> {
-    const [lifetimeEvents, windowEvents, activeSignals] = await Promise.all([
-      this.events.countByOrganization(organizationId),
-      this.recentEvents(organizationId, now),
-      this.activeSignals(organizationId),
-    ]);
+  /**
+   * One sequential load for the console dashboard.
+   *
+   * Parallel `Promise.all` of the same queries saturates a small Prisma pool.
+   * Each step uses the connection, then the next; panels are derived in memory.
+   */
+  async dashboard(organizationId: string, now = Date.now()): Promise<DashboardOverview> {
+    const windowEvents = await this.recentEvents(organizationId, now);
+    const activeSignals = await this.activeSignals(organizationId);
+    const processConfigs = await this.processConfigs.list(organizationId);
+    const recommendations = await this.recommendations.list(
+      organizationId,
+      { statuses: ["proposed", "under-review"] },
+      3,
+    );
+    const hadLifetime = await this.hadLifetimeEvents(organizationId, windowEvents.length);
 
-    // Signal counts are always knowable — a signal either exists in our own
-    // store or it does not, and that does not depend on a collector.
+    return {
+      health: this.healthFrom(hadLifetime, windowEvents, activeSignals, now),
+      kpis: this.kpisFrom(hadLifetime, windowEvents, activeSignals),
+      volume: this.volumeFrom(windowEvents),
+      risks: this.risksFrom(activeSignals),
+      processes: this.processes.summariesFromLoaded(
+        processConfigs,
+        windowEvents,
+        activeSignals,
+        recommendations,
+        now,
+      ),
+      recentSignals: activeSignals.filter((signal) => signal.state === "active").slice(0, 8),
+      recommendations,
+    };
+  }
+
+  async kpis(organizationId: string, now = Date.now()): Promise<Kpi[]> {
+    const windowEvents = await this.recentEvents(organizationId, now);
+    const activeSignals = await this.activeSignals(organizationId);
+    const hadLifetime = await this.hadLifetimeEvents(organizationId, windowEvents.length);
+    return this.kpisFrom(hadLifetime, windowEvents, activeSignals);
+  }
+
+  async operationalHealth(organizationId: string, now = Date.now()): Promise<OperationalHealth> {
+    const windowEvents = await this.recentEvents(organizationId, now);
+    const signals = await this.activeSignals(organizationId);
+    const hadLifetime = await this.hadLifetimeEvents(organizationId, windowEvents.length);
+    return this.healthFrom(hadLifetime, windowEvents, signals, now);
+  }
+
+  async emergingRisks(organizationId: string, limit = 20): Promise<EmergingRisk[]> {
+    const signals = await this.activeSignals(organizationId);
+    return this.risksFrom(signals, limit);
+  }
+
+  async eventVolume(organizationId: string, now = Date.now()): Promise<EventBucket[]> {
+    const events = await this.recentEvents(organizationId, now);
+    return this.volumeFrom(events);
+  }
+
+  private kpisFrom(
+    hadLifetime: boolean,
+    windowEvents: CanonicalEvent[],
+    activeSignals: Signal[],
+  ): Kpi[] {
     const kpis: Kpi[] = [
       {
         key: "active-signals",
@@ -137,16 +210,12 @@ export class OverviewService {
       },
     ];
 
-    const unknown = this.unknownReason(lifetimeEvents, windowEvents.length);
+    const unknown = this.unknownReason(hadLifetime, windowEvents.length);
 
     return [
       {
         key: "events",
         label: "Events observed",
-        // A count of events in a window really is zero when nothing arrived and
-        // the pipeline is healthy — but if the tenant used to report and has
-        // stopped, zero is a lie about the operation rather than a fact about
-        // it, so it degrades to unknown with a reason.
         value: unknown === "collector_stopped_reporting" ? null : windowEvents.length,
         unit: "count",
         polarity: "higher-is-better",
@@ -158,15 +227,14 @@ export class OverviewService {
     ];
   }
 
-  async operationalHealth(organizationId: string, now = Date.now()): Promise<OperationalHealth> {
-    const [lifetimeEvents, windowEvents, signals] = await Promise.all([
-      this.events.countByOrganization(organizationId),
-      this.recentEvents(organizationId, now),
-      this.activeSignals(organizationId),
-    ]);
-
+  private healthFrom(
+    hadLifetime: boolean,
+    windowEvents: CanonicalEvent[],
+    signals: Signal[],
+    now: number,
+  ): OperationalHealth {
     const observedWindow = { from: now - WINDOW_MS, to: now, eventCount: windowEvents.length };
-    const unknown = this.unknownReason(lifetimeEvents, windowEvents.length);
+    const unknown = this.unknownReason(hadLifetime, windowEvents.length);
 
     if (unknown) {
       return {
@@ -198,9 +266,7 @@ export class OverviewService {
     };
   }
 
-  async emergingRisks(organizationId: string, limit = 20): Promise<EmergingRisk[]> {
-    const signals = await this.activeSignals(organizationId);
-
+  private risksFrom(signals: Signal[], limit = 20): EmergingRisk[] {
     return signals.slice(0, limit).map((signal) => ({
       id: signal.id,
       severity: signal.severity,
@@ -216,8 +282,7 @@ export class OverviewService {
     }));
   }
 
-  async eventVolume(organizationId: string, now = Date.now()): Promise<EventBucket[]> {
-    const events = await this.recentEvents(organizationId, now);
+  private volumeFrom(events: CanonicalEvent[]): EventBucket[] {
     const buckets = new Map<number, EventBucket>();
 
     for (const event of events) {
@@ -229,22 +294,21 @@ export class OverviewService {
       buckets.set(bucketStart, bucket);
     }
 
-    // Only buckets that contain something. An hour with no events is not
-    // asserted to be an hour with zero activity — the gap in the chart is the
-    // honest rendering of a gap in the data.
     return [...buckets.values()].sort((a, b) => a.t - b.t);
   }
 
   /**
-   * Whether a score can honestly be computed, and if not, why.
-   *
-   * The distinction is drawn from lifetime volume: a tenant that has never sent
-   * anything is being onboarded, while one with history and an empty window has
-   * a collector that stopped. Returning null means "go ahead and score it".
+   * Existence, not COUNT(*). A window with events is enough; otherwise one
+   * indexed findFirst tells "never" from "stopped".
    */
-  private unknownReason(lifetimeEvents: number, windowEvents: number): UnknownReason | null {
+  private async hadLifetimeEvents(organizationId: string, windowCount: number): Promise<boolean> {
+    if (windowCount > 0) return true;
+    return this.events.hasAny(organizationId);
+  }
+
+  private unknownReason(hadLifetime: boolean, windowEvents: number): UnknownReason | null {
     if (windowEvents > 0) return null;
-    return lifetimeEvents === 0 ? "no_events_observed" : "collector_stopped_reporting";
+    return hadLifetime ? "collector_stopped_reporting" : "no_events_observed";
   }
 
   private statusFor(score: number): HealthStatus {
@@ -254,13 +318,6 @@ export class OverviewService {
     return "critical";
   }
 
-  /**
-   * Composite score over the observed window.
-   *
-   * Only ever called with at least one event — the no-data case is decided
-   * before this runs, so there is no branch here that invents a score for an
-   * empty sample.
-   */
   private healthScore(events: CanonicalEvent[], signals: Signal[]): number {
     const failures = events.filter(isFailure).length;
     const degraded = events.filter((event) => event.outcome === "degraded").length;
@@ -270,13 +327,6 @@ export class OverviewService {
     );
   }
 
-  /**
-   * How the score was reached, per dimension.
-   *
-   * `delta` is 0 across the board because no previous period is stored to
-   * compare against — not because nothing moved. The console shows this next to
-   * the score, so an invented delta would be an invented trend.
-   */
   private contributions(
     events: CanonicalEvent[],
     signals: Signal[],
@@ -324,7 +374,6 @@ export class OverviewService {
   }
 }
 
-/** A timeout is a failure that took longer to admit it. */
 function isFailure(event: CanonicalEvent): boolean {
   return event.outcome === "failure" || event.outcome === "timeout";
 }

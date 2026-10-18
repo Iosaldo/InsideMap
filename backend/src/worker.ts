@@ -6,6 +6,7 @@ import { NestFactory } from "@nestjs/core";
 
 import { AppModule } from "./app.module";
 import { EventWorkerService } from "./modules/processing/event-worker.service";
+import { ConnectorLifecycleService } from "./modules/integrations/connector-lifecycle.service";
 
 /**
  * Worker entrypoint.
@@ -19,6 +20,7 @@ async function bootstrap(): Promise<void> {
   const app = await NestFactory.createApplicationContext(AppModule, { bufferLogs: true });
   const logger = new Logger("Worker");
   const worker = app.get(EventWorkerService);
+  const lifecycle = app.get(ConnectorLifecycleService);
 
   const controller = new AbortController();
 
@@ -32,7 +34,7 @@ async function bootstrap(): Promise<void> {
   process.once("SIGTERM", () => shutdown("SIGTERM"));
   process.once("SIGINT", () => shutdown("SIGINT"));
 
-  await worker.run(controller.signal);
+  await Promise.all([worker.run(controller.signal), lifecycle.run(controller.signal)]);
   await app.close();
   logger.log("Worker exited cleanly");
 }

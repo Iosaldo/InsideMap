@@ -5,10 +5,13 @@ import { ApiKeyAuthenticator } from "./api-key.authenticator";
 import { permissionsForRole, scopesForRole, type Permission } from "./authorization";
 import {
   ALLOWED_PRINCIPALS,
+  ALLOW_UNVERIFIED,
   IS_PUBLIC,
   REQUIRED_PERMISSIONS,
   REQUIRED_SCOPES,
 } from "./decorators";
+import { IpAllowlistService } from "./ip-allowlist.service";
+import { emailVerificationIsEnforced } from "./email-verification";
 import { TokenService } from "./token.service";
 import {
   TENANT_CONTEXT_KEY,
@@ -17,12 +20,17 @@ import {
   type TenantContext,
 } from "./tenant-context";
 import { AppError } from "../../common/errors/app-error";
+import { runWithRls } from "../../infrastructure/prisma/rls-context";
+import { AppConfigService } from "../../config/config.service";
 import {
   CLOCK,
+  EMAIL_SENDER,
   SESSION_REPOSITORY,
   USER_REPOSITORY,
   type Clock,
+  type EmailSender,
   type SessionRepository,
+  type UserRecord,
   type UserRepository,
 } from "../../ports";
 
@@ -54,6 +62,9 @@ export class AuthenticationGuard implements CanActivate {
     @Inject(USER_REPOSITORY) private readonly users: UserRepository,
     @Inject(SESSION_REPOSITORY) private readonly sessions: SessionRepository,
     @Inject(CLOCK) private readonly clock: Clock,
+    private readonly ipAllowlist: IpAllowlistService,
+    private readonly config: AppConfigService,
+    @Inject(EMAIL_SENDER) private readonly email: EmailSender,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -64,20 +75,25 @@ export class AuthenticationGuard implements CanActivate {
     if (this.metadata<boolean>(context, IS_PUBLIC) === true) return true;
 
     const request = context.switchToHttp().getRequest<AuthenticatedRequest>();
-    const tenant = await this.authenticate(request);
+    const { tenant, user } = await this.authenticate(request);
 
     this.enforcePrincipal(context, tenant);
+    await this.enforceEmailVerification(context, tenant, user);
+    await this.enforceIpAllowlist(request, tenant);
     this.enforceScopes(context, tenant);
     this.enforcePermissions(context, tenant);
 
-    // The only place tenant context is created for a first-party request.
     request[TENANT_CONTEXT_KEY] = tenant;
     return true;
   }
 
-  private async authenticate(request: AuthenticatedRequest): Promise<TenantContext> {
+  private async authenticate(
+    request: AuthenticatedRequest,
+  ): Promise<{ tenant: TenantContext; user: UserRecord | null }> {
     const presentedKey = this.apiKeys.extract(request);
-    if (presentedKey) return this.apiKeys.authenticate(presentedKey);
+    if (presentedKey) {
+      return { tenant: await this.apiKeys.authenticate(presentedKey), user: null };
+    }
 
     const bearer = this.extractBearer(request);
     if (!bearer) {
@@ -92,10 +108,20 @@ export class AuthenticationGuard implements CanActivate {
   private async authenticateSession(
     token: string,
     request: AuthenticatedRequest,
-  ): Promise<TenantContext> {
+  ): Promise<{ tenant: TenantContext; user: UserRecord }> {
+    void request;
     const now = this.clock.now();
     const claims = this.tokens.verifyAccessToken(token, now);
 
+    return runWithRls({ organizationId: claims.org, userId: claims.sub }, () =>
+      this.loadSession(claims, now),
+    );
+  }
+
+  private async loadSession(
+    claims: { sid: string; sub: string; org: string },
+    now: number,
+  ): Promise<{ tenant: TenantContext; user: UserRecord }> {
     // Signature and expiry are not enough: the session behind the token may
     // have been revoked by a logout, a password change, or a refresh-token
     // reuse that we treated as theft.
@@ -114,24 +140,54 @@ export class AuthenticationGuard implements CanActivate {
 
     const membership = await this.users.findMembership(user.id, claims.org);
     if (!membership || membership.status !== "active") {
-      // Losing access to a tenant is an authentication failure for that tenant,
-      // not a permission problem inside it.
       throw AppError.unauthenticated("The account has no access to this organization.");
     }
 
     void this.users.touchLastActive(user.id, now).catch(() => undefined);
-    void request; // reserved: per-request session telemetry attaches here.
 
-    return {
+    const tenant: TenantContext = {
       organizationId: membership.organizationId,
       kind: "user",
       userId: user.id,
       sessionId: session.id,
-      // The stored role wins over the one in the token, which may predate a
-      // demotion.
       role: membership.role,
       scopes: scopesForRole(membership.role),
     };
+
+    return { tenant, user };
+  }
+
+  /**
+   * Unverified humans may only hit the routes that let them learn they are
+   * stuck, ask for a new link, and leave. API keys skip this: collectors are
+   * not people, and ingest must not wait on an inbox.
+   */
+  private async enforceEmailVerification(
+    context: ExecutionContext,
+    tenant: TenantContext,
+    loaded: UserRecord | null,
+  ): Promise<void> {
+    if (tenant.kind !== "user" || !tenant.userId) return;
+    if (!emailVerificationIsEnforced(this.email, this.config)) return;
+    if (this.metadata<boolean>(context, ALLOW_UNVERIFIED) === true) return;
+
+    const user = loaded ?? (await this.users.findById(tenant.userId));
+    if (!user || user.emailVerifiedAt !== null) return;
+
+    throw AppError.emailNotVerified();
+  }
+
+  /**
+   * Sessions and first-party API keys must come from an allowed address when
+   * the organization has set a list. Public webhook routes never reach this
+   * guard — they authenticate by HMAC instead.
+   */
+  private async enforceIpAllowlist(
+    request: AuthenticatedRequest,
+    tenant: TenantContext,
+  ): Promise<void> {
+    if (tenant.kind !== "user" && tenant.kind !== "api-key") return;
+    await this.ipAllowlist.assertAllowed(tenant.organizationId, request.ip ?? null);
   }
 
   private extractBearer(request: AuthenticatedRequest): string | null {

@@ -25,6 +25,8 @@ export default defineConfig({
     globals: true,
     environment: "node",
     include: ["src/**/*.spec.ts", "test/**/*.e2e-spec.ts"],
+    // Nest harness boot under parallel files regularly exceeds the 10s default.
+    hookTimeout: 30_000,
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],
