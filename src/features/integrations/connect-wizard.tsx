@@ -100,8 +100,8 @@ function OAuthConnectDialog({
             Authorize {entry.name}?
           </DialogTitle>
           <DialogDescription className="mt-1">
-            Read this grant before leaving. The provider's consent screen is a bad place to see it
-            for the first time.
+            Read this grant before leaving. The consent screen at the provider is a bad place to see
+            it for the first time.
           </DialogDescription>
         </div>
         <div className="space-y-4 p-4">

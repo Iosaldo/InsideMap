@@ -18,7 +18,9 @@ export class StripeBillingProvider implements BillingProvider {
   constructor(private readonly config: AppConfigService) {}
 
   get configured(): boolean {
-    return Boolean(this.config.get("STRIPE_SECRET_KEY") && this.config.get("STRIPE_WEBHOOK_SECRET"));
+    // Checkout, the portal, and plan changes call the Stripe API with the secret
+    // key. The webhook secret is only required when an event arrives.
+    return Boolean(this.config.get("STRIPE_SECRET_KEY"));
   }
 
   async createCheckoutSession(
