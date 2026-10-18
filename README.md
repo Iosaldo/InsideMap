@@ -350,3 +350,7 @@ from external registries can be added with
 - [`backend/docs/ai-rag.md`](backend/docs/ai-rag.md) — **RAG Local (pt-PT)**:
   Fase 2 do plano, com pesquisa documental privada (pgvector + BGE-M3) e
   citação automática de fontes pelo assistente
+- [`backend/docs/ai-ml.md`](backend/docs/ai-ml.md) — **Camada preditiva (pt-PT)**:
+  Fase 3 do plano, com micro-serviço Python (FastAPI + LightGBM +
+  statsmodels + scikit-learn) para risco de SLA, deteção de anomalias,
+  forecasting e conformance checking, consumido pelo assistente da Fase 1
