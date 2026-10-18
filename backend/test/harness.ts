@@ -11,8 +11,8 @@ import type { EventStream } from "../src/ports";
  * is stubbed, so these tests exercise the code that ships rather than a
  * simplified stand-in.
  *
- * Environment is set before `AppModule` is imported because the infrastructure
- * module chooses its adapters at module construction.
+ * Environment is set before `AppModule.forRoot()` is called because the
+ * infrastructure module chooses its adapters as the graph is assembled.
  */
 
 export interface Harness {
@@ -156,8 +156,8 @@ export async function createHarness(
     /**
      * Extra environment for this harness.
      *
-     * Set before `AppModule` is imported, because configuration is read at
-     * module construction. Cleared again on `close` so one test's provider
+     * Set before `AppModule.forRoot()` is called, because configuration is read
+     * as the graph is assembled. Cleared again on `close` so one test's provider
      * credentials cannot leak into the next file's expectations.
      */
     env?: Record<string, string>;
@@ -218,7 +218,7 @@ export async function createHarness(
    */
   let clockOffset = 0;
 
-  const moduleRef = await Test.createTestingModule({ imports: [AppModule] })
+  const moduleRef = await Test.createTestingModule({ imports: [AppModule.forRoot()] })
     .overrideProvider(CLOCK)
     .useValue({ now: () => Date.now() + clockOffset })
     .compile();

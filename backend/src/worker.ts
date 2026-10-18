@@ -1,4 +1,7 @@
 import "reflect-metadata";
+// Registered before the application graph is required, so that a module which
+// throws while being evaluated still reports itself. See `fatal.ts`.
+import "./fatal";
 import "./config/load-env";
 
 import { Logger } from "@nestjs/common";
@@ -17,7 +20,7 @@ import { ConnectorLifecycleService } from "./modules/integrations/connector-life
  * the worker on queue depth.
  */
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.createApplicationContext(AppModule, { bufferLogs: true });
+  const app = await NestFactory.createApplicationContext(AppModule.forRoot(), { bufferLogs: true });
   const logger = new Logger("Worker");
   const worker = app.get(EventWorkerService);
   const lifecycle = app.get(ConnectorLifecycleService);

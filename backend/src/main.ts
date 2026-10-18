@@ -1,4 +1,7 @@
 import "reflect-metadata";
+// Registered before the application graph is required, so that a module which
+// throws while being evaluated still reports itself. See `fatal.ts`.
+import "./fatal";
 import "./config/load-env";
 
 import { Logger } from "@nestjs/common";
@@ -16,7 +19,7 @@ import { AppConfigService } from "./config/config.service";
  * handling, and so the two can be scaled independently.
  */
 async function bootstrap(): Promise<void> {
-  const app = await NestFactory.create(AppModule, { bufferLogs: true });
+  const app = await NestFactory.create(AppModule.forRoot(), { bufferLogs: true });
   const config = app.get(AppConfigService);
   const logger = new Logger("Bootstrap");
 

@@ -67,6 +67,10 @@ import {
 } from "./modules/billing/billing.controller";
 import { NotificationsController } from "./modules/notifications/notifications.controller";
 import { OverviewService } from "./modules/overview/overview.service";
+import { AiController } from "./modules/ai/ai.controller";
+import { AiService } from "./modules/ai/ai.service";
+import { AiToolsService } from "./modules/ai/ai.tools";
+import { LlmClient } from "./modules/ai/llm.client";
 import { EventWorkerService } from "./modules/processing/event-worker.service";
 import { ConnectorLifecycleService } from "./modules/integrations/connector-lifecycle.service";
 import { ProcessingService } from "./modules/processing/processing.service";
@@ -198,6 +202,114 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
   exports: [EventWorkerService, ProcessingService],
 })
 export class AppModule implements NestModule {
+  /**
+   * Assembles the graph.
+   *
+   * A static factory rather than a populated `@Module({...})` decorator because
+   * `InfrastructureModule.forRoot()` validates the environment, and a decorator
+   * argument is evaluated while this file is being imported — before the
+   * entrypoint's `bootstrap()` has been called, and so before anything is in a
+   * position to catch what it throws. A rejected environment escaped as an
+   * uncaught exception at module-evaluation time and took the process with it.
+   *
+   * Calling this from inside `bootstrap()` puts the failure back on the normal
+   * path, where the entrypoint's `.catch` reports it and exits non-zero.
+   */
+  static forRoot(): DynamicModule {
+    return {
+      module: AppModule,
+      imports: [AppConfigModule, InfrastructureModule.forRoot()],
+      controllers: [
+        AuthController,
+        OAuthController,
+        HealthController,
+        AccountsController,
+        IngestionController,
+        EventsController,
+        SignalsController,
+        OverviewController,
+        ProcessesController,
+        RecommendationsController,
+        SimulationsController,
+        IntegrationsController,
+        OrganizationController,
+        NotificationsController,
+        AiController,
+      ],
+      providers: [
+        { provide: APP_GUARD, useClass: AuthenticationGuard },
+        ApiKeyService,
+        ApiKeyAuthenticator,
+        PasswordService,
+        PasswordResetService,
+        OAuthService,
+        TokenService,
+        AuthService,
+        WebhookSignatureService,
+        AuthenticationGuard,
+        WebhookGuard,
+        ProvisioningGuard,
+        RateLimitGuard,
+        PublicRateLimitGuard,
+        AccountsService,
+        IngestionService,
+        ProcessingService,
+        SignalDispatcherService,
+        EventWorkerService,
+        OverviewService,
+        ProcessesService,
+        RecommendationsService,
+        SimulationsService,
+        IntegrationsService,
+        IntegrationsOAuthService,
+        {
+          // Same reason as `OAuthProviderRegistry` below: the constructor takes its
+          // list as an argument with a default, which DI would try to resolve.
+          provide: ConnectorRegistry,
+          useFactory: () => new ConnectorRegistry(),
+        },
+        OrganizationService,
+        LlmClient,
+        AiToolsService,
+        AiService,
+        {
+          // A factory, because the registry takes its provider list as a
+          // constructor argument with a default — which Nest's DI would otherwise
+          // try to resolve as an injectable.
+          provide: OAuthProviderRegistry,
+          useFactory: () => new OAuthProviderRegistry(),
+        },
+        {
+          provide: SourceAdapterRegistry,
+          useFactory: () =>
+            new SourceAdapterRegistry([
+              new GenericWebhookAdapter(),
+              new StripeAdapter(),
+              new GitHubAdapter(),
+              new SlackAdapter(),
+            ]),
+        },
+        {
+          provide: DetectionEngine,
+          useFactory: (ids: IdGenerator) =>
+            new DetectionEngine(
+              [
+                new ErrorRateDetector(),
+                new LatencyDetector(),
+                new SlaBreachDetector(),
+                // Calibrated for CI's shape rather than transactional traffic; the
+                // gates the other three use are unreachable at a repository's volume.
+                new CiHealthDetector(),
+              ],
+              ids,
+            ),
+          inject: [ID_GENERATOR],
+        },
+      ],
+      exports: [EventWorkerService, ProcessingService],
+    };
+  }
+
   configure(consumer: MiddlewareConsumer): void {
     consumer.apply(RequestContextMiddleware).forRoutes("*");
   }

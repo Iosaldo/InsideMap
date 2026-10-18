@@ -53,6 +53,55 @@ services:
     # starts against a schema that has not been applied.
     restart: "no"
 
+  # Local LLM runtime (Phase 1 of the IA Local plan). Ollama exposes an
+  # OpenAI-compatible API on :11434/v1 so the backend speaks the same wire
+  # protocol it will use against vLLM in production.
+  #
+  # Opt-in: only started when the `ai` compose profile is active, so a
+  # developer who does not want a 5-10 GB model download on `docker compose up`
+  # gets the regular stack. Enable with `docker compose --profile ai up`.
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["ai"]
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama-data:/root/.ollama
+    # `OLLAMA_KEEP_ALIVE=24h` keeps a loaded model warm between requests. The
+    # alternative is paying the model-load cost (several seconds) on every
+    # cold conversation, which hides the real inference latency behind
+    # one-off outliers.
+    environment:
+      OLLAMA_KEEP_ALIVE: "24h"
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  # Pulls the configured chat and embedding models once the server is up, then
+  # exits. Separate from the server itself so a restart of Ollama does not
+  # re-download gigabytes. Both tags are overridable from the host environment.
+  ollama-pull:
+    image: ollama/ollama:latest
+    profiles: ["ai"]
+    depends_on:
+      ollama:
+        condition: service_healthy
+    environment:
+      OLLAMA_HOST: http://ollama:11434
+      LLM_MODEL: ${LLM_MODEL:-qwen2.5:7b-instruct}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -eu
+        echo "Pulling chat model: $$LLM_MODEL"
+        ollama pull "$$LLM_MODEL"
+        echo "Pulling embedding model: $$EMBEDDING_MODEL (used in Phase 2 — RAG)"
+        ollama pull "$$EMBEDDING_MODEL" || echo "warning: failed to pull $$EMBEDDING_MODEL (non-fatal for Phase 1)"
+    restart: "no"
+
   api:
     build:
       context: .
@@ -71,6 +120,15 @@ services:
       JWT_SECRET: local-development-only-secret-not-for-production
       JWT_REFRESH_SECRET: local-development-only-refresh-secret-differs
       LOG_LEVEL: info
+      # Local AI (Phase 1). The API points at the Ollama service by name on the
+      # compose network. Flip LLM_ENABLED to true after running the `ai`
+      # profile so the model is actually loaded — leaving it true without
+      # Ollama up turns every /ai/chat call into a bounded 503, which is
+      # noisy but survivable.
+      LLM_ENABLED: ${LLM_ENABLED:-false}
+      LLM_BASE_URL: http://ollama:11434/v1
+      LLM_MODEL: ${LLM_MODEL:-qwen2.5:7b-instruct}
+      LLM_API_KEY: local
     ports:
       - "4000:4000"
     depends_on:
@@ -106,3 +164,4 @@ services:
 volumes:
   postgres-data:
   redis-data:
+  ollama-data:
