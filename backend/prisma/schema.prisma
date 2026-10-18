@@ -135,6 +135,7 @@ model Organization {
   notifications   Notification[]
   settings        OrganizationSettings?
   ragDocuments    RagDocumentSource[]
+  mlPredictions   MlPrediction[]
 
   @@map("organizations")
 }
@@ -1334,4 +1335,63 @@ model RagDocumentChunk {
   @@index([organizationId, documentId, chunkIndex], map: "rag_chunks_org_doc_idx")
   @@index([documentId, chunkIndex], map: "rag_chunks_doc_idx")
   @@map("rag_document_chunks")
+}
+
+// ── Predictive layer (Phase 3) ──────────────────────────────────────────────
+//
+// Snapshots of what the Python ML service last computed, cached per tenant.
+// Nothing here is a source of truth for the ML calculation itself — that
+// stays with the Python side so a model refresh does not race the console —
+// but these rows are what the AI agent reads when citing scores, and what
+// the dashboard reads when a user asks "what did it say about this process
+// yesterday?". A snapshot is immutable: the refresh endpoint inserts, it
+// never updates. Retention is left to a Phase 5 cron.
+//
+// Every row carries the model metadata from the Python side (name, version,
+// framework, data fingerprint) denormalised onto the row, so an answer the
+// assistant gives can quote not just "risk 0.72" but "risk 0.72 as of
+// 2026-10-20 09:14 by sla-risk v1 lightgbm 4.1 (fingerprint abc123…)".
+
+enum MlPredictionKind {
+  SLA_RISK
+  ANOMALY_SERIES
+  FORECAST
+  CONFORMANCE
+}
+
+model MlPrediction {
+  id             String           @id
+  organizationId String
+  /// Null for whole-organisation signals (anomaly series, forecast); set for
+  /// per-process ones (sla-risk, conformance). The AI tool uses this to scope
+  /// retrievals to the process the user asked about.
+  processId      String?
+  kind           MlPredictionKind
+  /// Point-in-time the ML service produced this answer, epoch ms. The row's
+  /// `createdAt` is when it was *stored*; they differ when the service lags.
+  computedAt     BigInt
+  /// Entire response body from the ML endpoint, verbatim. Kept as JSON
+  /// because the shape is wide (hundreds of points for a forecast) and
+  /// flattening every field into columns would double the migration churn
+  /// without buying any query capability we need.
+  payload        Json
+  /// Denormalised model metadata lifted out of `payload.model` for cheap
+  /// filtering ("show me all predictions from the v2 model") and auditing.
+  modelName      String
+  modelVersion   String
+  modelFramework String
+  dataFingerprint String
+  /// Short, operator-facing summary of what this prediction says. The AI
+  /// agent reads this as its first-line explanation; the full payload is
+  /// available on demand.
+  summary        String           @db.Text
+  createdAt      DateTime         @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  /// The hot-path query: "latest prediction of kind K for this process".
+  @@index([organizationId, kind, processId, computedAt(sort: Desc)], map: "ml_predictions_latest")
+  /// For listing recent predictions in the UI.
+  @@index([organizationId, createdAt(sort: Desc)], map: "ml_predictions_recent")
+  @@map("ml_predictions")
 }
