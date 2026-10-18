@@ -261,10 +261,13 @@ Baseada no [OWASP Top 10 for LLM Applications 2025](https://genai.owasp.org/llm-
 
 ---
 
-## 10. O que falta para a Fase 2 — RAG com pgvector
+## 10. Fase 2 — RAG com pgvector
 
-Esta Fase 1 **não** inclui pesquisa documental. Para implementar a Fase 2 (RAG
-sobre SOPs, documentação, histórico de incidentes), os passos previstos são:
+**✅ Implementada** — ver [`ai-rag.md`](./ai-rag.md) para o guia completo.
+Pré-requisito desta Fase 1 (`LLM_ENABLED=true`). Para a ligar basta pôr
+`RAG_ENABLED=true` depois de puxar o modelo de embeddings.
+
+Resumo da arquitetura entregue:
 
 1. **Extensão `pgvector` no Postgres do InsideMap**: migração Prisma a criar
    a extensão + tabela `doc_chunks` (`tenant_id`, `source`, `content`,
