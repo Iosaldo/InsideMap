@@ -344,3 +344,6 @@ from external registries can be added with
   not, and the decisions behind both
 - [`backend/docs/`](backend/docs) — architecture, detection and scoring,
   security, the API surface, the database, and five ADRs
+- [`backend/docs/ai-local.md`](backend/docs/ai-local.md) — **IA Local (pt-PT)**:
+  Fase 1 (PoC) do plano de IA auto-hospedada, com assistente conversacional
+  sobre dados do InsideMap via Ollama/vLLM

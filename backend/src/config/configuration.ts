@@ -137,6 +137,41 @@ export const configurationSchema = z
     EVENT_STREAM_MAX_DELIVERIES: z.coerce.number().int().positive().default(5),
 
     OTEL_EXPORTER_OTLP_ENDPOINT: z.string().url().optional(),
+
+    /**
+     * Local AI assistant (Phase 1 PoC).
+     *
+     * `LLM_ENABLED=false` keeps the AI endpoints registered but makes every
+     * request fail fast with `dependency_unavailable`, so a deployment that
+     * ships without an LLM returns an explicit "not configured" instead of a
+     * long hanging request that eventually times out against localhost:11434.
+     *
+     * The URL points at an OpenAI-compatible endpoint — Ollama (`/v1`) in
+     * development, vLLM in production — so the same client code switches
+     * runtimes with an environment variable.
+     */
+    LLM_ENABLED: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+    LLM_BASE_URL: z.string().url().default("http://localhost:11434/v1"),
+    /**
+     * Model tag resolved by the runtime. Must match something the runtime has
+     * actually loaded — Ollama returns a 404 on the first call otherwise, which
+     * is the only way to notice a typo in a model name.
+     */
+    LLM_MODEL: z.string().default("qwen2.5:7b-instruct"),
+    /**
+     * Credential forwarded as a bearer token. Ignored by Ollama, required by
+     * most hosted OpenAI-compatible gateways; defaulting to a sentinel keeps
+     * both working from the same code path.
+     */
+    LLM_API_KEY: z.string().default("local"),
+    /** Hard cap on a single LLM round trip. Local 7–9B models can take 30 s+ on CPU. */
+    LLM_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
+    /** How many tool-calling turns the agent is allowed before it must answer. */
+    LLM_MAX_TOOL_ITERATIONS: z.coerce.number().int().min(1).max(10).default(4),
+    LLM_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.2),
   })
   .superRefine((env, ctx) => {
     // Driver selection decides which connection strings are actually required,

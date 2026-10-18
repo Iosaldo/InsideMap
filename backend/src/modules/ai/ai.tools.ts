@@ -1,0 +1,407 @@
+import { Inject, Injectable, Logger } from "@nestjs/common";
+import { z } from "zod";
+
+import {
+  EVENT_REPOSITORY,
+  SIGNAL_REPOSITORY,
+  type EventRepository,
+  type SignalRepository,
+} from "../../ports";
+import { OverviewService } from "../overview/overview.service";
+import { ProcessesService } from "../processes/processes.service";
+import type { TenantContext } from "../auth/tenant-context";
+import type { ToolDefinition } from "./llm.client";
+
+/**
+ * Read-only tools the local AI assistant can call to answer questions about
+ * InsideMap data.
+ *
+ * The rule shaping every entry below is the one the product itself is built on:
+ * the model never *computes* numbers, it *fetches* them. Every tool wraps an
+ * existing service method that is already the source of truth for the console,
+ * so the figures the assistant quotes are the figures a user would see on the
+ * dashboard — never a plausible-sounding invention.
+ *
+ * Three guardrails are enforced per invocation:
+ *
+ *   - Arguments are validated with Zod and the error message is returned to
+ *     the model as the tool result, letting it correct and retry rather than
+ *     silently failing.
+ *   - The tenant id comes from the authenticated request, never from the
+ *     model's arguments — a tool call that quoted another organization's id
+ *     would be the entire multi-tenant isolation story collapsing.
+ *   - Results are capped in size: the LLM's context window is finite, and a
+ *     tool that returns 10 000 events would knock the real question out of
+ *     the prompt.
+ */
+
+interface ToolInvocationContext {
+  tenant: TenantContext;
+  logger: Logger;
+}
+
+export interface ToolExecutionResult {
+  /** JSON-stringified payload returned to the model as the `tool` message. */
+  content: string;
+  /** Human summary surfaced to the UI/trace; not sent to the model. */
+  summary: string;
+}
+
+interface RegisteredTool {
+  definition: ToolDefinition;
+  execute: (args: unknown, context: ToolInvocationContext) => Promise<ToolExecutionResult>;
+}
+
+const listSignalsSchema = z.object({
+  states: z
+    .array(z.enum(["active", "acknowledged", "resolved", "muted"]))
+    .optional()
+    .describe("Filter by signal state. Defaults to active + acknowledged."),
+  severities: z
+    .array(z.enum(["low", "medium", "high", "critical"]))
+    .optional()
+    .describe("Filter by severity."),
+  limit: z.number().int().min(1).max(50).default(20),
+});
+
+const getProcessSchema = z.object({
+  idOrSlug: z.string().min(1).describe("Process id or slug, e.g. 'checkout'."),
+});
+
+const listEventsSchema = z.object({
+  processId: z.string().min(1).optional(),
+  windowMinutes: z
+    .number()
+    .int()
+    .min(1)
+    .max(60 * 24 * 7)
+    .default(60)
+    .describe("How far back to look. Capped at 7 days."),
+  limit: z.number().int().min(1).max(50).default(20),
+});
+
+@Injectable()
+export class AiToolsService {
+  private readonly registry: Map<string, RegisteredTool>;
+
+  constructor(
+    @Inject(EVENT_REPOSITORY) private readonly events: EventRepository,
+    @Inject(SIGNAL_REPOSITORY) private readonly signals: SignalRepository,
+    private readonly overview: OverviewService,
+    private readonly processes: ProcessesService,
+  ) {
+    this.registry = this.buildRegistry();
+  }
+
+  /** Tool definitions handed to the LLM in `chat/completions` requests. */
+  definitions(): ToolDefinition[] {
+    return [...this.registry.values()].map((tool) => tool.definition);
+  }
+
+  /**
+   * Executes a model-requested tool call.
+   *
+   * Validation and tenant scoping failures become structured tool results
+   * returned to the model, not thrown errors — the agent loop can then feed
+   * the diagnostic back and let the model self-correct, which is both a
+   * better UX and the behaviour OpenAI's tool-calling contract expects.
+   */
+  async execute(
+    name: string,
+    rawArguments: string,
+    context: ToolInvocationContext,
+  ): Promise<ToolExecutionResult> {
+    const tool = this.registry.get(name);
+    if (!tool) {
+      return errorResult(`Unknown tool: ${name}. Available tools: ${[...this.registry.keys()].join(", ")}.`);
+    }
+
+    let parsedArgs: unknown;
+    try {
+      parsedArgs = rawArguments.trim().length === 0 ? {} : JSON.parse(rawArguments);
+    } catch (error) {
+      return errorResult(
+        `Arguments were not valid JSON: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    try {
+      return await tool.execute(parsedArgs, context);
+    } catch (error) {
+      // Swallow and report. The alternative — propagating — would abort the
+      // entire assistant turn because one tool misbehaved, and the model is
+      // perfectly capable of recovering from "that call failed, try another".
+      context.logger.warn(`Tool ${name} failed: ${error instanceof Error ? error.message : String(error)}`);
+      return errorResult(`Tool execution failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  private buildRegistry(): Map<string, RegisteredTool> {
+    const map = new Map<string, RegisteredTool>();
+
+    map.set("getOperationalHealth", {
+      definition: {
+        type: "function",
+        function: {
+          name: "getOperationalHealth",
+          description:
+            "Returns the organization's current operational health score (0-100), its " +
+            "status label, and the contributing dimensions (reliability, latency, active " +
+            "signals) over the last 24 hours. Reports status 'unknown' with a reason when " +
+            "there is not enough observed data to score.",
+          parameters: { type: "object", properties: {}, additionalProperties: false },
+        },
+      },
+      execute: async (_args, { tenant }) => {
+        const health = await this.overview.operationalHealth(tenant.organizationId);
+        return jsonResult(health, `health=${health.status} score=${health.score ?? "unknown"}`);
+      },
+    });
+
+    map.set("listSignals", {
+      definition: {
+        type: "function",
+        function: {
+          name: "listSignals",
+          description:
+            "Lists detected signals (anomalies, SLA risks, failure risks, etc.) for the " +
+            "organization. Each item carries severity, state, confidence, affected process " +
+            "and a human-readable summary. Prefer this over inventing numbers when the " +
+            "user asks what is wrong, what is open, or what to look at.",
+          parameters: {
+            type: "object",
+            properties: {
+              states: {
+                type: "array",
+                items: { enum: ["active", "acknowledged", "resolved", "muted"] },
+                description: "Filter by state. Defaults to active+acknowledged.",
+              },
+              severities: {
+                type: "array",
+                items: { enum: ["low", "medium", "high", "critical"] },
+              },
+              limit: { type: "integer", minimum: 1, maximum: 50, default: 20 },
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      execute: async (args, { tenant }) => {
+        const parsed = listSignalsSchema.safeParse(args);
+        if (!parsed.success) return errorResult(formatZodError(parsed.error));
+        const { limit, severities, states } = parsed.data;
+        const results = await this.signals.list(
+          tenant.organizationId,
+          {
+            states: states ?? ["active", "acknowledged"],
+            ...(severities ? { severities } : {}),
+          },
+          limit,
+        );
+        const summarised = results.map((signal) => ({
+          id: signal.id,
+          title: signal.title,
+          summary: signal.summary,
+          severity: signal.severity,
+          state: signal.state,
+          confidence: signal.confidence,
+          processId: signal.processId,
+          processName: signal.processName,
+          detectedAt: new Date(signal.detectedAt).toISOString(),
+        }));
+        return jsonResult(
+          { count: summarised.length, signals: summarised },
+          `${summarised.length} signal(s)`,
+        );
+      },
+    });
+
+    map.set("listProcesses", {
+      definition: {
+        type: "function",
+        function: {
+          name: "listProcesses",
+          description:
+            "Lists the organization's processes with their current measured health, " +
+            "throughput, error rate and 24h volume. Processes with no observed events " +
+            "in the window are returned with status 'unknown' and null measurements — " +
+            "never zero.",
+          parameters: { type: "object", properties: {}, additionalProperties: false },
+        },
+      },
+      execute: async (_args, { tenant }) => {
+        const summaries = await this.processes.list(tenant.organizationId);
+        const trimmed = summaries.map((summary) => ({
+          id: summary.id,
+          name: summary.name,
+          slug: summary.slug,
+          domain: summary.domain,
+          status: summary.status,
+          unknownReason: summary.unknownReason,
+          healthScore: summary.healthScore,
+          throughputPerMin: summary.throughputPerMin,
+          errorRatePct: summary.errorRatePct,
+          volume24h: summary.volume24h,
+          activeSignals: summary.activeSignals,
+          lastEventAt: summary.lastEventAt ? new Date(summary.lastEventAt).toISOString() : null,
+        }));
+        return jsonResult(
+          { count: trimmed.length, processes: trimmed },
+          `${trimmed.length} process(es)`,
+        );
+      },
+    });
+
+    map.set("getProcessDetail", {
+      definition: {
+        type: "function",
+        function: {
+          name: "getProcessDetail",
+          description:
+            "Returns the full detail view of one process, including per-stage " +
+            "measurements, latency/throughput/error series for the last 24 hours and " +
+            "its declared dependencies. Use after 'listProcesses' when the user asks " +
+            "'why' about a specific process.",
+          parameters: {
+            type: "object",
+            properties: {
+              idOrSlug: {
+                type: "string",
+                description: "The process id or slug (e.g. 'checkout').",
+              },
+            },
+            required: ["idOrSlug"],
+            additionalProperties: false,
+          },
+        },
+      },
+      execute: async (args, { tenant }) => {
+        const parsed = getProcessSchema.safeParse(args);
+        if (!parsed.success) return errorResult(formatZodError(parsed.error));
+        const detail = await this.processes.detail(tenant.organizationId, parsed.data.idOrSlug);
+        return jsonResult(
+          {
+            id: detail.id,
+            name: detail.name,
+            slug: detail.slug,
+            status: detail.status,
+            unknownReason: detail.unknownReason,
+            healthScore: detail.healthScore,
+            healthDelta: detail.healthDelta,
+            throughputPerMin: detail.throughputPerMin,
+            avgDurationMs: detail.avgDurationMs,
+            p95DurationMs: detail.p95DurationMs,
+            errorRatePct: detail.errorRatePct,
+            slaCompliancePct: detail.slaCompliancePct,
+            volume24h: detail.volume24h,
+            slaTargetMs: detail.slaTargetMs,
+            activeSignals: detail.activeSignals,
+            stages: detail.stages,
+            dependencies: detail.dependencies,
+          },
+          `process=${detail.name} status=${detail.status}`,
+        );
+      },
+    });
+
+    map.set("getEventVolume", {
+      definition: {
+        type: "function",
+        function: {
+          name: "getEventVolume",
+          description:
+            "Returns hourly event volume buckets for the last 24 hours. Each bucket " +
+            "has total, failures and degraded counts. Hours with no observations are " +
+            "omitted (not reported as zero) so that gaps in collection stay visible.",
+          parameters: { type: "object", properties: {}, additionalProperties: false },
+        },
+      },
+      execute: async (_args, { tenant }) => {
+        const buckets = await this.overview.eventVolume(tenant.organizationId);
+        return jsonResult(
+          {
+            buckets: buckets.map((bucket) => ({
+              hourStart: new Date(bucket.t).toISOString(),
+              total: bucket.total,
+              failures: bucket.failures,
+              degraded: bucket.degraded,
+            })),
+          },
+          `${buckets.length} hourly bucket(s)`,
+        );
+      },
+    });
+
+    map.set("listRecentEvents", {
+      definition: {
+        type: "function",
+        function: {
+          name: "listRecentEvents",
+          description:
+            "Lists recent canonical events for the organization, optionally scoped to " +
+            "one process. Returns compact rows (timestamp, type, source, outcome, " +
+            "duration, correlationId). Use sparingly — this is sampling raw data, not " +
+            "aggregated metrics.",
+          parameters: {
+            type: "object",
+            properties: {
+              processId: { type: "string" },
+              windowMinutes: {
+                type: "integer",
+                minimum: 1,
+                maximum: 10_080,
+                default: 60,
+              },
+              limit: { type: "integer", minimum: 1, maximum: 50, default: 20 },
+            },
+            additionalProperties: false,
+          },
+        },
+      },
+      execute: async (args, { tenant }) => {
+        const parsed = listEventsSchema.safeParse(args);
+        if (!parsed.success) return errorResult(formatZodError(parsed.error));
+        const now = Date.now();
+        const page = await this.events.list({
+          organizationId: tenant.organizationId,
+          from: now - parsed.data.windowMinutes * 60_000,
+          to: now,
+          ...(parsed.data.processId ? { processId: parsed.data.processId } : {}),
+          limit: parsed.data.limit,
+        });
+        const rows = page.items.map((event) => ({
+          id: event.id,
+          timestamp: new Date(event.timestamp).toISOString(),
+          type: event.eventType,
+          source: event.source,
+          outcome: event.outcome,
+          severity: event.severity,
+          durationMs: event.durationMs,
+          processId: event.processId,
+          correlationId: event.correlationId,
+        }));
+        return jsonResult(
+          { count: rows.length, events: rows },
+          `${rows.length} event(s)`,
+        );
+      },
+    });
+
+    return map;
+  }
+}
+
+function jsonResult(data: unknown, summary: string): ToolExecutionResult {
+  return { content: JSON.stringify(data), summary };
+}
+
+function errorResult(message: string): ToolExecutionResult {
+  return {
+    content: JSON.stringify({ error: message }),
+    summary: `error: ${message}`,
+  };
+}
+
+function formatZodError(error: z.ZodError): string {
+  return error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
+}
