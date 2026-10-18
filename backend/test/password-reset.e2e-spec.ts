@@ -2,6 +2,7 @@ import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createHarness, type Harness } from "./harness";
+import { tokenFromEmail } from "./mail";
 
 /**
  * Password reset, end to end.
@@ -37,11 +38,12 @@ describe("not disclosing who has an account", () => {
     const known = await requestReset(person.email);
     const unknown = await requestReset("nobody-at-all@example.test");
 
-    // Same status, same shape. The only difference is the token itself, which
-    // exists solely because no email provider is configured.
+    expect(Object.keys(known.body.data).sort()).toEqual(["delivered"]);
     expect(Object.keys(unknown.body.data).sort()).toEqual(["delivered"]);
     expect(known.body.data.delivered).toBe(false);
     expect(unknown.body.data.delivered).toBe(false);
+    expect(known.body.data.token).toBeUndefined();
+    expect(JSON.stringify(known.body)).not.toMatch(/Use this token/);
   });
 
   it("answers the same way for a malformed address", async () => {
@@ -70,11 +72,12 @@ describe("not disclosing who has an account", () => {
 describe("redeeming a link", () => {
   it("sets the new password and lets the person sign in with it", async () => {
     const person = await harness.createUser({ email: "reset-me@example.test" });
-    const issued = await requestReset(person.email);
+    await requestReset(person.email);
+    const token = tokenFromEmail(harness.lastOutboundEmail());
 
     await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/reset-password`)
-      .send({ token: issued.body.data.token, password: "a-brand-new-password" })
+      .send({ token, password: "a-brand-new-password" })
       .expect(200);
 
     await request(harness.app.getHttpServer())
@@ -99,10 +102,11 @@ describe("redeeming a link", () => {
       .set("Authorization", `Bearer ${session.accessToken}`)
       .expect(200);
 
-    const issued = await requestReset(person.email);
+    await requestReset(person.email);
+    const token = tokenFromEmail(harness.lastOutboundEmail());
     await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/reset-password`)
-      .send({ token: issued.body.data.token, password: "another-new-password" })
+      .send({ token, password: "another-new-password" })
       .expect(200);
 
     // Whoever forced the reset may be holding a session right now — which is
@@ -116,50 +120,54 @@ describe("redeeming a link", () => {
 
   it("refuses a token that has already been used", async () => {
     const person = await harness.createUser({ email: "once@example.test" });
-    const issued = await requestReset(person.email);
+    await requestReset(person.email);
+    const token = tokenFromEmail(harness.lastOutboundEmail());
 
     await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/reset-password`)
-      .send({ token: issued.body.data.token, password: "first-new-password" })
+      .send({ token, password: "first-new-password" })
       .expect(200);
 
     await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/reset-password`)
-      .send({ token: issued.body.data.token, password: "second-new-password" })
+      .send({ token, password: "second-new-password" })
       .expect(400);
   });
 
   it("invalidates the previous link when a new one is issued", async () => {
     const person = await harness.createUser({ email: "twice@example.test" });
 
-    const first = await requestReset(person.email);
-    const second = await requestReset(person.email);
+    await requestReset(person.email);
+    const first = tokenFromEmail(harness.lastOutboundEmail());
+    await requestReset(person.email);
+    const second = tokenFromEmail(harness.lastOutboundEmail());
 
     // A link sitting in an old inbox — or in one somebody else now controls —
     // stops working the moment another is asked for.
     await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/reset-password`)
-      .send({ token: first.body.data.token, password: "using-the-old-link" })
+      .send({ token: first, password: "using-the-old-link" })
       .expect(400);
 
     await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/reset-password`)
-      .send({ token: second.body.data.token, password: "using-the-new-link" })
+      .send({ token: second, password: "using-the-new-link" })
       .expect(200);
   });
 
   it("refuses an unknown token with the same answer as a spent one", async () => {
     const person = await harness.createUser({ email: "uniform@example.test" });
-    const issued = await requestReset(person.email);
+    await requestReset(person.email);
+    const token = tokenFromEmail(harness.lastOutboundEmail());
 
     await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/reset-password`)
-      .send({ token: issued.body.data.token, password: "a-valid-new-password" })
+      .send({ token, password: "a-valid-new-password" })
       .expect(200);
 
     const spent = await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/reset-password`)
-      .send({ token: issued.body.data.token, password: "a-valid-new-password" })
+      .send({ token, password: "a-valid-new-password" })
       .expect(400);
 
     const unknown = await request(harness.app.getHttpServer())
@@ -174,11 +182,12 @@ describe("redeeming a link", () => {
 
   it("enforces the password floor where the password is set", async () => {
     const person = await harness.createUser({ email: "short@example.test" });
-    const issued = await requestReset(person.email);
+    await requestReset(person.email);
+    const token = tokenFromEmail(harness.lastOutboundEmail());
 
     await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/reset-password`)
-      .send({ token: issued.body.data.token, password: "short" })
+      .send({ token, password: "short" })
       .expect(422);
   });
 });

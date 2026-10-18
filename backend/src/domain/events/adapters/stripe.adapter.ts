@@ -59,6 +59,8 @@ export class StripeAdapter implements SourceAdapter {
         readString(body, "data", "object", "failure_message") ??
         readString(body, "data", "object", "description") ??
         eventType,
+      // Amount, status and ids stay. Customer email/address are SENSITIVE and
+      // dropped unless a later org setting opts them in.
       payload: redactSensitive(body) as Record<string, unknown>,
       metadata: {
         livemode: readString(body, "livemode") ?? undefined,

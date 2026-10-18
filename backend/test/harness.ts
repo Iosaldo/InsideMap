@@ -107,6 +107,8 @@ export interface Harness {
     organizationId?: string;
     apiKeyId?: string | null;
     lastEventAt?: number | null;
+    externalId?: string | null;
+    authType?: "oauth" | "github_app" | "api_key" | "connection" | "webhook_handover";
   }) => void;
   /** Declares a recommendation for the console to read and decide on. */
   seedRecommendation: (input: {
@@ -124,11 +126,23 @@ export interface Harness {
     role?: string;
     organizationId?: string;
     status?: "active" | "invited" | "suspended";
+    /** Defaults to verified so the rest of the suite is not gated on an inbox. */
+    verified?: boolean;
   }) => Promise<{ userId: string; email: string; password: string }>;
   signIn: (
     email: string,
     password: string,
   ) => Promise<{ accessToken: string; refreshToken: string }>;
+  /**
+   * Mints a session without the login gates (email verification, IP allowlist).
+   * Used to simulate a session that existed before those gates were enforced.
+   */
+  issueSession: (
+    userId: string,
+    organizationId?: string,
+  ) => Promise<{ accessToken: string; refreshToken: string }>;
+  /** Last captured outbound message; null when nothing was sent. */
+  lastOutboundEmail: () => import("../src/ports").OutboundEmail | null;
 }
 
 /** Long enough to satisfy the 32-character minimum the config schema enforces. */
@@ -147,6 +161,8 @@ export async function createHarness(
      * credentials cannot leak into the next file's expectations.
      */
     env?: Record<string, string>;
+    /** Commercial plan of the primary tenant. Defaults to Free. */
+    plan?: import("../src/domain/accounts/account").Plan;
   } = {},
 ): Promise<Harness> {
   process.env.NODE_ENV = "test";
@@ -156,6 +172,7 @@ export async function createHarness(
   // Well above what any single test sends, so rate limiting never masks the
   // behaviour under test.
   process.env.INGEST_RATE_LIMIT_PER_MINUTE = "5000";
+  process.env.SLACK_SIGNING_SECRET ??= "slack_test_signing_secret_value";
 
   // Assigned rather than left alone because the variable survives between tests
   // in a file, and a previous harness that enabled provisioning must not leak
@@ -190,7 +207,8 @@ export async function createHarness(
   );
   const { MemoryUserRepository } = await import("../src/infrastructure/memory/memory.adapters");
 
-  const { CLOCK, EVENT_STREAM } = await import("../src/ports");
+  const { CLOCK, EMAIL_SENDER, EVENT_STREAM, SESSION_REPOSITORY, ID_GENERATOR, BILLING_STORE } = await import("../src/ports");
+  const { TokenService } = await import("../src/modules/auth/token.service");
 
   /**
    * A clock the test can move.
@@ -214,6 +232,9 @@ export async function createHarness(
   const worker = app.get(EventWorkerService);
   const passwords = app.get(PasswordService);
   const auth = app.get(AuthService);
+  const tokens = app.get(TokenService);
+  const sessions = app.get(SESSION_REPOSITORY);
+  const ids = app.get(ID_GENERATOR);
   const users = app.get(MemoryUserRepository);
   const processConfigs = app.get(MemoryProcessConfigRepository);
   const processes = app.get(MemoryProcessRepository);
@@ -228,16 +249,24 @@ export async function createHarness(
   const organizationId = "org_primary";
   const webhookSecret = "whsec_test_secret_value";
 
+  const plan = options.plan ?? "free";
+
   // The harness tenant predates account creation, so it is registered here —
   // otherwise `/auth/me` could not name the organization a session belongs to.
   accounts.seedOrganization({
     id: organizationId,
     name: "Primary Tenant",
     slug: "primary-tenant",
-    plan: "trial",
+    plan,
     region: "eu-west-1",
     createdAt: Date.now(),
   });
+
+  const { memorySubscription } = await import("../src/infrastructure/memory/billing.store");
+  const billingStore = app.get(BILLING_STORE);
+  await billingStore.upsertSubscription(
+    memorySubscription({ id: "sub_primary", organizationId, plan }),
+  );
 
   const issued = apiKeys.issue();
   repository.seed({
@@ -374,13 +403,14 @@ export async function createHarness(
         category: "development",
         state: input.state ?? "connected",
         description: "Payment events from the checkout service.",
-        externalId: null,
+        externalId: input.externalId === undefined ? null : input.externalId,
         apiKeyId: input.apiKeyId === undefined ? "key_primary" : input.apiKeyId,
         settings: { region: "eu-west-1" },
         connectedAt: Date.now(),
         lastEventAt: input.lastEventAt === undefined ? null : input.lastEventAt,
         disconnectedAt: null,
         mappedProcessIds: [],
+        authType: input.authType ?? "webhook_handover",
         createdAt: Date.now(),
       });
     },
@@ -486,8 +516,9 @@ export async function createHarness(
         status: options.status ?? "active",
         mfaEnabled: false,
         avatarTone: 1,
-        // Signed up but unproven, which is the state the signup flow produces.
-        emailVerifiedAt: null,
+        // Verified by default so the suite is not gated on an inbox. Pass
+        // `verified: false` for the tests that assert the verification door.
+        emailVerifiedAt: options.verified === false ? null : Date.now(),
         lastActiveAt: null,
         createdAt: Date.now(),
       });
@@ -511,7 +542,50 @@ export async function createHarness(
         password,
         origin: { ip: "127.0.0.1", userAgent: "harness", requestId: null },
       });
+      if (result.status !== "authenticated") {
+        throw new Error(`test user required MFA (${result.status}); harness.signIn expects a session`);
+      }
       return { accessToken: result.accessToken, refreshToken: result.refreshToken };
+    },
+    async issueSession(userId: string, forOrganization?: string) {
+      const org = forOrganization ?? organizationId;
+      const membership = await users.findMembership(userId, org);
+      if (!membership) throw new Error(`harness.issueSession: no membership for ${userId} in ${org}`);
+
+      const now = Date.now() + clockOffset;
+      const sessionId = ids.generate("ses");
+      const refresh = tokens.issueRefreshToken();
+
+      await sessions.create({
+        id: sessionId,
+        userId,
+        organizationId: membership.organizationId,
+        refreshTokenHash: refresh.hash,
+        ip: "127.0.0.1",
+        userAgent: "harness",
+        createdAt: now,
+        lastUsedAt: now,
+        expiresAt: now + tokens.refreshTtlSeconds * 1000,
+        revokedAt: null,
+        rotatedToId: null,
+        graceRefreshToken: null,
+        graceExpiresAt: null,
+      });
+
+      return {
+        accessToken: tokens.issueAccessToken({
+          userId,
+          organizationId: membership.organizationId,
+          sessionId,
+          role: membership.role,
+          now,
+        }),
+        refreshToken: refresh.token,
+      };
+    },
+    lastOutboundEmail() {
+      const sender = app.get(EMAIL_SENDER) as { lastSent(): import("../src/ports").OutboundEmail | null };
+      return sender.lastSent();
     },
   };
 }

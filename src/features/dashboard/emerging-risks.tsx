@@ -4,19 +4,19 @@ import Link from "next/link";
 import { ArrowUpRight, TrendingUp } from "lucide-react";
 
 import { ConfidenceIndicator, SeverityBadge } from "@/components/common/indicators";
-import { AllClearState, ErrorState, RowSkeleton } from "@/components/common/states";
+import { AllClearState } from "@/components/common/states";
 import { StatusRail } from "@/components/common/status-indicator";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
 import { InfoTooltip } from "@/components/ui/overlays";
+import { useDashboardSlice } from "@/features/dashboard/dashboard-overview-context";
 import { useAppState } from "@/hooks/use-app-state";
-import { useEmergingRisks } from "@/hooks/use-insight-queries";
 import { SEVERITY_TO_STATUS } from "@/lib/constants";
 import { formatCurrency, formatRelative } from "@/lib/format";
 import type { EmergingRisk } from "@/types/overview";
 
 export function EmergingRisksPanel() {
-  const { data, isLoading, error, refetch } = useEmergingRisks();
+  const { risks: data } = useDashboardSlice();
 
   return (
     <Card className="flex h-full min-w-0 flex-col">
@@ -38,9 +38,7 @@ export function EmergingRisksPanel() {
       </CardHeader>
 
       <div className="min-h-0 flex-1 overflow-y-auto">
-        {isLoading && <RowSkeleton rows={4} />}
-        {error && <ErrorState error={error} onRetry={() => refetch()} compact className="m-4" />}
-        {data?.length === 0 && (
+        {data.length === 0 && (
           <AllClearState
             className="m-4"
             compact

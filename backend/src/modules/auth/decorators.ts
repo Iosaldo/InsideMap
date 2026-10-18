@@ -16,12 +16,13 @@ export const IS_PUBLIC = "insightos:isPublic";
 export const REQUIRED_SCOPES = "insightos:requiredScopes";
 export const REQUIRED_PERMISSIONS = "insightos:requiredPermissions";
 export const ALLOWED_PRINCIPALS = "insightos:allowedPrincipals";
+export const ALLOW_UNVERIFIED = "insightos:allowUnverified";
 
 /**
  * Opts a route out of authentication.
  *
- * Only three kinds of endpoint qualify: health probes, the login/refresh pair
- * that has no credential yet by definition, and provider webhooks — which are
+ * Only three kinds of endpoint qualify: health probes, the login/refresh/MFA-challenge
+ * routes that have no credential yet by definition, and provider webhooks — which are
  * not unauthenticated at all but authenticated by HMAC in `WebhookGuard`.
  */
 export const Public = () => SetMetadata(IS_PUBLIC, true);
@@ -43,3 +44,13 @@ export const RequirePermissions = (...permissions: Permission[]) =>
  */
 export const AllowPrincipals = (...kinds: Array<"api-key" | "user">) =>
   SetMetadata(ALLOWED_PRINCIPALS, kinds);
+
+/**
+ * Lets an unverified human session through.
+ *
+ * Default is to refuse everything except the three routes that exist so the
+ * person can learn they are unverified, ask for a new link, and leave: `/auth/me`,
+ * `/auth/verification-link`, `/auth/logout`. Leftover sessions from before
+ * verification was gated land on those instead of a locked console.
+ */
+export const AllowUnverified = () => SetMetadata(ALLOW_UNVERIFIED, true);

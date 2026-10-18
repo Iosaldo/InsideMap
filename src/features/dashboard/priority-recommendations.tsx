@@ -3,17 +3,14 @@
 import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 
-import { CardSkeleton, EmptyState, ErrorState } from "@/components/common/states";
+import { EmptyState } from "@/components/common/states";
 import { RecommendationCard } from "@/features/recommendations/recommendation-card";
 import { SectionHeader } from "@/components/common/page-header";
 import { Button } from "@/components/ui/button";
-import { useRecommendations } from "@/hooks/use-insight-queries";
+import { useDashboardSlice } from "@/features/dashboard/dashboard-overview-context";
 
 export function PriorityRecommendations() {
-  const { data, isLoading, error, refetch } = useRecommendations({
-    statuses: ["proposed", "under-review"],
-    limit: 3,
-  });
+  const { recommendations: data } = useDashboardSlice();
 
   return (
     <section className="space-y-3">
@@ -30,17 +27,7 @@ export function PriorityRecommendations() {
         }
       />
 
-      {isLoading && (
-        <div className="grid gap-3 lg:grid-cols-2 xl:grid-cols-3">
-          {Array.from({ length: 3 }, (_, i) => (
-            <CardSkeleton key={i} height={120} />
-          ))}
-        </div>
-      )}
-
-      {error && <ErrorState error={error} onRetry={() => refetch()} compact />}
-
-      {data?.length === 0 && (
+      {data.length === 0 && (
         <EmptyState
           compact
           title="No open recommendations"
@@ -48,7 +35,7 @@ export function PriorityRecommendations() {
         />
       )}
 
-      {data && data.length > 0 && (
+      {data.length > 0 && (
         <div className="grid gap-3 lg:grid-cols-2 xl:grid-cols-3">
           {data.map((recommendation) => (
             <RecommendationCard key={recommendation.id} recommendation={recommendation} />

@@ -46,6 +46,7 @@ async function ingestBaseline(count: number, durationMs = 200): Promise<void> {
 beforeEach(async () => {
   harness = await createHarness({
     scopes: ["events:write", "events:read", "signals:read", "simulations:read", "simulations:write"],
+    plan: "growth",
   });
   harness.configureProcess({ scopeKey: "process:checkout", displayName: "Checkout", domain: "Revenue" });
 });

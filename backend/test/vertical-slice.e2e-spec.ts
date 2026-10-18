@@ -18,7 +18,7 @@ let harness: Harness;
 beforeEach(async () => {
   // A fresh application per test: the in-memory adapters hold state, and a
   // shared instance would let one test's events warm another's baselines.
-  harness = await createHarness();
+  harness = await createHarness({ plan: "growth" });
 });
 
 afterEach(async () => {

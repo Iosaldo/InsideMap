@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import { EventWorkerService } from "./event-worker.service";
 import { AppConfigService } from "../../config/config.service";
 import { MemoryEventStream } from "../../infrastructure/memory/memory.adapters";
+import type { RetentionService } from "../entitlements/retention.service";
 import type { ProcessingService } from "./processing.service";
 
 /**
@@ -28,7 +29,11 @@ function makeWorker(handle: () => Promise<unknown>) {
   const stream = MemoryEventStream.withVisibilityTimeout(0);
   const processing = { handle } as unknown as ProcessingService;
 
-  return { worker: new EventWorkerService(processing, config, stream), stream };
+  const retention = { sweep: async () => ({ organizations: 0, eventsDeleted: 0, signalsDeleted: 0 }) };
+  return {
+    worker: new EventWorkerService(processing, config, stream, retention as RetentionService),
+    stream,
+  };
 }
 
 describe("EventWorkerService", () => {

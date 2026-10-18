@@ -21,7 +21,7 @@ import { Injectable } from "@nestjs/common";
  * checking anything meaningful.
  */
 
-export type SignatureScheme = "insightos" | "github" | "stripe";
+export type SignatureScheme = "insightos" | "github" | "stripe" | "slack";
 
 export type VerificationFailure =
   | "missing_signature"
@@ -55,9 +55,31 @@ export class WebhookSignatureService {
         return this.verifyTimestamped(input);
       case "github":
         return this.verifyGitHub(input);
+      case "slack":
+        return this.verifySlack(input);
       default:
         return { ok: false, reason: "unknown_scheme" };
     }
+  }
+
+  /**
+   * Tries secrets in order — current, then the previous one still inside its
+   * grace window. A mismatch is the only failure another secret can fix; a
+   * missing header or a stale timestamp would fail the same way on both.
+   */
+  verifyWithSecrets(
+    input: Omit<VerificationInput, "secret"> & { secrets: readonly string[] },
+  ): VerificationResult {
+    let last: VerificationResult = { ok: false, reason: "signature_mismatch" };
+
+    for (const secret of input.secrets) {
+      const result = this.verify({ ...input, secret });
+      if (result.ok) return result;
+      last = result;
+      if (result.reason !== "signature_mismatch") return result;
+    }
+
+    return last;
   }
 
   private verifyTimestamped(input: VerificationInput): VerificationResult {
@@ -109,6 +131,34 @@ export class WebhookSignatureService {
     return this.compare(expected, header.slice("sha256=".length), null);
   }
 
+  /**
+   * Slack Events API `v0:` — HMAC-SHA256 of `v0:{timestamp}:{rawBody}`.
+   *
+   * The timestamp is a separate header and is also inside the signed material,
+   * so editing it to look fresh invalidates the digest.
+   */
+  private verifySlack(input: VerificationInput): VerificationResult {
+    const header = input.headers["x-slack-signature"];
+    const timestampRaw = input.headers["x-slack-request-timestamp"];
+    if (!header || !timestampRaw) return { ok: false, reason: "missing_signature" };
+    if (!header.startsWith("v0=")) return { ok: false, reason: "malformed_signature" };
+
+    const signedAtSeconds = Number(timestampRaw);
+    if (!Number.isFinite(signedAtSeconds)) return { ok: false, reason: "malformed_signature" };
+
+    const signedAt = signedAtSeconds * 1000;
+    if (Math.abs(input.now - signedAt) > input.toleranceSeconds * 1000) {
+      return { ok: false, reason: "timestamp_out_of_tolerance" };
+    }
+
+    const expected = createHmac("sha256", input.secret)
+      .update(`v0:${timestampRaw}:`)
+      .update(input.rawBody)
+      .digest("hex");
+
+    return this.compare(expected, header.slice("v0=".length), signedAt);
+  }
+
   private compare(
     expected: string,
     provided: string,
@@ -135,5 +185,18 @@ export class WebhookSignatureService {
       .update(rawBody)
       .digest("hex");
     return `t=${timestamp},v1=${signature}`;
+  }
+
+  /** Slack Events API signature pair, for tests. */
+  signSlack(
+    secret: string,
+    rawBody: Buffer,
+    atMs: number,
+  ): { timestamp: string; signature: string } {
+    const timestamp = String(Math.floor(atMs / 1000));
+    const signature =
+      "v0=" +
+      createHmac("sha256", secret).update(`v0:${timestamp}:`).update(rawBody).digest("hex");
+    return { timestamp, signature };
   }
 }

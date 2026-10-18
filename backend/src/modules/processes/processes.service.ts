@@ -10,6 +10,7 @@ import {
   type ProcessRecord,
   type ProcessRepository,
   type ProcessStage,
+  type RecommendationRecord,
   type SignalRepository,
 } from "../../ports";
 import type { CanonicalEvent } from "../../domain/events/canonical-event";
@@ -139,6 +140,58 @@ export class ProcessesService {
     return processes.map((process) => this.summarise(process, context, now));
   }
 
+  /**
+   * Same summaries as `list`, from sets the dashboard already loaded.
+   *
+   * Last-seen and open-recommendation counts come from those samples rather
+   * than extra queries, so a process with no events in the window is unknown.
+   */
+  summariesFromLoaded(
+    processes: readonly ProcessRecord[],
+    events: readonly CanonicalEvent[],
+    signals: readonly Signal[],
+    recommendations: readonly RecommendationRecord[],
+    now: number,
+  ): ProcessSummary[] {
+    const eventsByProcess = new Map<string, CanonicalEvent[]>();
+    const lastSeen = new Map<string, number>();
+    for (const event of events) {
+      if (event.processId === null) continue;
+      const bucket = eventsByProcess.get(event.processId);
+      if (bucket) bucket.push(event);
+      else eventsByProcess.set(event.processId, [event]);
+      const previous = lastSeen.get(event.processId);
+      if (previous === undefined || event.timestamp > previous) {
+        lastSeen.set(event.processId, event.timestamp);
+      }
+    }
+
+    const signalsByProcess = new Map<string, Signal[]>();
+    for (const signal of signals) {
+      if (signal.processId === null) continue;
+      const bucket = signalsByProcess.get(signal.processId);
+      if (bucket) bucket.push(signal);
+      else signalsByProcess.set(signal.processId, [signal]);
+    }
+
+    const openRecommendations = new Map<string, number>();
+    for (const recommendation of recommendations) {
+      if (recommendation.processConfigId === null) continue;
+      openRecommendations.set(
+        recommendation.processConfigId,
+        (openRecommendations.get(recommendation.processConfigId) ?? 0) + 1,
+      );
+    }
+
+    const context: ProcessContext = {
+      eventsByProcess,
+      signalsByProcess,
+      lastSeen,
+      openRecommendations,
+    };
+    return processes.map((process) => this.summarise(process, context, now));
+  }
+
   async options(organizationId: string, now = Date.now()): Promise<ProcessOption[]> {
     const summaries = await this.list(organizationId, now);
     return summaries.map((summary) => ({
@@ -264,20 +317,18 @@ export class ProcessesService {
   ): Promise<ProcessContext> {
     const processIds = processes.map(processIdOf);
 
-    const [page, signals, lastSeen, openRecommendations] = await Promise.all([
-      this.events.list({
-        organizationId,
-        from: now - WINDOW_MS,
-        to: now,
-        limit: SAMPLE_LIMIT,
-      }),
-      this.signals.list(organizationId, { states: ["active", "acknowledged"] }, 500),
-      this.events.lastEventAtByProcess(organizationId, processIds),
-      this.processes.countOpenRecommendations(
-        organizationId,
-        processes.map((process) => process.id),
-      ),
-    ]);
+    const page = await this.events.list({
+      organizationId,
+      from: now - WINDOW_MS,
+      to: now,
+      limit: SAMPLE_LIMIT,
+    });
+    const signals = await this.signals.list(organizationId, { states: ["active", "acknowledged"] }, 500);
+    const lastSeen = await this.events.lastEventAtByProcess(organizationId, processIds);
+    const openRecommendations = await this.processes.countOpenRecommendations(
+      organizationId,
+      processes.map((process) => process.id),
+    );
 
     const eventsByProcess = new Map<string, CanonicalEvent[]>();
     for (const event of page.items) {

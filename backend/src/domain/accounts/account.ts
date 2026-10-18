@@ -9,9 +9,44 @@
  * rather than inside a request handler.
  */
 
-export type Plan = "trial" | "business" | "enterprise";
+export type Plan = "free" | "starter" | "growth" | "business" | "enterprise";
+export type PaidPlan = "starter" | "growth" | "business";
 
-export const PLANS = ["trial", "business", "enterprise"] as const satisfies readonly Plan[];
+export const PLANS = ["free", "starter", "growth", "business", "enterprise"] as const satisfies readonly Plan[];
+export const PAID_PLANS = ["starter", "growth", "business"] as const satisfies readonly PaidPlan[];
+
+export type SubscriptionStatus =
+  | "trialing"
+  | "active"
+  | "past_due"
+  | "canceled"
+  | "incomplete"
+  | "incomplete_expired"
+  | "unpaid";
+
+export const SUBSCRIPTION_STATUSES = [
+  "trialing",
+  "active",
+  "past_due",
+  "canceled",
+  "incomplete",
+  "incomplete_expired",
+  "unpaid",
+] as const satisfies readonly SubscriptionStatus[];
+
+export type BillingProvider = "none" | "stripe" | "contract";
+export type BillingInterval = "month" | "year";
+
+/**
+ * Statuses that keep the subscribed plan's write entitlements.
+ *
+ * Everything else falls back to Free limits. Existing rows are never deleted.
+ */
+export const WRITE_ACCESS_STATUSES: ReadonlySet<SubscriptionStatus> = new Set([
+  "trialing",
+  "active",
+  "past_due",
+]);
 
 export interface Organization {
   id: string;

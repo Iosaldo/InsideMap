@@ -4,6 +4,7 @@ import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { parseCreateAccountRequest } from "./account-request";
 import { AccountsService, type CreatedAccount } from "./accounts.service";
 import { Public } from "../auth/decorators";
+import { PublicRateLimitGuard } from "../../common/guards/public-rate-limit.guard";
 import { PROVISIONING_HEADER, ProvisioningGuard } from "../auth/provisioning.guard";
 import { success, type SuccessEnvelope } from "../../common/http/envelope";
 import type { AuthenticatedRequest } from "../auth/tenant-context";
@@ -13,8 +14,7 @@ import type { AuthenticatedRequest } from "../auth/tenant-context";
  *
  * The one endpoint with no tenant context, because it is what produces one. It
  * is authenticated by the operator provisioning token instead, and rate
- * limiting is deliberately absent: the tenant-keyed limiter has nothing to key
- * on here, and the token is what bounds who can call this at all.
+ * limited by IP so a leaked token cannot mint tenants without bound.
  */
 @ApiTags("accounts")
 @Controller("accounts")
@@ -28,7 +28,7 @@ export class AccountsController {
   // one. Without it the route answered 401 to every caller, including a
   // correctly configured operator.
   @Public()
-  @UseGuards(ProvisioningGuard)
+  @UseGuards(PublicRateLimitGuard, ProvisioningGuard)
   @HttpCode(201)
   @ApiOperation({
     summary: "Create an organization and its first API key",

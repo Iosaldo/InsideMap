@@ -35,7 +35,8 @@ export class RedisEventStream implements EventStream, OnModuleInit, OnModuleDest
     this.deadLetterKey = `${this.streamKey}:dead`;
     this.group = config.get("EVENT_STREAM_GROUP");
     // Distinct per process so pending entries can be attributed after a crash.
-    this.consumerName = `${process.env.HOSTNAME ?? "worker"}-${process.pid}`;
+    this.consumerName =
+      config.get("EVENT_STREAM_CONSUMER_NAME") ?? `${process.env.HOSTNAME ?? "worker"}-${process.pid}`;
   }
 
   async onModuleInit(): Promise<void> {
@@ -70,6 +71,44 @@ export class RedisEventStream implements EventStream, OnModuleInit, OnModuleDest
   }
 
   async consume<T>(count: number, blockMs: number): Promise<StreamMessage<T>[]> {
+    // Idle PEL entries first: a worker that died mid-batch left these claimed
+    // by a consumer that will never ack. XREADGROUP `>` never returns them.
+    const reclaimed = await this.reclaimIdle(count);
+    const remaining = count - reclaimed.length;
+    const fresh =
+      remaining > 0 ? await this.readNew(remaining, reclaimed.length > 0 ? 0 : blockMs) : [];
+
+    return this.hydrate([...reclaimed, ...fresh]);
+  }
+
+  /**
+   * Claims pending entries that have sat idle longer than the visibility
+   * timeout, so another consumer can finish what a crashed one started.
+   */
+  private async reclaimIdle(count: number): Promise<Array<[string, string[]]>> {
+    const minIdle = this.config.get("EVENT_STREAM_VISIBILITY_TIMEOUT_MS");
+
+    try {
+      // Redis 6.2+: [nextStartId, [[id, fields], ...], [deletedIds]?]
+      const result = (await this.client.call(
+        "XAUTOCLAIM",
+        this.streamKey,
+        this.group,
+        this.consumerName,
+        String(minIdle),
+        "0-0",
+        "COUNT",
+        String(count),
+      )) as [string, Array<[string, string[]]>] | null;
+
+      return result?.[1] ?? [];
+    } catch (error) {
+      this.logger.warn({ error }, "XAUTOCLAIM failed; idle pending entries were not reclaimed");
+      return [];
+    }
+  }
+
+  private async readNew(count: number, blockMs: number): Promise<Array<[string, string[]]>> {
     const response = (await this.client.xreadgroup(
       "GROUP",
       this.group,
@@ -83,9 +122,11 @@ export class RedisEventStream implements EventStream, OnModuleInit, OnModuleDest
       ">",
     )) as Array<[string, Array<[string, string[]]>]> | null;
 
-    if (!response || response.length === 0) return [];
+    return response?.[0]?.[1] ?? [];
+  }
 
-    const entries = response[0]?.[1] ?? [];
+  private async hydrate<T>(entries: Array<[string, string[]]>): Promise<StreamMessage<T>[]> {
+    const counts = await this.deliveryCounts(entries.map(([id]) => id));
     const messages: StreamMessage<T>[] = [];
 
     for (const [id, fields] of entries) {
@@ -97,7 +138,7 @@ export class RedisEventStream implements EventStream, OnModuleInit, OnModuleDest
         messages.push({
           id,
           payload: JSON.parse(raw) as T,
-          deliveryCount: await this.deliveryCount(id),
+          deliveryCount: counts.get(id) ?? 1,
         });
       } catch {
         // Unparseable payload will never become parseable; retrying is pointless.
@@ -112,19 +153,29 @@ export class RedisEventStream implements EventStream, OnModuleInit, OnModuleDest
    * Redis tracks delivery count in the pending-entries list, so the retry budget
    * survives a worker crash — an in-process counter would reset with the process
    * and retry a poison message forever.
+   *
+   * `XPENDING key group id id 1` reads *that* entry. `XPENDING … - + 1` returns
+   * only the oldest pending message, so every other id in the batch was counted
+   * as 1 and the DLQ path never fired.
    */
-  private async deliveryCount(id: string): Promise<number> {
-    const pending = (await this.client.xpending(
-      this.streamKey,
-      this.group,
-      "-",
-      "+",
-      1,
-      this.consumerName,
-    )) as Array<[string, string, number, number]>;
+  private async deliveryCounts(ids: readonly string[]): Promise<Map<string, number>> {
+    const counts = new Map<string, number>();
+    if (ids.length === 0) return counts;
 
-    const entry = pending.find(([entryId]) => entryId === id);
-    return entry?.[3] ?? 1;
+    const pipeline = this.client.pipeline();
+    for (const id of ids) {
+      pipeline.xpending(this.streamKey, this.group, id, id, 1);
+    }
+
+    const results = await pipeline.exec();
+    for (const [index, id] of ids.entries()) {
+      const tuple = results?.[index];
+      const pending = (tuple?.[1] ?? []) as Array<[string, string, number, number]>;
+      const entry = pending[0];
+      counts.set(id, entry?.[0] === id ? (entry[3] ?? 1) : 1);
+    }
+
+    return counts;
   }
 
   async acknowledge(messageId: string): Promise<void> {

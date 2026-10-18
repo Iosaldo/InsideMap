@@ -10,6 +10,7 @@ import {
   type Baseline,
   type Scenario,
 } from "../../domain/simulation/queueing";
+import { EntitlementsService } from "../entitlements/entitlements.service";
 import {
   CLOCK,
   EVENT_REPOSITORY,
@@ -133,6 +134,7 @@ export class SimulationsService {
     @Inject(USER_REPOSITORY) private readonly users: UserRepository,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
+    private readonly entitlements: EntitlementsService,
   ) {}
 
   levers(): readonly ScenarioLeverRecord[] {
@@ -176,6 +178,7 @@ export class SimulationsService {
    * make the refusal look like a bug in the console.
    */
   async run(context: RunContext, input: ScenarioInput): Promise<SimulationRecord> {
+    await this.entitlements.assertSimulationAvailable(context.organizationId);
     const startedAt = this.clock.now();
     const actor = await this.users.findById(context.actorUserId);
     const scenario = toScenario(input);

@@ -1,6 +1,7 @@
 import {
   ConnectorError,
   type ConnectorAuthorizeInput,
+  type ConnectorContext,
   type ConnectorExchangeInput,
   type ConnectorProvider,
   type ConnectorResource,
@@ -23,6 +24,7 @@ import {
  */
 
 const API = "https://api.github.com";
+const REQUEST_TIMEOUT_MS = 10_000;
 
 /** See the class comment: these mirror what `GitHubAdapter` normalizes. */
 const SUBSCRIBED_EVENTS = [
@@ -67,9 +69,42 @@ function headers(accessToken: string): Record<string, string> {
   };
 }
 
+function retryAfterMs(response: Response): number {
+  const raw = response.headers.get("retry-after");
+  if (!raw) return 60_000;
+
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+
+  const at = Date.parse(raw);
+  if (!Number.isNaN(at)) return Math.max(0, at - Date.now());
+
+  return 60_000;
+}
+
+async function githubFetch(url: string, init: RequestInit): Promise<Response> {
+  const response = await fetch(url, {
+    ...init,
+    signal: init.signal ?? AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+
+  if (response.status === 429) {
+    const wait = retryAfterMs(response);
+    throw new ConnectorError(
+      `GitHub rate-limited the request. Retry after ${Math.ceil(wait / 1000)} seconds.`,
+      429,
+      wait,
+    );
+  }
+
+  return response;
+}
+
 export class GitHubConnector implements ConnectorProvider {
   readonly vendor = "github";
   readonly label = "GitHub";
+  readonly authMode = "oauth" as const;
+  readonly registersDeliveryUrl = true;
 
   authorizeUrl(input: ConnectorAuthorizeInput): string {
     const params = new URLSearchParams({
@@ -85,7 +120,7 @@ export class GitHubConnector implements ConnectorProvider {
   }
 
   async exchange(input: ConnectorExchangeInput): Promise<ConnectorToken> {
-    const response = await fetch("https://github.com/login/oauth/access_token", {
+    const response = await githubFetch("https://github.com/login/oauth/access_token", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: JSON.stringify({
@@ -136,14 +171,18 @@ export class GitHubConnector implements ConnectorProvider {
    * a hook. Listing the rest would offer choices that fail with a 403 after the
    * operator has already picked one.
    */
-  async listResources(accessToken: string): Promise<ConnectorResource[]> {
+  async listResources(connection: ConnectorContext): Promise<ConnectorResource[]> {
+    const accessToken = connection.accessToken;
+    if (!accessToken) {
+      throw new ConnectorError("This integration has not been authorized.");
+    }
     const params = new URLSearchParams({
       per_page: "100",
       sort: "updated",
       affiliation: "owner,collaborator,organization_member",
     });
 
-    const response = await fetch(`${API}/user/repos?${params.toString()}`, {
+    const response = await githubFetch(`${API}/user/repos?${params.toString()}`, {
       headers: headers(accessToken),
     });
 
@@ -177,7 +216,7 @@ export class GitHubConnector implements ConnectorProvider {
     deliveryUrl: string;
     secret: string;
   }): Promise<ConnectorSubscription> {
-    const response = await fetch(`${API}/repos/${input.resourceId}/hooks`, {
+    const response = await githubFetch(`${API}/repos/${input.resourceId}/hooks`, {
       method: "POST",
       headers: { ...headers(input.accessToken), "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -216,7 +255,7 @@ export class GitHubConnector implements ConnectorProvider {
     resourceId: string;
     subscriptionId: string;
   }): Promise<void> {
-    const response = await fetch(
+    const response = await githubFetch(
       `${API}/repos/${input.resourceId}/hooks/${input.subscriptionId}`,
       { method: "DELETE", headers: headers(input.accessToken) },
     );

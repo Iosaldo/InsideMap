@@ -2,13 +2,26 @@ import { createHash, randomBytes } from "node:crypto";
 
 import { Inject, Injectable, Logger } from "@nestjs/common";
 
+import { runWithRls } from "../../infrastructure/prisma/rls-context";
 import { ConnectorRegistry } from "./connectors/connector.registry";
-import { ConnectorError, type ConnectorProvider, type ConnectorResource } from "./connectors/connector";
+import {
+  ConnectorError,
+  connectorCanAuthorize,
+  connectorRegistersDeliveryUrl,
+  type ConnectorProvider,
+  type ConnectorResource,
+} from "./connectors/connector";
 import { findCatalogueEntry, type CatalogueEntry } from "./catalogue";
 import { processScopeKeyForResource } from "../../domain/processes/correlation";
 import { IntegrationsService } from "./integrations.service";
+import { EntitlementsService } from "../entitlements/entitlements.service";
 import { AppConfigService } from "../../config/config.service";
+import type { AppConfig } from "../../config/configuration";
 import { AppError } from "../../common/errors/app-error";
+import {
+  CircuitBreaker,
+  connectorCircuitKey,
+} from "../../infrastructure/resilience/circuit-breaker";
 import type { RequestOrigin } from "../auth/auth.service";
 import {
   AUDIT_LOG,
@@ -17,6 +30,8 @@ import {
   ID_GENERATOR,
   INTEGRATION_CREDENTIAL_REPOSITORY,
   INTEGRATION_REPOSITORY,
+  INTEGRATION_RESOURCE_REPOSITORY,
+  OAUTH_NONCE_STORE,
   PROCESS_REPOSITORY,
   type AuditLog,
   type Clock,
@@ -25,6 +40,8 @@ import {
   type IntegrationCredentialRepository,
   type IntegrationRecord,
   type IntegrationRepository,
+  type IntegrationResourceRepository,
+  type OAuthNonceStore,
   type ProcessRepository,
 } from "../../ports";
 
@@ -72,15 +89,13 @@ const CI_DETECTION_WINDOW_MS = 6 * 60 * 60 * 1000;
  * configured" instead of a compile error.
  *
  * These are the *connector* credentials, not the sign-in ones. GitHub matches a
- * redirect_uri on host and port, and the two flows return to different hosts, so
+ * redirect_uri on host and path, and the two flows return to different routes, so
  * one OAuth App cannot serve both.
  */
-const CLIENT_CONFIG = {
+const CLIENT_CONFIG: Record<string, { id: keyof AppConfig; secret: keyof AppConfig }> = {
   github: { id: "GITHUB_CONNECTOR_CLIENT_ID", secret: "GITHUB_CONNECTOR_CLIENT_SECRET" },
-} as const satisfies Record<
-  string,
-  { id: "GITHUB_CONNECTOR_CLIENT_ID"; secret: "GITHUB_CONNECTOR_CLIENT_SECRET" }
->;
+  slack: { id: "SLACK_CONNECTOR_CLIENT_ID", secret: "SLACK_CONNECTOR_CLIENT_SECRET" },
+};
 
 interface StatePayload {
   vendor: string;
@@ -114,14 +129,19 @@ export class IntegrationsOAuthService {
     @Inject(PROCESS_REPOSITORY) private readonly processes: ProcessRepository,
     @Inject(INTEGRATION_CREDENTIAL_REPOSITORY)
     private readonly credentials: IntegrationCredentialRepository,
+    @Inject(INTEGRATION_RESOURCE_REPOSITORY)
+    private readonly storedResources: IntegrationResourceRepository,
     @Inject(ENCRYPTOR) private readonly encryptor: Encryptor,
     @Inject(AUDIT_LOG) private readonly audit: AuditLog,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
+    @Inject(OAUTH_NONCE_STORE) private readonly nonces: OAuthNonceStore,
+    private readonly circuits: CircuitBreaker,
+    private readonly entitlements: EntitlementsService,
   ) {}
 
   /** Leg 1. Authenticated, so the state can be sealed with who is asking. */
-  begin(organizationId: string, vendor: string, actorUserId: string): AuthorizationStart {
+  async begin(organizationId: string, vendor: string, actorUserId: string): Promise<AuthorizationStart> {
     const { connector, entry, clientId } = this.usableConnector(vendor);
 
     // 32 bytes base64url sits inside PKCE's 43..128 character range with no
@@ -129,6 +149,11 @@ export class IntegrationsOAuthService {
     // costs nothing and a connector that honours it gets the protection.
     const codeVerifier = randomBytes(32).toString("base64url");
     const codeChallenge = createHash("sha256").update(codeVerifier).digest("base64url");
+    const nonce = randomBytes(16).toString("base64url");
+
+    if (!(await this.nonces.reserve(nonce, STATE_TTL_MS))) {
+      throw AppError.unauthenticated("This connection request is not valid. Start again.");
+    }
 
     const state = this.encryptor.encrypt(
       JSON.stringify({
@@ -136,14 +161,14 @@ export class IntegrationsOAuthService {
         organizationId,
         actorUserId,
         codeVerifier,
-        nonce: randomBytes(16).toString("base64url"),
+        nonce,
         issuedAt: this.clock.now(),
       } satisfies StatePayload),
     );
 
     return {
       grantSummary: entry.oauth.grantSummary,
-      url: connector.authorizeUrl({
+      url: connector.authorizeUrl!({
         clientId,
         redirectUri: this.redirectUri(connector.vendor),
         state,
@@ -168,11 +193,29 @@ export class IntegrationsOAuthService {
   ): Promise<CallbackOutcome> {
     const { connector, clientId, clientSecret } = this.usableConnector(vendor);
     const payload = this.readState(state, connector.vendor);
+    if (!(await this.nonces.consume(payload.nonce))) {
+      throw AppError.unauthenticated("This connection request is not valid. Start again.");
+    }
+
+    return runWithRls(
+      { organizationId: payload.organizationId, userId: payload.actorUserId },
+      () => this.finishComplete(connector, clientId, clientSecret, code, payload, origin),
+    );
+  }
+
+  private async finishComplete(
+    connector: ConnectorProvider,
+    clientId: string,
+    clientSecret: string,
+    code: string,
+    payload: StatePayload,
+    origin: RequestOrigin,
+  ): Promise<CallbackOutcome> {
     const now = this.clock.now();
 
     let token;
     try {
-      token = await connector.exchange({
+      token = await connector.exchange!({
         code,
         clientId,
         clientSecret,
@@ -188,7 +231,18 @@ export class IntegrationsOAuthService {
       return { kind: "refused", reason: "exchange_failed" };
     }
 
-    const integration = await this.pendingOrNewIntegration(payload, origin);
+    if (token.externalId) {
+      const taken = await this.integrations.findByVendorExternalId(connector.vendor, token.externalId);
+      if (taken && taken.organizationId !== payload.organizationId) {
+        await this.recordAudit(payload, "integration.authorized", null, "failure", {
+          vendor: connector.vendor,
+          reason: "workspace_in_use",
+        }, origin, now);
+        return { kind: "refused", reason: "workspace_in_use" };
+      }
+    }
+
+    const integration = await this.pendingOrNewIntegration(payload, origin, token.externalId ?? null);
 
     await this.credentials.save(
       integration.id,
@@ -200,6 +254,18 @@ export class IntegrationsOAuthService {
       },
       now,
     );
+
+    if (token.externalId) {
+      await this.integrations.update(payload.organizationId, integration.id, {
+        name: token.accountLabel ? `${connector.label} · ${token.accountLabel}` : integration.name,
+        externalId: token.externalId,
+        settings: {
+          ...integration.settings,
+          teamId: token.externalId,
+          ...(token.accountLabel ? { teamName: token.accountLabel } : {}),
+        },
+      });
+    }
 
     await this.recordAudit(payload, "integration.authorized", integration.id, "success", {
       vendor: connector.vendor,
@@ -220,8 +286,16 @@ export class IntegrationsOAuthService {
   private async pendingOrNewIntegration(
     payload: StatePayload,
     origin: RequestOrigin,
+    workspaceId: string | null,
   ): Promise<IntegrationRecord> {
     const existing = await this.integrations.list(payload.organizationId, {});
+    if (workspaceId) {
+      const match = existing.find(
+        (integration) => integration.vendor === payload.vendor && integration.externalId === workspaceId,
+      );
+      if (match) return match;
+    }
+
     const pending = existing.find(
       (integration) => integration.vendor === payload.vendor && integration.externalId === null,
     );
@@ -246,10 +320,42 @@ export class IntegrationsOAuthService {
   /** Leg 3a. What this integration's token can be pointed at. */
   async listResources(organizationId: string, id: string): Promise<ConnectorResource[]> {
     const { connector, accessToken } = await this.authorized(organizationId, id);
+    const key = connectorCircuitKey(organizationId, connector.vendor);
+    const now = this.clock.now();
+
+    if (this.circuits.isOpen(key, now)) {
+      throw AppError.dependencyUnavailable(
+        `${connector.label} is cooling down after repeated failures. Try again shortly.`,
+      );
+    }
 
     try {
-      return await connector.listResources(accessToken);
+      if (!connector.listResources) {
+        throw AppError.validation(
+          "This connector has no resources to pick",
+          `${connector.label} does not list selectable resources.`,
+        );
+      }
+      const listed = await connector.listResources({
+        organizationId,
+        integrationId: id,
+        accessToken,
+        secret: accessToken,
+        resources: [],
+      });
+      this.circuits.recordSuccess(key);
+      const stored = await this.storedResources.list(organizationId, id);
+      const byId = new Map(stored.map((resource) => [resource.externalId, resource]));
+      return listed.map((resource) => {
+        const match = byId.get(resource.id);
+        return {
+          ...resource,
+          selected: match?.selected === true,
+          mapping: match?.selected ? match.metadata : undefined,
+        };
+      });
     } catch (error) {
+      await this.noteProviderFailure(organizationId, id, key, now, error);
       throw this.asAppError(error, connector);
     }
   }
@@ -292,14 +398,33 @@ export class IntegrationsOAuthService {
 
     const attached = await this.integrations.update(organizationId, id, {
       name: `${connector.label} · ${resourceId}`,
-      externalId: resourceId,
-      settings: {
-        ...integration.settings,
-        repository: resourceId,
-        subscriptionId: subscription.subscriptionId,
-      },
+      externalId: connectorRegistersDeliveryUrl(connector)
+        ? resourceId
+        : (integration.externalId ?? resourceId),
+      settings: connectorRegistersDeliveryUrl(connector)
+        ? {
+            ...integration.settings,
+            repository: resourceId,
+            subscriptionId: subscription.subscriptionId,
+          }
+        : {
+            ...integration.settings,
+            subscriptionId: subscription.subscriptionId,
+          },
     });
     if (!attached) throw AppError.notFound("integration");
+
+    await this.storedResources.upsert({
+      id: this.ids.generate("irs"),
+      organizationId,
+      integrationId: id,
+      externalId: resourceId,
+      resourceType: "resource",
+      name: resourceId,
+      selected: true,
+      metadata: {},
+      createdAt: now,
+    });
 
     await this.integrations.setState(organizationId, id, "connected", now);
 
@@ -352,14 +477,24 @@ export class IntegrationsOAuthService {
     if (scopeKey === null) return;
 
     try {
-      const process = await this.processes.provisionForScope({
+      const existing = (await this.processes.list(organizationId, { includeArchived: true })).find(
+        (process) => process.scopeKey === scopeKey,
+      );
+      if (!existing) await this.entitlements.assertProcessSlot(organizationId);
+
+        const process = await this.processes.provisionForScope({
         id: this.ids.generate("prc"),
         organizationId,
         scopeKey,
-        displayName: `${resourceId} CI`,
+        displayName: vendor === "github" ? `${resourceId} CI` : resourceId,
         slug: scopeKey.replace(/^process:/, ""),
-        description: `Continuous integration for ${resourceId}, connected from ${vendor}.`,
-        detectionWindowMs: CI_DETECTION_WINDOW_MS,
+        description:
+          vendor === "github"
+            ? `Continuous integration for ${resourceId}, connected from ${vendor}.`
+            : vendor === "slack"
+              ? `Channel activity for ${resourceId}, connected from Slack.`
+              : `${resourceId}, connected from ${vendor}.`,
+        detectionWindowMs: vendor === "github" ? CI_DETECTION_WINDOW_MS : null,
         createdAt: now,
       });
 
@@ -388,39 +523,67 @@ export class IntegrationsOAuthService {
     resourceId: string,
     actor: { actorUserId: string; origin: RequestOrigin },
   ): Promise<{ subscriptionId: string }> {
-    const secret = randomBytes(32).toString("base64url");
-    const prefix = await this.credentials.rotateWebhookSecret(organizationId, id, secret);
-
-    // Recorded because it is a credential change: after this the previous
-    // signing secret stops verifying, and an operator reading the trail should
-    // be able to see when that happened and why.
-    if (prefix !== null) {
-      await this.recordAudit(
-        { organizationId, actorUserId: actor.actorUserId },
-        "integration.secret.rotated",
-        id,
-        "success",
-        { vendor: connector.vendor, reason: "webhook_registration" },
-        actor.origin,
-        this.clock.now(),
+    const key = connectorCircuitKey(organizationId, connector.vendor);
+    const now = this.clock.now();
+    if (this.circuits.isOpen(key, now)) {
+      throw AppError.dependencyUnavailable(
+        `${connector.label} is cooling down after repeated failures. Try again shortly.`,
       );
     }
 
-    if (!prefix) {
-      throw AppError.validation(
-        "This integration has no delivery credential",
-        "Its API key was revoked. Remove the integration and connect it again.",
+    const bindsUrl = connectorRegistersDeliveryUrl(connector);
+    let deliveryUrl = "";
+    let secret = "";
+
+    if (bindsUrl) {
+      secret = randomBytes(32).toString("base64url");
+      const graceMs = this.config.get("WEBHOOK_SECRET_GRACE_HOURS") * 60 * 60 * 1000;
+      const prefix = await this.credentials.rotateWebhookSecret(
+        organizationId,
+        id,
+        secret,
+        this.clock.now() + graceMs,
       );
+
+      if (prefix !== null) {
+        await this.recordAudit(
+          { organizationId, actorUserId: actor.actorUserId },
+          "integration.secret.rotated",
+          id,
+          "success",
+          { vendor: connector.vendor, reason: "webhook_registration" },
+          actor.origin,
+          this.clock.now(),
+        );
+      }
+
+      if (!prefix) {
+        throw AppError.validation(
+          "This integration has no delivery credential",
+          "Its API key was revoked. Remove the integration and connect it again.",
+        );
+      }
+
+      deliveryUrl = `${this.integrationsService.publicApiUrl()}/webhooks/${connector.vendor}/${prefix}`;
     }
 
     try {
-      return await connector.subscribe({
+      if (!connector.subscribe) {
+        throw AppError.validation(
+          "This connector cannot subscribe",
+          `${connector.label} does not register webhooks.`,
+        );
+      }
+      const subscription = await connector.subscribe({
         accessToken,
         resourceId,
-        deliveryUrl: `${this.integrationsService.publicApiUrl()}/webhooks/${connector.vendor}/${prefix}`,
+        deliveryUrl,
         secret,
       });
+      this.circuits.recordSuccess(key);
+      return subscription;
     } catch (error) {
+      await this.noteProviderFailure(organizationId, id, key, this.clock.now(), error);
       throw this.asAppError(error, connector);
     }
   }
@@ -444,13 +607,17 @@ export class IntegrationsOAuthService {
     if (integration.externalId === null || typeof subscriptionId !== "string") return;
 
     const connector = this.registry.get(integration.vendor);
-    const credential = await this.credentials.read(id);
-    if (!connector || !credential) return;
+    if (!connector?.unsubscribe) return;
 
     try {
+      const credential = await this.credentials.read(id);
+      if (!credential) return;
+
       await connector.unsubscribe({
         accessToken: credential.accessToken,
-        resourceId: integration.externalId,
+        resourceId: connectorRegistersDeliveryUrl(connector)
+          ? integration.externalId
+          : subscriptionId,
         subscriptionId,
       });
     } catch (error) {
@@ -471,12 +638,19 @@ export class IntegrationsOAuthService {
     const credential = await this.credentials.read(id);
     if (!connector || !credential) return;
 
+    const resourceId = connectorRegistersDeliveryUrl(connector)
+      ? integration.externalId
+      : typeof integration.settings["subscriptionId"] === "string"
+        ? integration.settings["subscriptionId"]
+        : null;
+    if (!resourceId) return;
+
     const subscription = await this.subscribe(
       connector,
       credential.accessToken,
       organizationId,
       id,
-      integration.externalId,
+      resourceId,
       actor,
     );
 
@@ -527,16 +701,20 @@ export class IntegrationsOAuthService {
     if (!entry?.oauth) throw AppError.notFound("connector");
 
     const connector = this.registry.get(vendor);
-    if (!connector) throw AppError.notFound("connector");
+    if (!connector || !connectorCanAuthorize(connector) || !connector.listResources) {
+      throw AppError.notFound("connector");
+    }
 
     // A connector whose events the pipeline cannot normalize is refused before
     // the operator is sent anywhere — granting access at the provider to feed an
     // integration that would reject every delivery is worse than saying no.
     this.integrationsService.assertAvailable(entry);
 
-    const keys = CLIENT_CONFIG[vendor as keyof typeof CLIENT_CONFIG];
-    const clientId = keys ? this.config.get(keys.id) : undefined;
-    const clientSecret = keys ? this.config.get(keys.secret) : undefined;
+    const keys = CLIENT_CONFIG[vendor];
+    const clientIdRaw = keys ? this.config.get(keys.id) : undefined;
+    const clientSecretRaw = keys ? this.config.get(keys.secret) : undefined;
+    const clientId = typeof clientIdRaw === "string" ? clientIdRaw : undefined;
+    const clientSecret = typeof clientSecretRaw === "string" ? clientSecretRaw : undefined;
 
     // Both halves or none: an id without a secret fails at the token exchange,
     // by which point the operator has already been to the provider and back.
@@ -595,12 +773,46 @@ export class IntegrationsOAuthService {
   }
 
   private asAppError(error: unknown, connector: ConnectorProvider): AppError {
+    if (error instanceof ConnectorError && error.status === 429) {
+      const seconds = Math.max(1, Math.ceil((error.retryAfterMs ?? 60_000) / 1000));
+      return AppError.rateLimited(seconds);
+    }
+
     if (error instanceof ConnectorError) {
       return AppError.validation(`${connector.label} refused the request`, error.message);
     }
 
     this.logger.warn({ error, vendor: connector.vendor }, "connector call failed");
     return AppError.dependencyUnavailable(`${connector.label} could not be reached.`);
+  }
+
+  /**
+   * Opens the provider circuit and marks the integration degraded so the
+   * console shows the outage without blocking inbound deliveries (those still
+   * authenticate against the credential).
+   */
+  private async noteProviderFailure(
+    organizationId: string,
+    integrationId: string,
+    key: string,
+    now: number,
+    error: unknown,
+  ): Promise<void> {
+    let opened = false;
+    if (error instanceof ConnectorError && error.status === 429) {
+      this.circuits.trip(key, now, error.retryAfterMs ?? 60_000);
+      opened = true;
+    } else {
+      opened = this.circuits.recordFailure(key, now);
+    }
+
+    if (!opened) return;
+
+    try {
+      await this.integrations.setState(organizationId, integrationId, "degraded", now);
+    } catch (updateError) {
+      this.logger.warn({ error: updateError, integrationId }, "could not mark integration degraded");
+    }
   }
 
   private async recordAudit(

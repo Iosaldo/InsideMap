@@ -3,6 +3,7 @@ import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 
 import {
   OverviewService,
+  type DashboardOverview,
   type EmergingRisk,
   type EventBucket,
   type Kpi,
@@ -10,6 +11,7 @@ import {
 } from "./overview.service";
 import { RequireScopes } from "../auth/decorators";
 import { Tenant, type AuthenticatedRequest, type TenantContext } from "../auth/tenant-context";
+import type { RecommendationRecord } from "../../ports";
 import { success, type SuccessEnvelope } from "../../common/http/envelope";
 
 /**
@@ -24,6 +26,22 @@ import { success, type SuccessEnvelope } from "../../common/http/envelope";
 @Controller("overview")
 export class OverviewController {
   constructor(private readonly overview: OverviewService) {}
+
+  @Get("dashboard")
+  @RequireScopes("signals:read", "events:read", "recommendations:read")
+  @ApiOperation({
+    summary: "Dashboard snapshot",
+    description:
+      "Health, KPIs, volume, risks, process summaries, recent signals and open " +
+      "recommendations from one sequential load. Unknown figures stay null, never 0.",
+  })
+  @ApiResponse({ status: 200, description: "Assembled dashboard panels." })
+  async dashboard(
+    @Tenant() tenant: TenantContext,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<SuccessEnvelope<ReturnType<typeof toDashboardView>>> {
+    return success(toDashboardView(await this.overview.dashboard(tenant.organizationId)), meta(request));
+  }
 
   @Get("kpis")
   @RequireScopes("signals:read")
@@ -90,6 +108,22 @@ export class OverviewController {
   ): Promise<SuccessEnvelope<EventBucket[]>> {
     return success(await this.overview.eventVolume(tenant.organizationId), meta(request));
   }
+}
+
+function toDashboardView(snapshot: DashboardOverview) {
+  return {
+    ...snapshot,
+    recentSignals: snapshot.recentSignals.map((signal) => ({
+      ...signal,
+      processId: signal.processId ?? "unknown",
+    })),
+    recommendations: snapshot.recommendations.map(toRecommendationView),
+  };
+}
+
+function toRecommendationView(record: RecommendationRecord) {
+  const { organizationId: _organizationId, processConfigId, steps, ...rest } = record;
+  return { ...rest, processId: processConfigId, implementationSteps: steps };
 }
 
 function meta(request: AuthenticatedRequest) {

@@ -1,9 +1,14 @@
 import { Logger } from "@nestjs/common";
+import { createHmac } from "node:crypto";
 import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createHarness, type Harness } from "./harness";
 import { WebhookSignatureService } from "../src/modules/auth/webhook-signature.service";
+import {
+  INTEGRATION_CREDENTIAL_REPOSITORY,
+  type IntegrationCredentialRepository,
+} from "../src/ports";
 
 /**
  * Webhook ingestion, end to end.
@@ -335,5 +340,176 @@ describe("ingestion logging", () => {
     expect(combined).not.toContain(harness.apiKey);
     expect(combined).not.toContain("sk_live_should_never_appear");
     expect(combined).not.toContain("stripe-signature");
+  });
+});
+
+/**
+ * Path source must match the integration's vendor once the HMAC has verified.
+ * Wrong adapter + valid signature is a 404, not a 401 — the secret was good.
+ */
+describe("source bound to vendor", () => {
+  it("rejects a valid signature posted through a different adapter", async () => {
+    harness.seedIntegration({ id: "int_bind", vendor: "stripe" });
+
+    const body = stripeBody();
+    const { raw } = serialise(body);
+    const digest = createHmac("sha256", harness.webhookSecret).update(raw).digest("hex");
+
+    const refused = await send("github", body, `sha256=${digest}`, "x-hub-signature-256").expect(
+      404,
+    );
+
+    expect(refused.body.error.code).toBe("not_found");
+  });
+
+  it("still accepts the first-party envelope on a vendor integration", async () => {
+    harness.seedIntegration({ id: "int_generic", vendor: "stripe" });
+
+    const body = {
+      source: "checkout",
+      eventType: "checkout.completed",
+      timestamp: Date.now(),
+    };
+    const { raw } = serialise(body);
+    const signature = signatures.sign(harness.webhookSecret, raw, Date.now());
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/webhooks/generic/${harness.integrationHandle}`)
+      .set("Content-Type", "application/json")
+      .set("x-insightos-signature", signature)
+      .send(JSON.stringify(body))
+      .expect(202);
+  });
+});
+
+/**
+ * Rotation keeps the previous secret alive for a grace window so a provider
+ * still signing with the old value is not dropped mid-switch.
+ */
+describe("webhook secret rotation", () => {
+  async function rotate(secret: string, previousExpiresAt: number) {
+    const credentials = harness.app.get<IntegrationCredentialRepository>(
+      INTEGRATION_CREDENTIAL_REPOSITORY,
+    );
+    return credentials.rotateWebhookSecret(
+      harness.organizationId,
+      "int_rot",
+      secret,
+      previousExpiresAt,
+    );
+  }
+
+  it("accepts both secrets during the grace, then only the new one", async () => {
+    harness.seedIntegration({ id: "int_rot", vendor: "stripe" });
+
+    const next = "whsec_rotated_secret";
+    const prefix = await rotate(next, Date.now() + 24 * 60 * 60 * 1000);
+    expect(prefix).toBe(harness.integrationHandle);
+
+    const body = stripeBody();
+    const { raw } = serialise(body);
+
+    await send("stripe", body, signatures.sign(harness.webhookSecret, raw, Date.now())).expect(202);
+    await send("stripe", body, signatures.sign(next, raw, Date.now())).expect(202);
+
+    harness.advanceClock(25 * 60 * 60 * 1000);
+    const later = Date.now() + 25 * 60 * 60 * 1000;
+
+    await send("stripe", body, signatures.sign(harness.webhookSecret, raw, later)).expect(401);
+    await send("stripe", body, signatures.sign(next, raw, later)).expect(202);
+  });
+});
+
+const SLACK_SIGNING_SECRET = "slack_test_signing_secret_value";
+
+describe("Slack Events API", () => {
+  beforeEach(async () => {
+    await harness.close();
+    harness = await createHarness({
+      scopes: ["events:write", "events:read", "signals:read", "signals:write"],
+    });
+  });
+
+  function slackEvent(overrides: Record<string, unknown> = {}) {
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    return {
+      type: "event_callback",
+      team_id: "TTEAM",
+      api_app_id: "A1",
+      event_id: `Ev${Math.random().toString(36).slice(2, 10)}`,
+      event_time: nowSeconds,
+      event: {
+        type: "message",
+        channel: "C123",
+        ts: `${nowSeconds}.000001`,
+        text: "do not store this",
+        user: "U1",
+      },
+      ...overrides,
+    };
+  }
+
+  function postSlack(body: unknown, at = Date.now(), secret = SLACK_SIGNING_SECRET) {
+    const text = JSON.stringify(body);
+    const raw = Buffer.from(text, "utf8");
+    const signed = signatures.signSlack(secret, raw, at);
+    return request(harness.app.getHttpServer())
+      .post(`${BASE}/webhooks/slack`)
+      .set("Content-Type", "application/json")
+      .set("x-slack-signature", signed.signature)
+      .set("x-slack-request-timestamp", signed.timestamp)
+      .send(text);
+  }
+
+  it("echoes url_verification without storing an event", async () => {
+    const response = await postSlack({
+      type: "url_verification",
+      challenge: "challenge-token",
+      token: "deprecated",
+    }).expect(200);
+
+    expect(response.body).toEqual({ challenge: "challenge-token" });
+    expect(response.body.data).toBeUndefined();
+  });
+
+  it("routes a signed event by team_id and redacts message text", async () => {
+    harness.seedIntegration({
+      id: "int_slack",
+      vendor: "slack",
+      externalId: "TTEAM",
+      authType: "oauth",
+    });
+
+    const body = slackEvent();
+    const accepted = await postSlack(body).expect(202);
+    expect(accepted.body.data.duplicate).toBe(false);
+    expect(accepted.body.data.processId).toBe("slack-c123");
+
+    const events = await request(harness.app.getHttpServer())
+      .get(`${BASE}/events`)
+      .set("X-API-Key", harness.apiKey)
+      .query({ sources: "slack" })
+      .expect(200);
+
+    const stored = events.body.data as Array<{ source: string; payload: Record<string, unknown> }>;
+    expect(stored.length).toBeGreaterThanOrEqual(1);
+    expect(JSON.stringify(stored[0])).not.toContain("do not store this");
+  });
+
+  it("returns 404 for an unknown team after the signature verifies", async () => {
+    const response = await postSlack(slackEvent({ team_id: "TUNKNOWN" })).expect(404);
+    expect(response.body.error.code).toBe("not_found");
+  });
+
+  it("rejects a bad signature without revealing the team", async () => {
+    harness.seedIntegration({
+      id: "int_slack_sig",
+      vendor: "slack",
+      externalId: "TTEAM",
+      authType: "oauth",
+    });
+
+    const response = await postSlack(slackEvent(), Date.now(), "wrong_slack_secret").expect(401);
+    expect(response.body.error.code).toBe("invalid_signature");
   });
 });

@@ -3,6 +3,7 @@ import { Inject, Injectable } from "@nestjs/common";
 import { ApiKeyService } from "./api-key.service";
 import type { AuthenticatedRequest, TenantContext } from "./tenant-context";
 import { AppError } from "../../common/errors/app-error";
+import { runWithRls } from "../../infrastructure/prisma/rls-context";
 import { API_KEY_REPOSITORY, CLOCK, type ApiKeyRepository, type Clock } from "../../ports";
 
 /**
@@ -57,7 +58,9 @@ export class ApiKeyAuthenticator {
 
     // Fire-and-forget: last-used tracking is useful for key hygiene but must
     // never fail or slow down an otherwise valid request.
-    void this.repository.touchLastUsed(record.id, now).catch(() => undefined);
+    void runWithRls({ organizationId: record.organizationId }, () => this.repository.touchLastUsed(record.id, now)).catch(
+      () => undefined,
+    );
 
     return {
       organizationId: record.organizationId,

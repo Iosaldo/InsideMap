@@ -3,6 +3,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createHarness, type Harness } from "./harness";
 
+vi.mock("node:dns/promises", () => ({
+  lookup: async (hostname: string) => {
+    const host = hostname.toLowerCase();
+    if (host === "localhost" || host.endsWith(".localhost")) {
+      return [{ address: "127.0.0.1", family: 4 }];
+    }
+    return [{ address: "8.8.8.8", family: 4 }];
+  },
+}));
+
 /**
  * Signals leaving InsideMap.
  *
@@ -21,6 +31,7 @@ let harness: Harness;
 beforeEach(async () => {
   harness = await createHarness({
     scopes: ["events:write", "events:read", "integrations:read", "integrations:write"],
+    plan: "starter",
   });
 });
 
@@ -37,13 +48,19 @@ async function tokenFor(role: string): Promise<string> {
 
 /** Captures what would have gone over the network. */
 function captureFetch(responder: () => Response) {
-  const calls: Array<{ url: string; body: unknown; headers: Record<string, string> }> = [];
+  const calls: Array<{
+    url: string;
+    body: unknown;
+    headers: Record<string, string>;
+    redirect?: RequestInit["redirect"];
+  }> = [];
 
   vi.stubGlobal("fetch", async (url: string | URL, init?: RequestInit) => {
     calls.push({
       url: String(url),
       body: JSON.parse(String(init?.body ?? "{}")),
       headers: (init?.headers ?? {}) as Record<string, string>,
+      redirect: init?.redirect,
     });
     return responder();
   });
@@ -68,8 +85,9 @@ describe("registering a destination", () => {
     }).expect(201);
 
     expect(created.body.data.signingSecret).toBeTruthy();
-    // Defaulted from the host, so a list of URLs is readable.
-    expect(created.body.data.webhook.name).toBe("hooks.example.com");
+    expect(created.body.data.url).toBe("https://hooks.example.com/insidemap");
+    expect(created.body.data.webhook.url).toBeUndefined();
+    expect(created.body.data.webhook.urlHost).toBe("hooks.example.com");
 
     const listed = await request(harness.app.getHttpServer())
       .get(`${BASE}/webhooks`)
@@ -79,6 +97,9 @@ describe("registering a destination", () => {
     const body = JSON.stringify(listed.body);
     expect(body).not.toContain(created.body.data.signingSecret);
     expect(body).not.toContain("secret");
+    expect(body).not.toContain("hooks.example.com/insidemap");
+    expect(listed.body.data[0].urlHost).toBe("hooks.example.com");
+    expect(listed.body.data[0].url).toBeUndefined();
   });
 
   it("mints no secret for Slack, whose URL is itself the credential", async () => {
@@ -90,6 +111,15 @@ describe("registering a destination", () => {
     }).expect(201);
 
     expect(created.body.data.signingSecret).toBeNull();
+    expect(created.body.data.url).toContain("hooks.slack.com/services");
+    expect(created.body.data.webhook.url).toBeUndefined();
+
+    const listed = await request(harness.app.getHttpServer())
+      .get(`${BASE}/webhooks`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+    expect(JSON.stringify(listed.body)).not.toContain("hooks.slack.com/services/");
+    expect(listed.body.data[0].urlHost).toBe("hooks.slack.com");
   });
 
   it("refuses a destination the platform must not be pointed at", async () => {
@@ -200,6 +230,7 @@ describe("delivering a raised signal", () => {
     expect(calls[0]!.body).toHaveProperty("text");
     expect(String((calls[0]!.body as { text: string }).text)).toContain("InsideMap");
     // Slack rejects unexpected auth headers; its URL is the credential.
+    expect(calls[0]!.redirect).toBe("manual");
     expect(Object.keys(calls[0]!.headers)).not.toContain("X-InsideMap-Signature");
 
     const listed = await request(harness.app.getHttpServer())
@@ -211,6 +242,24 @@ describe("delivering a raised signal", () => {
       (entry) => entry.id === created.body.data.webhook.id,
     );
     expect(record?.deliverySuccess).toBeGreaterThan(0);
+  });
+
+  it("does not follow a redirect to another host", async () => {
+    const token = await tokenFor("admin");
+    await register(token, { url: "https://hooks.example.com/bounce", format: "generic" }).expect(201);
+
+    const calls = captureFetch(
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: { Location: "https://127.0.0.1/steal" },
+        }),
+    );
+    await raiseSignal();
+
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls[0]!.redirect).toBe("manual");
+    expect(calls.every((call) => !call.url.includes("127.0.0.1"))).toBe(true);
   });
 
   it("signs a generic delivery and shapes Teams as a MessageCard", async () => {

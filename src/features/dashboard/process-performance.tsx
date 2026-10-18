@@ -7,7 +7,6 @@ import { ArrowUpRight, ChevronDown, ChevronUp } from "lucide-react";
 import { Sparkline } from "@/components/charts/sparkline";
 import { HealthBar } from "@/components/common/health-score";
 import { SlaMeter } from "@/components/common/indicators";
-import { ErrorState, TableSkeleton } from "@/components/common/states";
 import { StatusDot } from "@/components/common/status-indicator";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
@@ -21,7 +20,7 @@ import {
   TableWrapper,
 } from "@/components/ui/table";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/primitives";
-import { useProcesses } from "@/hooks/use-insight-queries";
+import { useDashboardSlice } from "@/features/dashboard/dashboard-overview-context";
 import { STATUS_STYLE } from "@/lib/constants";
 import { formatDuration, formatNumber, formatPercent } from "@/lib/format";
 import { cn, sortBy } from "@/lib/utils";
@@ -43,7 +42,7 @@ export function ProcessPerformancePanel() {
     direction: "asc",
   });
 
-  const { data, isLoading, error, refetch } = useProcesses();
+  const { processes: data } = useDashboardSlice();
 
   const rows = useMemo(() => {
     if (!data) return [];
@@ -86,9 +85,6 @@ export function ProcessPerformancePanel() {
       </CardHeader>
 
       <div className="min-h-0 flex-1 overflow-auto">
-        {isLoading && <TableSkeleton rows={6} columns={6} />}
-        {error && <ErrorState error={error} onRetry={() => refetch()} compact className="m-4" />}
-
         {rows.length > 0 && (
           <TableWrapper>
             <Table>
@@ -124,7 +120,7 @@ export function ProcessPerformancePanel() {
           </TableWrapper>
         )}
 
-        {!isLoading && !error && rows.length === 0 && (
+        {rows.length === 0 && (
           <p className="px-4 py-10 text-center text-xs text-muted-foreground">
             Every monitored process is healthy in this window.
           </p>

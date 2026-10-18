@@ -1,39 +1,47 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+
 import { Injectable, Logger } from "@nestjs/common";
 
+import { AppConfigService } from "../../config/config.service";
 import type { EmailSender, EmailSendResult, OutboundEmail } from "../../ports";
 
 /**
  * The email sender for a deployment with no email provider.
  *
- * This project has never had one — `AccountsService` already works around it by
- * returning the verification token in the response for the console to display,
- * rather than mailing a link nobody would receive.
- *
- * The important property is that it reports `delivered: false`. A no-op that
- * claimed success would make every flow that depends on delivery — password
- * reset above all — look finished while being a dead end: the API would answer
- * "check your inbox" for a message that was never sent. Callers read this flag
- * and fall back to showing the token, which is the honest behaviour and matches
- * what signup already does.
- *
- * Replacing this with a real provider is a one-line change in
- * `InfrastructureModule`; nothing else needs to know.
+ * It reports `delivered: false` and captures the last message so tests — and a
+ * local dump behind `DEV_RETURN_EMAIL_LINKS` — can redeem a token without the
+ * HTTP response ever carrying one. Logging the body would put reset links in
+ * the aggregator; only the recipient and subject are logged.
  */
 @Injectable()
 export class NoopEmailSender implements EmailSender {
+  readonly configured = false;
+
   private readonly logger = new Logger(NoopEmailSender.name);
+  private last: OutboundEmail | null = null;
+
+  constructor(private readonly config: AppConfigService) {}
 
   async send(message: OutboundEmail): Promise<EmailSendResult> {
-    // The recipient and subject are logged; the body is not. Reset and
-    // verification links are credentials, and a log file is exactly the place
-    // they should not accumulate.
+    this.last = message;
+
     this.logger.warn(
       `No email provider configured — "${message.subject}" for ${message.to} was not sent.`,
     );
+
+    if (this.config.get("DEV_RETURN_EMAIL_LINKS") === "true" && !this.config.isProduction) {
+      const dump = join(process.cwd(), ".insidemap-mailbox.json");
+      writeFileSync(dump, JSON.stringify(message, null, 2), "utf8");
+    }
 
     return {
       delivered: false,
       reason: "no_email_provider_configured",
     };
+  }
+
+  lastSent(): OutboundEmail | null {
+    return this.last;
   }
 }

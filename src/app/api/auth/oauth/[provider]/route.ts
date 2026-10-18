@@ -1,0 +1,53 @@
+import { NextResponse, type NextRequest } from "next/server";
+
+import { API_URL } from "@/lib/auth/server";
+import { safeRedirect } from "@/lib/auth/session";
+
+/**
+ * Starts a sign-in round trip with GitHub (or Google).
+ *
+ * The browser cannot call the API directly: that URL is not same-origin and a
+ * 503 from an unconfigured provider would land as JSON in the address bar. This
+ * hop asks the API where to send the person, then 302s them there — or back to
+ * `/login` with a reason the form can explain.
+ */
+
+const PROVIDERS = new Set(["github", "google"]);
+
+export async function GET(
+  request: NextRequest,
+  context: { params: Promise<{ provider: string }> },
+): Promise<NextResponse> {
+  const { provider } = await context.params;
+  const login = new URL("/login", request.url);
+
+  if (!PROVIDERS.has(provider)) {
+    login.searchParams.set("oauth_error", "invalid_request");
+    return NextResponse.redirect(login);
+  }
+
+  const redirectTo = safeRedirect(request.nextUrl.searchParams.get("redirectTo"));
+  const start = new URL(`${API_URL}/auth/oauth/${provider}`);
+  start.searchParams.set("redirectTo", redirectTo);
+
+  let upstream: Response;
+  try {
+    upstream = await fetch(start, { redirect: "manual", cache: "no-store" });
+  } catch {
+    login.searchParams.set("oauth_error", "unavailable");
+    return NextResponse.redirect(login);
+  }
+
+  if (upstream.status === 503) {
+    login.searchParams.set("oauth_error", "not_configured");
+    return NextResponse.redirect(login);
+  }
+
+  const location = upstream.headers.get("location");
+  if (upstream.status >= 300 && upstream.status < 400 && location) {
+    return NextResponse.redirect(new URL(location, start), 302);
+  }
+
+  login.searchParams.set("oauth_error", "invalid_request");
+  return NextResponse.redirect(login);
+}

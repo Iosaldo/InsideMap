@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowRight, MoveDown } from "lucide-react";
 
+import { HeroPrism } from "@/components/landing/hero-prism";
 import { HeroVisual } from "@/components/landing/hero-visual";
 import { ctaClass } from "@/components/landing/section";
 import { Button } from "@/components/ui/button";
@@ -18,9 +19,14 @@ import { Button } from "@/components/ui/button";
 export function Hero() {
   return (
     <section className="relative overflow-hidden">
-      <div aria-hidden className="beacon-glow pointer-events-none absolute inset-x-0 top-0 -z-10 h-[44rem]" />
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-x-0 top-0 z-0 h-[600px] [mask-image:linear-gradient(to_bottom,black_58%,transparent)]"
+      >
+        <HeroPrism />
+      </div>
 
-      <div className="mx-auto max-w-7xl px-6 pb-20 pt-20 lg:px-8 lg:pb-28 lg:pt-28">
+      <div className="relative z-10 mx-auto max-w-7xl px-6 pb-20 pt-20 lg:px-8 lg:pb-28 lg:pt-28">
         <div className="mx-auto max-w-[68rem] text-center">
           <p className="eyebrow text-primary">Preventive Process Intelligence</p>
 

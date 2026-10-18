@@ -25,6 +25,7 @@ export const PERMISSIONS = [
   "integrations.manage",
   "members.manage",
   "billing.manage",
+  "security.manage",
   "audit.view",
   "api-keys.manage",
 ] as const;
@@ -72,8 +73,8 @@ const ADMIN: Permission[] = [
   "api-keys.manage",
 ];
 
-/** Owner is admin plus billing. It is not a wildcard: `*` is reserved for keys. */
-const OWNER: Permission[] = [...ADMIN, "billing.manage"];
+/** Owner is admin plus billing and security. It is not a wildcard: `*` is reserved for keys. */
+const OWNER: Permission[] = [...ADMIN, "billing.manage", "security.manage"];
 
 export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly Permission[]>> = Object.freeze({
   owner: OWNER,
@@ -101,6 +102,10 @@ const PERMISSION_SCOPES: Readonly<Record<Permission, readonly Scope[]>> = Object
   "integrations.manage": ["integrations:read", "integrations:write"],
   "members.manage": ["members:read", "members:write"],
   "billing.manage": ["billing:write"],
+  // Settings already sit on `members:write` for API keys. The human check is
+  // the permission: an org admin who can invite is not automatically the
+  // security admin.
+  "security.manage": ["members:write"],
   "audit.view": ["audit:read"],
   "api-keys.manage": ["api-keys:write"],
 });

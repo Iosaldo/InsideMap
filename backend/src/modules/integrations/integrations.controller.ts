@@ -10,6 +10,7 @@ import {
   Query,
   Redirect,
   Req,
+  UseGuards,
 } from "@nestjs/common";
 import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { z } from "zod";
@@ -25,11 +26,14 @@ import {
   IntegrationsOAuthService,
   type AuthorizationStart,
 } from "./integrations-oauth.service";
+import { ConnectorLifecycleService } from "./connector-lifecycle.service";
 import type { ConnectorResource } from "./connectors/connector";
+import { postgresTableMappingSchema } from "../../domain/events/adapters/postgres.mapping";
 import { AppConfigService } from "../../config/config.service";
 import { AllowPrincipals, Public, RequirePermissions, RequireScopes } from "../auth/decorators";
 import { Tenant, type AuthenticatedRequest, type TenantContext } from "../auth/tenant-context";
 import { AppError } from "../../common/errors/app-error";
+import { PublicRateLimitGuard } from "../../common/guards/public-rate-limit.guard";
 import { success, type SuccessEnvelope } from "../../common/http/envelope";
 
 /**
@@ -82,6 +86,45 @@ const createBodySchema = z.object({
   vendor: z.string().trim().min(1).max(64),
   name: z.string().trim().min(1).max(120).optional(),
   externalId: z.string().trim().min(1).max(128).optional(),
+  connection: z
+    .object({
+      host: z.string().trim().min(1).max(253),
+      port: z.number().int().min(1).max(65_535).optional(),
+      database: z.string().trim().min(1).max(63),
+      user: z.string().trim().min(1).max(63),
+      password: z.string().min(1).max(256),
+      ssl: z.enum(["require", "disable"]).optional(),
+    })
+    .optional(),
+});
+
+const connectionBodySchema = z.object({
+  vendor: z.string().trim().min(1).max(64).optional(),
+  connection: z.object({
+    host: z.string().trim().min(1).max(253),
+    port: z.number().int().min(1).max(65_535).optional(),
+    database: z.string().trim().min(1).max(63),
+    user: z.string().trim().min(1).max(63),
+    password: z.string().min(1).max(256),
+    ssl: z.enum(["require", "disable"]).optional(),
+  }),
+});
+
+const probeBodySchema = z.object({
+  vendor: z.string().trim().min(1).max(64),
+  connection: connectionBodySchema.shape.connection,
+});
+
+const mappedResourcesBodySchema = z.object({
+  resources: z
+    .array(
+      z.object({
+        resource: z.string().trim().min(1).max(256),
+        mapping: postgresTableMappingSchema,
+      }),
+    )
+    .min(1)
+    .max(50),
 });
 
 /**
@@ -130,6 +173,7 @@ export class IntegrationsController {
   constructor(
     private readonly integrations: IntegrationsService,
     private readonly oauth: IntegrationsOAuthService,
+    private readonly lifecycle: ConnectorLifecycleService,
     private readonly config: AppConfigService,
   ) {}
 
@@ -175,6 +219,30 @@ export class IntegrationsController {
     @Req() request: AuthenticatedRequest,
   ): Promise<SuccessEnvelope<CatalogueView[]>> {
     return success(await this.integrations.catalogue(tenant.organizationId), meta(request));
+  }
+
+  @Post("connection/probe")
+  @HttpCode(200)
+  @AllowPrincipals("user")
+  @RequireScopes("integrations:write")
+  @RequirePermissions("integrations.manage")
+  @ApiOperation({
+    summary: "Test a database connection without storing it",
+    description:
+      "Refuses to persist a password that cannot actually reach the database. " +
+      "Nothing is written on success or failure.",
+  })
+  async probeConnection(
+    @Body() body: unknown,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<SuccessEnvelope<{ ok: boolean; accountLabel: string | null; detail: string }>> {
+    const parsed = probeBodySchema.safeParse(body);
+    if (!parsed.success) throw AppError.validation("Invalid connection", issues(parsed.error));
+
+    return success(
+      await this.integrations.probeConnection(parsed.data.vendor, parsed.data.connection),
+      meta(request),
+    );
   }
 
   @Get(":id")
@@ -248,16 +316,16 @@ export class IntegrationsController {
   @ApiResponse({ status: 200, description: "Where to send the browser, and what it grants." })
   @ApiResponse({ status: 404, description: "That vendor does not connect this way." })
   @ApiResponse({ status: 503, description: "The connector is not configured on this deployment." })
-  authorize(
+  async authorize(
     @Tenant() tenant: TenantContext,
     @Param("vendor") vendor: string,
     @Req() request: AuthenticatedRequest,
-  ): SuccessEnvelope<AuthorizationStart> {
+  ): Promise<SuccessEnvelope<AuthorizationStart>> {
     const parsed = vendorSchema.safeParse(vendor);
     if (!parsed.success) throw AppError.notFound("connector");
 
     return success(
-      this.oauth.begin(tenant.organizationId, parsed.data, requireUser(tenant)),
+      await this.oauth.begin(tenant.organizationId, parsed.data, requireUser(tenant)),
       meta(request),
     );
   }
@@ -271,6 +339,7 @@ export class IntegrationsController {
    */
   @Get("oauth/:vendor/callback")
   @Public()
+  @UseGuards(PublicRateLimitGuard)
   @Redirect()
   @ApiOperation({ summary: "Complete an authorization and return to the console" })
   @ApiResponse({ status: 302, description: "Redirect back to the console." })
@@ -377,6 +446,65 @@ export class IntegrationsController {
     );
   }
 
+  @Post(":id/connection")
+  @HttpCode(200)
+  @AllowPrincipals("user")
+  @RequireScopes("integrations:write")
+  @RequirePermissions("integrations.manage")
+  @ApiOperation({
+    summary: "Replace the encrypted database connection",
+    description: "Probes first. The previous secret is overwritten and never returned.",
+  })
+  async updateConnection(
+    @Tenant() tenant: TenantContext,
+    @Param("id") id: string,
+    @Body() body: unknown,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<SuccessEnvelope<IntegrationView>> {
+    const parsed = connectionBodySchema.safeParse(body);
+    if (!parsed.success) throw AppError.validation("Invalid connection", issues(parsed.error));
+
+    return success(
+      await this.integrations.updateConnection(
+        tenant.organizationId,
+        identifier(id),
+        parsed.data.connection,
+        origin(request),
+        requireUser(tenant),
+      ),
+      meta(request),
+    );
+  }
+
+  @Post(":id/resources")
+  @HttpCode(200)
+  @AllowPrincipals("user")
+  @RequireScopes("integrations:write")
+  @RequirePermissions("integrations.manage")
+  @ApiOperation({
+    summary: "Map tables and columns this integration should poll",
+  })
+  async mapResources(
+    @Tenant() tenant: TenantContext,
+    @Param("id") id: string,
+    @Body() body: unknown,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<SuccessEnvelope<IntegrationView>> {
+    const parsed = mappedResourcesBodySchema.safeParse(body);
+    if (!parsed.success) throw AppError.validation("Invalid table mapping", issues(parsed.error));
+
+    return success(
+      await this.integrations.mapResources(
+        tenant.organizationId,
+        identifier(id),
+        parsed.data.resources,
+        origin(request),
+        requireUser(tenant),
+      ),
+      meta(request),
+    );
+  }
+
   @Patch(":id")
   @HttpCode(200)
   @AllowPrincipals("user")
@@ -423,9 +551,9 @@ export class IntegrationsController {
   @ApiOperation({
     summary: "Report what the platform knows about connectivity",
     description:
-      "Not a probe of the provider — the platform holds no outbound credential " +
-      "for most of them, and a check that only calls ourselves would always " +
-      "pass. Every finding is a statement about observed deliveries.",
+      "Observed deliveries always contribute findings. When the connector " +
+      "implements a provider probe, that call runs as well — a real request, " +
+      "never a fabricated success.",
   })
   @ApiResponse({ status: 200, description: "Connectivity findings." })
   async test(
@@ -435,6 +563,51 @@ export class IntegrationsController {
   ): Promise<SuccessEnvelope<ConnectivityReport>> {
     return success(
       await this.integrations.test(tenant.organizationId, identifier(id)),
+      meta(request),
+    );
+  }
+
+  @Post(":id/sync")
+  @HttpCode(202)
+  @AllowPrincipals("user")
+  @RequireScopes("integrations:write")
+  @RequirePermissions("integrations.manage")
+  @ApiOperation({
+    summary: "Enqueue an initial or incremental pull",
+    description:
+      "Returns 202 with a sync id. The worker runs the job. Connectors that " +
+      "only receive webhooks refuse this rather than reporting a fake success.",
+  })
+  @ApiResponse({ status: 202, description: "Queued." })
+  @ApiResponse({ status: 400, description: "This connector does not pull." })
+  async sync(
+    @Tenant() tenant: TenantContext,
+    @Param("id") id: string,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<SuccessEnvelope<{ id: string; kind: string; status: string }>> {
+    return success(
+      await this.lifecycle.enqueueSync(
+        tenant.organizationId,
+        identifier(id),
+        "initial",
+        origin(request),
+        requireUser(tenant),
+      ),
+      meta(request),
+    );
+  }
+
+  @Get(":id/syncs")
+  @RequireScopes("integrations:read")
+  @RequirePermissions("integrations.manage")
+  @ApiOperation({ summary: "Recent pull jobs for this integration" })
+  async listSyncs(
+    @Tenant() tenant: TenantContext,
+    @Param("id") id: string,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    return success(
+      await this.lifecycle.listSyncs(tenant.organizationId, identifier(id)),
       meta(request),
     );
   }

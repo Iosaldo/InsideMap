@@ -60,6 +60,12 @@ export function processIdForDelivery(
   integration: { vendor: string; externalId: string | null },
   event: NormalizedEvent,
 ): string | null {
+  if (integration.vendor === "slack") {
+    const channel = event.entityId;
+    if (!channel) return null;
+    return processIdForResource("slack", channel);
+  }
+
   if (integration.externalId === null) return null;
 
   const [name] = event.eventType.split(".");
@@ -78,8 +84,9 @@ export function processIdForDelivery(
  * and events with no configuration, and nothing anywhere would report an error.
  */
 export function processIdForResource(vendor: string, resourceId: string): string | null {
-  if (vendor !== "github") return null;
-  return `github-${slug(resourceId)}-ci`;
+  if (vendor === "github") return `github-${slug(resourceId)}-ci`;
+  if (vendor === "slack") return `slack-${slug(resourceId)}`;
+  return null;
 }
 
 /** The same identity as a scope key, for callers that store or query one. */
