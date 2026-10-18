@@ -37,7 +37,7 @@ export const createAccountSchema = z
      * caller who has no opinion, and asking for one twice is friction.
      */
     slug: z.string().trim().toLowerCase().max(SLUG_MAX_LENGTH * 2).optional(),
-    plan: z.enum(PLANS).default("trial"),
+    plan: z.enum(PLANS).default("free"),
     /**
      * The person the tenant belongs to.
      *

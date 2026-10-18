@@ -5,6 +5,7 @@ import { MutationCache, QueryCache, QueryClient, QueryClientProvider } from "@ta
 import { ThemeProvider } from "next-themes";
 import { Toaster } from "sonner";
 
+import { CookieBanner } from "@/components/cookies/cookie-banner";
 import { TooltipProvider } from "@/components/ui/overlays";
 import { AppStateProvider } from "@/hooks/use-app-state";
 import { ApiError } from "@/lib/api/client";
@@ -29,8 +30,19 @@ function redirectToSignIn(): void {
   window.location.replace(`/login?next=${encodeURIComponent(next)}`);
 }
 
+function redirectToVerifyEmail(): void {
+  if (typeof window === "undefined") return;
+  const path = window.location.pathname;
+  if (path === "/verify-email" || path.startsWith("/verify-email/")) return;
+  window.location.replace("/verify-email");
+}
+
 function isSessionExpired(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401;
+}
+
+function isEmailUnverified(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "email_not_verified";
 }
 
 export function Providers({ children }: { children: React.ReactNode }) {
@@ -42,12 +54,14 @@ export function Providers({ children }: { children: React.ReactNode }) {
         // place beats every screen inventing its own answer to "signed out".
         queryCache: new QueryCache({
           onError: (error) => {
-            if (isSessionExpired(error)) redirectToSignIn();
+            if (isEmailUnverified(error)) redirectToVerifyEmail();
+            else if (isSessionExpired(error)) redirectToSignIn();
           },
         }),
         mutationCache: new MutationCache({
           onError: (error) => {
-            if (isSessionExpired(error)) redirectToSignIn();
+            if (isEmailUnverified(error)) redirectToVerifyEmail();
+            else if (isSessionExpired(error)) redirectToSignIn();
           },
         }),
         defaultOptions: {
@@ -81,6 +95,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
         <AppStateProvider>
           <TooltipProvider delayDuration={220} skipDelayDuration={400}>
             {children}
+            <CookieBanner />
             <Toaster
               position="bottom-right"
               toastOptions={{

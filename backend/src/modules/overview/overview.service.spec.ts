@@ -2,8 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import { OverviewService } from "./overview.service";
 import type { CanonicalEvent } from "../../domain/events/canonical-event";
-import type { EventRepository, SignalRepository } from "../../ports";
+import type { EventRepository, ProcessRepository, RecommendationRepository, SignalRepository } from "../../ports";
 import type { Signal } from "../../domain/signals/signal";
+import type { ProcessesService } from "../processes/processes.service";
 
 /**
  * These tests exist for one invariant above all: the platform must never report
@@ -41,13 +42,26 @@ function serviceWith(options: {
   const events = {
     list: async () => ({ items: windowEvents, nextCursor: null }),
     countByOrganization: async () => options.lifetime ?? windowEvents.length,
+    hasAny: async () => (options.lifetime ?? windowEvents.length) > 0,
   } as unknown as EventRepository;
 
   const signals = {
     list: async () => options.signals ?? [],
   } as unknown as SignalRepository;
 
-  return new OverviewService(events, signals);
+  const processConfigs = {
+    list: async () => [],
+  } as unknown as ProcessRepository;
+
+  const recommendations = {
+    list: async () => [],
+  } as unknown as RecommendationRepository;
+
+  const processes = {
+    summariesFromLoaded: () => [],
+  } as unknown as ProcessesService;
+
+  return new OverviewService(events, signals, processConfigs, recommendations, processes);
 }
 
 describe("OverviewService — operational health", () => {
@@ -177,5 +191,37 @@ describe("OverviewService — event volume", () => {
     // the middle: an hour we observed nothing in is a gap, not a measurement.
     expect(buckets).toHaveLength(2);
     expect(buckets[0]!.t).toBeLessThan(buckets[1]!.t);
+  });
+});
+
+describe("OverviewService — dashboard", () => {
+  it("skips lifetime existence when the window already has events", async () => {
+    let hasAnyCalls = 0;
+    const windowEvents = [event(), event()];
+    const events = {
+      list: async () => ({ items: windowEvents, nextCursor: null }),
+      countByOrganization: async () => 2,
+      hasAny: async () => {
+        hasAnyCalls += 1;
+        return true;
+      },
+    } as unknown as EventRepository;
+    const signals = { list: async () => [] } as unknown as SignalRepository;
+    const processConfigs = { list: async () => [] } as unknown as ProcessRepository;
+    const recommendations = { list: async () => [] } as unknown as RecommendationRepository;
+    const processes = { summariesFromLoaded: () => [] } as unknown as ProcessesService;
+
+    const snapshot = await new OverviewService(
+      events,
+      signals,
+      processConfigs,
+      recommendations,
+      processes,
+    ).dashboard(ORG, NOW);
+
+    expect(hasAnyCalls).toBe(0);
+    expect(snapshot.health.score).not.toBeNull();
+    expect(snapshot.health.score).not.toBe(0);
+    expect(snapshot.kpis.find((kpi) => kpi.key === "events")?.value).toBe(2);
   });
 });

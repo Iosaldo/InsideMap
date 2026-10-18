@@ -18,7 +18,6 @@ import { API_KEY_REPOSITORY, CLOCK, type ApiKeyRepository, type Clock } from "..
 const SCHEME_BY_SOURCE: Readonly<Record<string, SignatureScheme>> = {
   stripe: "stripe",
   github: "github",
-  slack: "insightos",
   generic: "insightos",
 };
 
@@ -53,13 +52,23 @@ export class WebhookGuard implements CanActivate {
       throw AppError.invalidSignature("The request body was empty or not captured verbatim.");
     }
 
-    const result = this.signatures.verify({
+    const now = this.clock.now();
+    const secrets = [record.webhookSecret];
+    if (
+      record.webhookSecretPrevious !== null &&
+      record.webhookSecretPreviousExpiresAt !== null &&
+      record.webhookSecretPreviousExpiresAt > now
+    ) {
+      secrets.push(record.webhookSecretPrevious);
+    }
+
+    const result = this.signatures.verifyWithSecrets({
       scheme: SCHEME_BY_SOURCE[source] ?? "insightos",
-      secret: record.webhookSecret,
+      secrets,
       rawBody,
       headers: request.headers as Record<string, string | undefined>,
       toleranceSeconds: this.config.get("WEBHOOK_TOLERANCE_SECONDS"),
-      now: this.clock.now(),
+      now,
     });
 
     if (!result.ok) {
@@ -84,6 +93,23 @@ export class WebhookGuard implements CanActivate {
       health rather than an operator's decision, and an integration in `error`
       that could not deliver would have no way to recover.
     */
+    /*
+      Adapter bind, after the signature has proved the caller holds the secret.
+
+      `generic` is the escape hatch: a Stripe (or any) integration may also be
+      posted to `/webhooks/generic/:handle` because that path is the first-party
+      envelope, not a competing vendor. Any other mismatch is a 404 — the
+      signature was valid, so this is not an authentication failure, but the
+      handle is not that source.
+    */
+    if (
+      record.integration !== null &&
+      source !== "generic" &&
+      source !== record.integration.vendor
+    ) {
+      throw AppError.notFound("integration");
+    }
+
     if (record.integration?.state === "disconnected") {
       throw AppError.integrationDisconnected();
     }

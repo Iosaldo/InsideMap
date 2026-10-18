@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import { AuthService, type RequestOrigin } from "./auth.service";
 import { PasswordResetService, type ForgotPasswordResult } from "./password-reset.service";
-import { AllowPrincipals, Public } from "./decorators";
+import { AllowPrincipals, AllowUnverified, Public } from "./decorators";
 import { PublicRateLimitGuard } from "../../common/guards/public-rate-limit.guard";
 import { MIN_PASSWORD_LENGTH } from "./password.service";
 import { Tenant, type AuthenticatedRequest, type TenantContext } from "./tenant-context";
@@ -64,6 +64,19 @@ const resetPasswordSchema = z.object({
   password: z.string().min(MIN_PASSWORD_LENGTH).max(512),
 });
 
+const mfaTokenSchema = z.object({
+  mfaToken: z.string().min(1).max(512),
+});
+
+const mfaVerifySchema = z.object({
+  mfaToken: z.string().min(1).max(512),
+  code: z.string().trim().min(1).max(32),
+});
+
+const mfaCodeSchema = z.object({
+  code: z.string().trim().min(1).max(32),
+});
+
 @ApiTags("auth")
 @Controller("auth")
 export class AuthController {
@@ -77,14 +90,15 @@ export class AuthController {
   @UseGuards(PublicRateLimitGuard)
   @HttpCode(201)
   @ApiOperation({
-    summary: "Create an organization and sign in as its owner",
+    summary: "Create an organization",
     description:
       "Self-service registration. Creates the organization, its owner and its " +
-      "first API key in one write, then issues a session — so the person who " +
-      "signed up lands in their console rather than at a second form. The key, " +
-      "the webhook secret and the verification token are returned exactly once.",
+      "first API key in one write. No session is issued until the address is " +
+      "verified — login is what produces one. The key and the webhook secret " +
+      "are returned exactly once. The verification token is emailed, never " +
+      "returned in this body.",
   })
-  @ApiResponse({ status: 201, description: "Account created and session issued." })
+  @ApiResponse({ status: 201, description: "Account created. Confirm the address before signing in." })
   @ApiResponse({ status: 409, description: "The address or the derived slug is already taken." })
   @ApiResponse({ status: 422, description: "Body does not satisfy the signup schema." })
   async signup(@Body() body: unknown, @Req() request: AuthenticatedRequest) {
@@ -126,12 +140,12 @@ export class AuthController {
 
   @Post("verification-link")
   @AllowPrincipals("user")
+  @AllowUnverified()
   @HttpCode(200)
   @ApiOperation({
     summary: "Issue a fresh verification link for the signed-in user",
     description:
-      "There is no email infrastructure yet, so a link that is lost cannot be " +
-      "resent — it has to be reissued. Issuing one invalidates the previous.",
+      "Issuing one invalidates the previous. The token is emailed, never returned.",
   })
   async reissueVerification(
     @Tenant() tenant: TenantContext,
@@ -150,10 +164,7 @@ export class AuthController {
     description:
       "Always answers 200 with the same shape, whether or not the address has " +
       "an account. Anything else would turn this endpoint into a customer list. " +
-      "While no email provider is configured the token comes back in the " +
-      "response with `delivered: false` — the same compromise signup already " +
-      "makes for verification links, and a visible reminder that delivery is " +
-      "unimplemented.",
+      "The body is `{ delivered }` only — never a token.",
   })
   @ApiResponse({ status: 200, description: "Request accepted. Reveals nothing about the address." })
   @ApiResponse({ status: 429, description: "Too many requests from this address." })
@@ -215,13 +226,16 @@ export class AuthController {
 
   @Post("refresh")
   @Public()
+  @UseGuards(PublicRateLimitGuard)
   @HttpCode(200)
   @ApiOperation({
     summary: "Rotate a refresh token",
     description:
       "Issues a new pair and invalidates the presented token. Re-presenting a " +
-      "spent token revokes every session the account holds, because two live " +
-      "copies of one token means one of them was stolen.",
+      "spent token inside a short grace window returns the same successor " +
+      "(two console instances sharing a cookie). After that window every " +
+      "session the account holds is revoked, because two live copies of one " +
+      "token means one of them was stolen.",
   })
   async refresh(@Body() body: unknown, @Req() request: AuthenticatedRequest) {
     const parsed = refreshSchema.safeParse(body);
@@ -234,8 +248,122 @@ export class AuthController {
     return success(result, meta(request));
   }
 
+  @Post("mfa/verify")
+  @Public()
+  @UseGuards(PublicRateLimitGuard)
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Complete sign-in with a TOTP or backup code",
+    description:
+      "The `mfaToken` from `POST /auth/login` proves the password was already " +
+      "accepted. A session is issued only after the second factor succeeds.",
+  })
+  @ApiResponse({ status: 200, description: "Session issued." })
+  @ApiResponse({ status: 401, description: "Code or challenge rejected." })
+  async verifyMfa(@Body() body: unknown, @Req() request: AuthenticatedRequest) {
+    const parsed = mfaVerifySchema.safeParse(body);
+    if (!parsed.success) throw AppError.validation("Invalid MFA payload", issues(parsed.error));
+
+    const result = await this.auth.verifyMfa({ ...parsed.data, origin: origin(request) });
+    return success(result, meta(request));
+  }
+
+  @Post("mfa/enroll-begin")
+  @Public()
+  @UseGuards(PublicRateLimitGuard)
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Start MFA enrolment during sign-in",
+    description:
+      "Used when the organization requires a second factor and this account " +
+      "has none. The `mfaToken` from login authorises setup; a session is not " +
+      "issued until the code is confirmed.",
+  })
+  async beginLoginEnrolment(@Body() body: unknown, @Req() request: AuthenticatedRequest) {
+    const parsed = mfaTokenSchema.safeParse(body);
+    if (!parsed.success) throw AppError.validation("Invalid MFA payload", issues(parsed.error));
+
+    const result = await this.auth.beginLoginEnrolment(parsed.data.mfaToken);
+    return success(result, meta(request));
+  }
+
+  @Post("mfa/enroll-complete")
+  @Public()
+  @UseGuards(PublicRateLimitGuard)
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Confirm MFA enrolment during sign-in and issue a session",
+  })
+  async confirmLoginEnrolment(@Body() body: unknown, @Req() request: AuthenticatedRequest) {
+    const parsed = mfaVerifySchema.safeParse(body);
+    if (!parsed.success) throw AppError.validation("Invalid MFA payload", issues(parsed.error));
+
+    const result = await this.auth.confirmLoginEnrolment({ ...parsed.data, origin: origin(request) });
+    return success(result, meta(request));
+  }
+
+  @Post("mfa/enroll")
+  @AllowPrincipals("user")
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Start MFA enrolment for the signed-in user",
+    description:
+      "Returns a TOTP secret and an otpauth URL once. Confirming with a code " +
+      "from the authenticator is what actually enables the factor.",
+  })
+  async beginEnrolment(@Tenant() tenant: TenantContext, @Req() request: AuthenticatedRequest) {
+    const result = await this.auth.beginEnrolment(tenant.userId!);
+    return success(result, meta(request));
+  }
+
+  @Post("mfa/confirm")
+  @AllowPrincipals("user")
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Confirm MFA enrolment with an authenticator code",
+    description: "Backup codes are returned once. They are not recoverable later.",
+  })
+  async confirmEnrolment(
+    @Tenant() tenant: TenantContext,
+    @Body() body: unknown,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    const parsed = mfaCodeSchema.safeParse(body);
+    if (!parsed.success) throw AppError.validation("Invalid MFA payload", issues(parsed.error));
+
+    const result = await this.auth.confirmEnrolment(tenant.userId!, parsed.data.code, origin(request));
+    return success(result, meta(request));
+  }
+
+  @Post("mfa/disable")
+  @AllowPrincipals("user")
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Remove the second factor from this account",
+    description:
+      "Requires a current TOTP or unused backup code. Refused while the " +
+      "organization requires MFA.",
+  })
+  async disableMfa(
+    @Tenant() tenant: TenantContext,
+    @Body() body: unknown,
+    @Req() request: AuthenticatedRequest,
+  ) {
+    const parsed = mfaCodeSchema.safeParse(body);
+    if (!parsed.success) throw AppError.validation("Invalid MFA payload", issues(parsed.error));
+
+    const result = await this.auth.disableMfa(
+      tenant.userId!,
+      tenant.organizationId,
+      parsed.data.code,
+      origin(request),
+    );
+    return success(result, meta(request));
+  }
+
   @Post("logout")
   @AllowPrincipals("user")
+  @AllowUnverified()
   @HttpCode(204)
   @ApiOperation({ summary: "End the current session" })
   async logout(@Tenant() tenant: TenantContext, @Req() request: AuthenticatedRequest): Promise<void> {
@@ -244,6 +372,7 @@ export class AuthController {
 
   @Get("me")
   @AllowPrincipals("user")
+  @AllowUnverified()
   @ApiOperation({
     summary: "The signed-in user, their role and what it permits",
     description:

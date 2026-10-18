@@ -19,11 +19,13 @@ import {
   EVENT_STREAM,
   ID_GENERATOR,
   INTEGRATION_REPOSITORY,
+  INTEGRATION_RESOURCE_REPOSITORY,
   type Clock,
   type EventRepository,
   type EventStream,
   type IdGenerator,
   type IntegrationRepository,
+  type IntegrationResourceRepository,
 } from "../../ports";
 import type { TenantContext } from "../auth/tenant-context";
 
@@ -62,6 +64,8 @@ export class IngestionService {
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(INTEGRATION_REPOSITORY) private readonly integrations: IntegrationRepository,
+    @Inject(INTEGRATION_RESOURCE_REPOSITORY)
+    private readonly resources: IntegrationResourceRepository,
   ) {}
 
   async ingest(
@@ -81,6 +85,10 @@ export class IngestionService {
 
     // Throws NormalizationError, which the exception filter renders as 422.
     const normalized = adapter.normalize(input);
+
+    if (await this.shouldIgnoreSlackChannel(tenant, normalized.entityId)) {
+      return { eventId: normalized.sourceEventId, duplicate: true, processId: null };
+    }
 
     const receivedAt = this.clock.now();
     this.assertPlausibleTimestamp(normalized, receivedAt);
@@ -154,6 +162,26 @@ export class IngestionService {
     } satisfies EventQueuedMessage);
 
     return { eventId: event.id, duplicate: false, processId: event.processId };
+  }
+
+  /**
+   * Slack channel picker is a join list, not a webhook URL. If the operator
+   * selected channels, deliveries from others are acknowledged and dropped so
+   * Slack does not retry them.
+   */
+  private async shouldIgnoreSlackChannel(
+    tenant: TenantContext,
+    channelId: string | null,
+  ): Promise<boolean> {
+    if (tenant.integration?.vendor !== "slack") return false;
+
+    const selected = await this.resources.listSelected(
+      tenant.organizationId,
+      tenant.integration.id,
+    );
+    if (selected.length === 0) return false;
+    if (!channelId) return true;
+    return !selected.some((resource) => resource.externalId === channelId);
   }
 
   /**

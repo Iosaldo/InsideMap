@@ -1,7 +1,11 @@
-import type { EmergingRisk, OperationalHealth } from "@/types/overview";
+import type { DashboardOverview, EmergingRisk, OperationalHealth } from "@/types/overview";
 import type { Metric } from "@/types/common";
 import type { EventBucket } from "@/types/event";
 import { http } from "./client";
+
+export function getDashboardOverview(): Promise<DashboardOverview> {
+  return http<DashboardOverview>("/overview/dashboard");
+}
 
 export function getOverviewKpis(): Promise<Metric[]> {
   return http<Metric[]>("/overview/kpis");

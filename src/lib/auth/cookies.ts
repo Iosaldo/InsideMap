@@ -61,6 +61,11 @@ export function setSessionCookies(response: NextResponse, tokens: TokenPair): vo
 }
 
 export function clearSessionCookies(response: NextResponse): void {
-  response.cookies.set({ name: SESSION_COOKIE, value: "", httpOnly: true, path: "/", maxAge: 0 });
-  response.cookies.set({ name: REFRESH_COOKIE, value: "", httpOnly: true, path: "/api", maxAge: 0 });
+  const flags = {
+    httpOnly: true,
+    sameSite: "lax" as const,
+    secure: isProduction,
+  };
+  response.cookies.set({ name: SESSION_COOKIE, value: "", ...flags, path: "/", maxAge: 0 });
+  response.cookies.set({ name: REFRESH_COOKIE, value: "", ...flags, path: "/api", maxAge: 0 });
 }

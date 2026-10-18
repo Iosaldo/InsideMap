@@ -23,6 +23,7 @@
 //     value can be mapped mechanically instead of by a lookup table nobody
 //     remembers to update.
 
+// cSpell:ignore prisma
 generator client {
   provider = "prisma-client-js"
 }
@@ -42,9 +43,32 @@ datasource db {
 }
 
 enum Plan {
-  TRIAL
+  FREE
+  STARTER
+  GROWTH
   BUSINESS
   ENTERPRISE
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  INCOMPLETE
+  INCOMPLETE_EXPIRED
+  UNPAID
+}
+
+enum BillingProvider {
+  NONE
+  STRIPE
+  CONTRACT
+}
+
+enum BillingInterval {
+  MONTH
+  YEAR
 }
 
 enum ProcessingStatus {
@@ -104,11 +128,13 @@ model Organization {
   id        String   @id
   name      String
   slug      String   @unique
-  plan      Plan     @default(TRIAL)
+  plan      Plan     @default(FREE)
   region    String   @default("eu-west-1")
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  subscription          Subscription?
+  entitlementOverrides  EntitlementOverride[]
   apiKeys         ApiKey[]
   events          Event[]
   signals         Signal[]
@@ -124,8 +150,68 @@ model Organization {
   auditEntries    AuditLog[]
   notifications   Notification[]
   settings        OrganizationSettings?
+  integrationResources IntegrationResource[]
+  integrationSyncs     IntegrationSync[]
 
   @@map("organizations")
+}
+
+/// Commercial subscription for one organization.
+///
+/// Exactly one row per tenant. Stripe is the billing provider; `CONTRACT` is
+/// an Enterprise agreement that never goes through Checkout. Status is mirrored
+/// from Stripe and is the source of write-access, not the frontend.
+model Subscription {
+  id                     String             @id
+  organizationId         String             @unique
+  plan                   Plan
+  status                 SubscriptionStatus @default(ACTIVE)
+  billingProvider        BillingProvider    @default(NONE)
+  interval               BillingInterval    @default(MONTH)
+  externalCustomerId     String?
+  externalSubscriptionId String?            @unique
+  currentPeriodStart     DateTime?
+  currentPeriodEnd       DateTime?
+  cancelAtPeriodEnd      Boolean            @default(false)
+  trialEndsAt            DateTime?
+  createdAt              DateTime           @default(now())
+  updatedAt              DateTime           @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([externalCustomerId])
+  @@map("subscriptions")
+}
+
+/// Per-organization override of a catalogue entitlement.
+///
+/// Enterprise contracts set these; they beat the plan map. A missing row means
+/// the catalogue value applies.
+model EntitlementOverride {
+  id             String   @id
+  organizationId String
+  key            String
+  numberValue    BigInt?
+  boolValue      Boolean?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@unique([organizationId, key])
+  @@map("entitlement_overrides")
+}
+
+/// Stripe (and future provider) webhook events already applied.
+///
+/// The Stripe event id is the primary key so a retried delivery cannot create
+/// a second subscription or a second plan change.
+model BillingWebhookEvent {
+  id          String   @id
+  type        String
+  processedAt DateTime @default(now())
+
+  @@map("billing_webhook_events")
 }
 
 /// API credentials. The key itself is never stored — only its SHA-256 digest.
@@ -140,6 +226,10 @@ model ApiKey {
   scopes          String[]
   /// Per-integration HMAC secret for verifying inbound webhook signatures.
   webhookSecret   String?
+  /// Previous inbound secret, kept so rotation does not drop in-flight deliveries.
+  webhookSecretPrevious String?
+  /// After this instant the previous secret no longer verifies.
+  webhookSecretPreviousExpiresAt DateTime?
   createdAt       DateTime  @default(now())
   lastUsedAt      DateTime?
   expiresAt       DateTime?
@@ -403,6 +493,13 @@ model User {
   /// Palette index for the generated avatar. Purely presentational.
   avatarTone      Int        @default(0)
   mfaEnabled      Boolean    @default(false)
+  /// AES-GCM ciphertext of the confirmed TOTP secret. Null until enrolment
+  /// succeeds — a pending secret is stored separately so an abandoned setup
+  /// cannot leave a factor that was never proven.
+  mfaSecretEncrypted        String?
+  /// Pending TOTP secret during enrolment. Discarded on confirm or replaced
+  /// by a later setup. Never enough on its own to pass a sign-in challenge.
+  mfaPendingSecretEncrypted String?
   status          UserStatus @default(ACTIVE)
   /// When the address was proven to belong to this person. Null means unproven,
   /// which is the state every self-service signup starts in.
@@ -420,6 +517,8 @@ model User {
   decisions          RecommendationDecision[]
   emailVerifications EmailVerificationToken[]
   passwordResets     PasswordResetToken[]
+  mfaBackupCodes     MfaBackupCode[]
+  mfaChallenges      MfaChallenge[]
   federatedAccounts  FederatedAccount[]
   simulations        Simulation[]
   preferences        UserPreference?
@@ -476,6 +575,9 @@ model Session {
   /// Set when this session was replaced by a rotation, so a replayed refresh
   /// token can be recognised as theft rather than treated as a stale retry.
   rotatedToId      String?
+  /// Successor refresh plaintext, encrypted, kept only for the reuse-grace window.
+  graceRefreshEncrypted String?
+  graceExpiresAt        DateTime?
 
   user         User         @relation(fields: [userId], references: [id], onDelete: Cascade)
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -596,6 +698,27 @@ enum IntegrationState {
   DISCONNECTED
 }
 
+/// How the operator granted InsideMap access to the provider.
+enum IntegrationAuthType {
+  OAUTH
+  GITHUB_APP
+  API_KEY
+  CONNECTION
+  WEBHOOK_HANDOVER
+}
+
+enum IntegrationSyncKind {
+  INITIAL
+  INCREMENTAL
+}
+
+enum IntegrationSyncStatus {
+  PENDING
+  RUNNING
+  SUCCEEDED
+  FAILED
+}
+
 enum WebhookState {
   ACTIVE
   PAUSED
@@ -624,6 +747,9 @@ model Integration {
   vendor         String
   category       IntegrationCategory
   state          IntegrationState    @default(DISCONNECTED)
+  /// How this row was connected. Defaults to handover so existing webhook
+  /// integrations keep their meaning; GitHub rows are backfilled to OAUTH.
+  authType       IntegrationAuthType @default(WEBHOOK_HANDOVER)
   description    String?             @db.Text
   /// Provider-side identifier (workspace id, account id).
   externalId     String?
@@ -641,6 +767,8 @@ model Integration {
   apiKey       ApiKey?                @relation(fields: [apiKeyId], references: [id], onDelete: SetNull)
   processes    IntegrationProcess[]
   credential   IntegrationCredential?
+  resources    IntegrationResource[]
+  syncs        IntegrationSync[]
 
   @@unique([organizationId, vendor, externalId])
   @@index([organizationId, state])
@@ -671,6 +799,59 @@ model IntegrationCredential {
   integration Integration @relation(fields: [integrationId], references: [id], onDelete: Cascade)
 
   @@map("integration_credentials")
+}
+
+/// A selectable thing at the provider — a repository, a channel, a sheet.
+///
+/// Discovery is live from the provider; this table remembers what the operator
+/// picked (and previously listed) so a poller or reconnect does not have to
+/// re-ask, and so a second organization cannot be shown another tenant's ids.
+model IntegrationResource {
+  id             String   @id
+  organizationId String
+  integrationId  String
+  externalId     String
+  resourceType   String   @default("resource")
+  name           String
+  selected       Boolean  @default(false)
+  /// Non-secret provider metadata (visibility, mime type). Never credentials.
+  metadata       Json     @default("{}")
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  integration  Integration  @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  @@unique([integrationId, externalId])
+  @@index([organizationId, integrationId])
+  @@map("integration_resources")
+}
+
+/// One pull against a provider: initial backfill or an incremental poll tick.
+///
+/// Events themselves live on `events`. This row is the job, not the evidence.
+model IntegrationSync {
+  id               String                 @id
+  organizationId   String
+  integrationId    String
+  kind             IntegrationSyncKind
+  status           IntegrationSyncStatus  @default(PENDING)
+  cursor           String?
+  startedAt        DateTime?
+  completedAt      DateTime?
+  recordsProcessed Int                    @default(0)
+  recordsFailed    Int                    @default(0)
+  /// Operator-safe error. Never a token, never a raw provider secret.
+  error            String?                @db.Text
+  createdAt        DateTime               @default(now())
+  updatedAt        DateTime               @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  integration  Integration  @relation(fields: [integrationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, integrationId, createdAt])
+  @@index([status, kind])
+  @@map("integration_syncs")
 }
 
 /// Which processes an integration feeds. A plain join table rather than an array
@@ -1118,6 +1299,10 @@ model OrganizationSettings {
   requireMfa           Boolean        @default(false)
   /// Idle timeout after which a session must re-authenticate.
   sessionIdleMinutes   Int            @default(720)
+  /// CIDR ranges that may establish console sessions or present API keys.
+  /// Empty means unrestricted. Inbound provider webhooks are never checked
+  /// against this list — they arrive from the provider's own egress.
+  allowedCidrs         String[]       @default([])
   /// Non-secret notification routing (channel names, addresses).
   alertRouting         Json           @default("{}")
   updatedAt            DateTime       @updatedAt
@@ -1182,6 +1367,49 @@ model PasswordResetToken {
   @@index([userId, consumedAt])
   @@index([expiresAt])
   @@map("password_reset_tokens")
+}
+
+/// One-time recovery codes issued when a second factor is confirmed.
+///
+/// Only a digest is stored. A leaked table must not hand over working codes —
+/// they bypass the authenticator the same way a reset link bypasses a password.
+model MfaBackupCode {
+  id         String    @id
+  userId     String
+  /// SHA-256 of the compact (unhyphenated) code. The code itself is never stored.
+  codeHash   String
+  createdAt  DateTime  @default(now())
+  consumedAt DateTime?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, codeHash])
+  @@index([userId, consumedAt])
+  @@map("mfa_backup_codes")
+}
+
+/// Short-lived proof that a password (or federated identity) was just accepted.
+///
+/// A session is not issued until the second factor succeeds. Only a digest of
+/// the token is stored, like every other one-time credential here.
+model MfaChallenge {
+  id             String    @id
+  userId         String
+  organizationId String
+  /// SHA-256 of the token returned to the client.
+  tokenHash      String    @unique
+  /// `verify` — TOTP or a backup code. `enroll` — set up a factor before a session.
+  purpose        String
+  createdAt      DateTime  @default(now())
+  expiresAt      DateTime
+  consumedAt     DateTime?
+  requestedIp    String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, consumedAt])
+  @@index([expiresAt])
+  @@map("mfa_challenges")
 }
 
 enum FederatedProvider {

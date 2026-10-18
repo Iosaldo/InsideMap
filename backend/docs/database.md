@@ -15,7 +15,10 @@ when half of them were speculative; they are not any more.
 
 - **Tenancy.** Every tenant-owned row carries `organizationId` and is indexed on
   it first. The value always comes from the authenticated credential — never
-  from a request body, query string or header.
+  from a request body, query string or header. Postgres row-level security
+  (`FORCE ROW LEVEL SECURITY`, migration `20261010200000_row_level_security`)
+  rejects a read or write whose organization does not match
+  `app.organization_id`. See `docs/security.md`.
 - **Time.** Domain instants are `BigInt` epoch milliseconds, matching the domain
   model and the frontend; only row lifecycle columns (`createdAt`, `updatedAt`)
   are `DateTime`. Storing an event's timestamp as `timestamptz` and the same
@@ -36,8 +39,8 @@ when half of them were speculative; they are not any more.
 | `organizations` | Tenant root | Everything cascades from here. |
 | `users` | People | Global, not tenant-scoped: one human can belong to several organizations, and duplicating them would duplicate their password. |
 | `memberships` | Who belongs to which tenant, in what role | The only place a role is recorded, so authorization always names a tenant. Unique on `(organizationId, userId)`. |
-| `sessions` | Refresh-token lineage | Access tokens are stateless JWTs and are not stored; this row is what makes logout and revocation real. Holds a keyed digest, never the token. `rotatedToId` makes a replayed refresh token recognisable as theft. |
-| `api_keys` | Machine credentials | SHA-256 of the key only. `prefix` is a non-secret lookup handle and doubles as the integration handle in webhook URLs. `webhookSecret` verifies inbound signatures. |
+| `sessions` | Refresh-token lineage | Access tokens are stateless JWTs and are not stored; this row is what makes logout and revocation real. Holds a keyed digest, never the token. `rotatedToId` makes a replayed refresh token recognisable as theft. `graceRefreshEncrypted` / `graceExpiresAt` serve the same successor for a few seconds so two console instances sharing a cookie are not treated as theft. |
+| `api_keys` | Machine credentials | SHA-256 of the key only. `prefix` is a non-secret lookup handle and doubles as the integration handle in webhook URLs. `webhookSecret` verifies inbound signatures. `webhookSecretPrevious` / `webhookSecretPreviousExpiresAt` keep the prior secret valid for a grace window after rotation. |
 | `organization_settings` | Tenant preferences | One row per tenant, enforced by using `organizationId` as the primary key. |
 | `user_preferences` | Console preferences | Presentation only — nothing here may affect authorization, so a compromised preference row cannot widen access. |
 | `email_verification_tokens` | One-time address confirmations | Stores a digest, never the token. |
@@ -70,7 +73,7 @@ when half of them were speculative; they are not any more.
 |---|---|---|
 | `integrations` | Connected sources | References an `api_keys` row rather than copying the secret, so revoking a key revokes the integration with it. |
 | `integration_processes` | Which processes an integration feeds | A join table, not an array column, so the mapping is referentially sound both ways. |
-| `webhook_endpoints` | Outbound delivery targets | Success and failure are two counters, not a percentage: counters can be incremented concurrently without losing writes. |
+| `webhook_endpoints` | Outbound delivery targets | Success and failure are two counters, not a percentage: counters can be incremented concurrently without losing writes. Listing returns `urlHost`, never the path (a Slack/Teams URL is a credential). `secret` is encrypted at rest. |
 
 ## Recommendations
 
@@ -112,6 +115,8 @@ no query that needs it.
 | `20260819010000_email_verification` | `email_verification_tokens` |
 | `20260822003650_password_reset_and_federated_accounts` | `password_reset_tokens`, `federated_accounts`, and the `FederatedProvider` enum |
 | `20260822111700_list_query_indexes` | Two covering indexes for list queries: `process_configs(organizationId, archivedAt)` and `simulations(organizationId, createdAt)` |
+| `20260907120000_mfa` | MFA columns and backup codes |
+| `20260907140000_session_grace_refresh` | `sessions.graceRefreshEncrypted` / `graceExpiresAt` for refresh reuse within a short window |
 
 The second migration adds `slug` and `updatedAt` to a table that may already
 hold rows, so it adds them nullable, backfills the slug from `scopeKey`, breaks

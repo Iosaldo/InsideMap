@@ -8,39 +8,51 @@ import {
   CLOCK,
   EVENT_REPOSITORY,
   ID_GENERATOR,
+  INTEGRATION_CREDENTIAL_REPOSITORY,
   INTEGRATION_REPOSITORY,
+  INTEGRATION_RESOURCE_REPOSITORY,
+  INTEGRATION_SYNC_REPOSITORY,
   type AuditLog,
   type Clock,
   type EventRepository,
   type IdGenerator,
+  type IntegrationAuthType,
   type IntegrationCategory,
+  type IntegrationCredentialRepository,
   type IntegrationRecord,
   type IntegrationRepository,
+  type IntegrationResourceRepository,
   type IntegrationState,
+  type IntegrationSyncRepository,
 } from "../../ports";
 import type { RequestOrigin } from "../auth/auth.service";
 import {
   CATALOGUE,
   findCatalogueEntry,
+  allowsMultipleConnections,
   MANAGED_SETTING_KEYS,
   type CatalogueEntry,
 } from "./catalogue";
 import { SourceAdapterRegistry } from "../../domain/events/adapters/source-adapter";
+import { ConnectorRegistry } from "./connectors/connector.registry";
+import { ConnectorLifecycleService } from "./connector-lifecycle.service";
+import {
+  postgresConnectionSchema,
+  serializePostgresSecret,
+  connectionExternalId,
+} from "./connectors/postgres.secret";
+import { postgresTableMappingSchema } from "../../domain/events/adapters/postgres.mapping";
 import { ApiKeyService } from "../auth/api-key.service";
 import { AppConfigService } from "../../config/config.service";
+import { EntitlementsService } from "../entitlements/entitlements.service";
 
 /**
  * Integrations, and their lifecycle.
  *
- * One thing this module deliberately does not have is a "sync" operation. The
- * platform is push-based: providers deliver events to a signed webhook endpoint,
- * and there is nothing on our side to pull. A Sync button that reported success
- * without doing anything would be worse than its absence — an operator would
- * press it when data looked stale and conclude the integration was fine.
- *
- * What `test` does instead is answer the question an operator actually has:
- * is this credential live, and has anything arrived through it recently. Both
- * are things the platform genuinely knows.
+ * Connecting a webhook source mints a credential and a delivery URL. Pull
+ * (poll / initial sync) is a separate job on `ConnectorLifecycleService` —
+ * a Sync button that reported success without a connector implementing `poll`
+ * or `initialSync` is refused rather than faked.
  */
 
 /** How recently an event must have arrived for an integration to look healthy. */
@@ -59,6 +71,10 @@ const STALE_WINDOW_MS = 24 * 60 * 60 * 1000;
 const UNAVAILABLE_REASON =
   "InsideMap cannot read this system's events yet. Connecting it would create a source that " +
   "never receives anything, so the connector is listed but not offered.";
+
+const UNAUTHORIZABLE_REASON =
+  "This provider cannot be authorized on this deployment yet. Connecting it would start a grant " +
+  "the API cannot complete, so the connector is listed but not offered.";
 
 export type IntegrationHealth = "normal" | "warning" | "critical" | "unknown";
 
@@ -94,6 +110,10 @@ export interface IntegrationView {
   errorRatePct: number | null;
   ingestLagSeconds: number | null;
   mappedProcesses: string[];
+  authType: IntegrationAuthType;
+  /** Null when this connector has never completed a pull. */
+  lastSyncAt: number | null;
+  capabilities: { sync: boolean };
   /** Never includes credential material. See the class comment. */
   settings: Record<string, unknown>;
 }
@@ -132,8 +152,8 @@ export interface CatalogueView extends CatalogueEntry {
  */
 export interface CreatedIntegration {
   integration: IntegrationView;
-  webhookUrl: string;
-  signingSecret: string;
+  webhookUrl: string | null;
+  signingSecret: string | null;
 }
 
 export interface ConnectivityReport {
@@ -159,6 +179,14 @@ export class IntegrationsService {
     private readonly apiKeys: ApiKeyService,
     private readonly config: AppConfigService,
     private readonly adapters: SourceAdapterRegistry,
+    private readonly connectors: ConnectorRegistry,
+    private readonly lifecycle: ConnectorLifecycleService,
+    private readonly entitlements: EntitlementsService,
+    @Inject(INTEGRATION_SYNC_REPOSITORY) private readonly syncs: IntegrationSyncRepository,
+    @Inject(INTEGRATION_CREDENTIAL_REPOSITORY)
+    private readonly credentials: IntegrationCredentialRepository,
+    @Inject(INTEGRATION_RESOURCE_REPOSITORY)
+    private readonly storedResources: IntegrationResourceRepository,
   ) {}
 
   async list(
@@ -193,7 +221,7 @@ export class IntegrationsService {
 
     return CATALOGUE.map((entry) => {
       const match = byVendor.get(entry.vendor);
-      const available = this.isAvailable(entry.vendor);
+      const available = this.isAvailable(entry);
 
       return {
         ...entry,
@@ -207,32 +235,45 @@ export class IntegrationsService {
           separate rows by, so a second would collide on the unique index and one
           is genuinely the limit.
         */
-        connected: entry.oauth ? false : match !== undefined,
+        connected: allowsMultipleConnections(entry) ? false : match !== undefined,
         integrationId: match?.id ?? null,
         available,
-        unavailableReason: available ? null : UNAVAILABLE_REASON,
+        unavailableReason: available ? null : this.unavailableReason(entry),
         connectedCount: countByVendor.get(entry.vendor) ?? 0,
       };
     });
   }
 
   /**
-   * Whether the ingestion pipeline can normalize this vendor.
+   * Whether this vendor can actually be connected in this build.
    *
-   * Asked of the adapter registry rather than a list maintained beside it. The
-   * catalogue previously advertised five connectors with no adapter, each of
-   * which minted a webhook URL that answered `unsupported_source` forever;
-   * deriving the answer means the two cannot drift apart again.
+   * An adapter is required so ingest does not mint a URL that answers
+   * `unsupported_source`. OAuth and connection vendors also need a
+   * `ConnectorProvider` registered — an adapter alone would still send the
+   * operator into a grant the API cannot complete.
    */
-  private isAvailable(vendor: string): boolean {
-    return this.adapters.resolve(vendor) !== null;
+  private isAvailable(entry: CatalogueEntry): boolean {
+    if (this.adapters.resolve(entry.vendor) === null) return false;
+    if (
+      entry.authMode === "oauth" ||
+      entry.authMode === "github_app" ||
+      entry.authMode === "connection"
+    ) {
+      return this.connectors.get(entry.vendor) !== null;
+    }
+    return true;
+  }
+
+  private unavailableReason(entry: CatalogueEntry): string {
+    if (this.adapters.resolve(entry.vendor) === null) return UNAVAILABLE_REASON;
+    return UNAUTHORIZABLE_REASON;
   }
 
   /** Refuses a vendor the pipeline could not receive from. */
   assertAvailable(entry: CatalogueEntry): void {
-    if (this.isAvailable(entry.vendor)) return;
+    if (this.isAvailable(entry)) return;
 
-    throw AppError.validation(`${entry.name} cannot be connected yet`, UNAVAILABLE_REASON);
+    throw AppError.validation(`${entry.name} cannot be connected yet`, this.unavailableReason(entry));
   }
 
   /**
@@ -263,6 +304,7 @@ export class IntegrationsService {
        * console then has to explain.
        */
       state?: IntegrationState;
+      connection?: unknown;
     },
     origin: RequestOrigin,
     actorUserId: string,
@@ -278,6 +320,17 @@ export class IntegrationsService {
     // Refused here too, not only in the console: an API that creates what the UI
     // will not offer is still an API that creates something broken.
     this.assertAvailable(entry);
+    if (entry.oauth && (input.state ?? "connected") !== "disconnected") {
+      throw AppError.validation(
+        "This connector connects by authorization",
+        `Connect ${entry.name} from the console — it does not use a handover URL.`,
+      );
+    }
+    await this.entitlements.assertIntegrationSlot(organizationId);
+
+    if (entry.authMode === "connection") {
+      return this.createConnection(organizationId, entry, input, origin, actorUserId);
+    }
 
     const now = this.clock.now();
     const credential = this.apiKeys.issue();
@@ -299,6 +352,7 @@ export class IntegrationsService {
         // stays `unknown` until something actually arrives, which is the honest
         // reading of a source nobody has sent through yet.
         state: input.state ?? "connected",
+        authType: entry.authMode,
         description: entry.description,
         externalId: input.externalId?.trim() || null,
         apiKeyId,
@@ -345,6 +399,229 @@ export class IntegrationsService {
     };
   }
 
+  async probeConnection(
+    vendor: string,
+    connection: unknown,
+  ): Promise<{ ok: boolean; accountLabel: string | null; detail: string }> {
+    const entry = findCatalogueEntry(vendor);
+    if (!entry || entry.authMode !== "connection") {
+      throw AppError.validation(
+        "This connector is not configured with a database connection",
+        "Read /integrations/catalogue for what can be connected this way.",
+      );
+    }
+    this.assertAvailable(entry);
+    const secret = this.parseConnection(entry.vendor, connection);
+    const probed = await this.lifecycle.probeSecret(entry.vendor, serializePostgresSecret(secret));
+    if (!probed.ok) {
+      throw AppError.validation("Could not connect", probed.detail);
+    }
+    return probed;
+  }
+
+  async updateConnection(
+    organizationId: string,
+    id: string,
+    connection: unknown,
+    origin: RequestOrigin,
+    actorUserId: string,
+  ): Promise<IntegrationView> {
+    const integration = await this.requireIntegration(organizationId, id);
+    const entry = findCatalogueEntry(integration.vendor);
+    if (!entry || entry.authMode !== "connection") {
+      throw AppError.validation(
+        "This integration is not a database connection",
+        "Reconnect it from the catalogue if you meant a different source.",
+      );
+    }
+
+    const secret = this.parseConnection(entry.vendor, connection);
+    const probed = await this.lifecycle.probeSecret(entry.vendor, serializePostgresSecret(secret));
+    if (!probed.ok) {
+      throw AppError.validation("Could not connect", probed.detail);
+    }
+
+    const now = this.clock.now();
+    await this.credentials.save(
+      id,
+      {
+        accessToken: serializePostgresSecret(secret),
+        refreshToken: null,
+        expiresAt: null,
+        scopes: ["read"],
+      },
+      now,
+    );
+
+    const updated = await this.integrations.update(organizationId, id, {
+      externalId: connectionExternalId(secret),
+    });
+    if (!updated) throw AppError.notFound("integration");
+
+    await this.recordAudit(
+      { organizationId, actorUserId, origin },
+      "integration.connection.updated",
+      id,
+      "success",
+      { vendor: integration.vendor },
+      now,
+    );
+
+    const deliveries = await this.deliveriesByVendor(organizationId, now);
+    return this.toView(updated, deliveries, now);
+  }
+
+  async mapResources(
+    organizationId: string,
+    id: string,
+    selections: Array<{ resource: string; mapping: unknown }>,
+    origin: RequestOrigin,
+    actorUserId: string,
+  ): Promise<IntegrationView> {
+    const integration = await this.requireIntegration(organizationId, id);
+    const entry = findCatalogueEntry(integration.vendor);
+    if (!entry || entry.authMode !== "connection") {
+      throw AppError.validation(
+        "This integration does not map tables",
+        "Pick a resource at the provider instead.",
+      );
+    }
+    if (selections.length === 0) {
+      throw AppError.validation("Choose at least one table", "Events have to come from somewhere.");
+    }
+
+    const now = this.clock.now();
+    const existing = await this.storedResources.list(organizationId, id);
+    const chosen = new Set(selections.map((selection) => selection.resource));
+
+    for (const row of existing) {
+      if (!chosen.has(row.externalId) && row.selected) {
+        await this.storedResources.upsert({ ...row, selected: false });
+      }
+    }
+
+    for (const selection of selections) {
+      const mapping = postgresTableMappingSchema.safeParse(selection.mapping);
+      if (!mapping.success) {
+        throw AppError.validation(
+          `Mapping for ${selection.resource} is incomplete`,
+          mapping.error.issues.map((issue) => issue.message).join("; "),
+        );
+      }
+
+      const prior = existing.find((row) => row.externalId === selection.resource);
+      await this.storedResources.upsert({
+        id: prior?.id ?? this.ids.generate("irs"),
+        organizationId,
+        integrationId: id,
+        externalId: selection.resource,
+        resourceType: "table",
+        name: selection.resource,
+        selected: true,
+        metadata: mapping.data,
+        createdAt: prior?.createdAt ?? now,
+      });
+    }
+
+    const connected = await this.integrations.setState(organizationId, id, "connected", now);
+    if (!connected) throw AppError.notFound("integration");
+
+    await this.recordAudit(
+      { organizationId, actorUserId, origin },
+      "integration.resource.selected",
+      id,
+      "success",
+      { vendor: integration.vendor, tables: String(selections.length) },
+      now,
+    );
+
+    const deliveries = await this.deliveriesByVendor(organizationId, now);
+    return this.toView(connected, deliveries, now);
+  }
+
+  private async createConnection(
+    organizationId: string,
+    entry: CatalogueEntry,
+    input: { name?: string; connection?: unknown },
+    origin: RequestOrigin,
+    actorUserId: string,
+  ): Promise<CreatedIntegration> {
+    const secret = this.parseConnection(entry.vendor, input.connection);
+    const probed = await this.lifecycle.probeSecret(entry.vendor, serializePostgresSecret(secret));
+    if (!probed.ok) {
+      throw AppError.validation("Could not connect", probed.detail);
+    }
+
+    const now = this.clock.now();
+    const result = await this.integrations.create({
+      integration: {
+        id: this.ids.generate("int"),
+        organizationId,
+        name: input.name?.trim() || `${entry.name} · ${secret.database}`,
+        vendor: entry.vendor,
+        category: entry.category,
+        state: "disconnected",
+        authType: entry.authMode,
+        description: entry.description,
+        externalId: connectionExternalId(secret),
+        apiKeyId: null,
+        settings: {},
+        connectedAt: null,
+        lastEventAt: null,
+        disconnectedAt: null,
+        createdAt: now,
+      },
+    });
+
+    if (!result.created) {
+      throw AppError.integrationExists(entry.name);
+    }
+
+    await this.credentials.save(
+      result.integration.id,
+      {
+        accessToken: serializePostgresSecret(secret),
+        refreshToken: null,
+        expiresAt: null,
+        scopes: ["read"],
+      },
+      now,
+    );
+
+    await this.recordAudit(
+      { organizationId, actorUserId, origin },
+      "integration.created",
+      result.integration.id,
+      "success",
+      { name: result.integration.name, vendor: result.integration.vendor },
+      now,
+    );
+
+    const deliveries = await this.deliveriesByVendor(organizationId, now);
+    return {
+      integration: this.toView(result.integration, deliveries, now),
+      webhookUrl: null,
+      signingSecret: null,
+    };
+  }
+
+  private parseConnection(vendor: string, raw: unknown) {
+    if (vendor !== "postgres") {
+      throw AppError.validation(
+        "This connector does not accept a connection form",
+        "Only PostgreSQL is configured this way today.",
+      );
+    }
+    const parsed = postgresConnectionSchema.safeParse(raw);
+    if (!parsed.success) {
+      throw AppError.validation(
+        "Invalid connection",
+        parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`).join("; "),
+      );
+    }
+    return parsed.data;
+  }
+
   /**
    * The base a provider posts to.
    *
@@ -363,17 +640,17 @@ export class IntegrationsService {
     const integration = await this.requireIntegration(organizationId, id);
     const now = this.clock.now();
     const deliveries = await this.deliveriesByVendor(organizationId, now);
+    const lastSync = await this.latestSyncAt(organizationId, id);
 
-    return this.toView(integration, deliveries, now);
+    return this.toView(integration, deliveries, now, lastSync);
   }
 
   /**
    * Reports what the platform knows about an integration's connectivity.
    *
-   * Deliberately not a probe of the provider: we hold no outbound credential
-   * for most of them, and a check that always succeeds because it only calls
-   * ourselves would be worthless. Every finding below is a statement about
-   * observed deliveries, which is a fact rather than an inference.
+   * Observed deliveries always contribute findings. If the connector implements
+   * `test`, that probe runs as well — a real call to the provider, never a
+   * fabricated success.
    */
   async test(organizationId: string, id: string): Promise<ConnectivityReport> {
     const integration = await this.requireIntegration(organizationId, id);
@@ -383,7 +660,7 @@ export class IntegrationsService {
 
     const findings: string[] = [];
 
-    if (integration.apiKeyId === null) {
+    if (integration.apiKeyId === null && integration.authType !== "connection") {
       findings.push("No credential is attached, so no delivery can authenticate.");
     }
 
@@ -402,6 +679,11 @@ export class IntegrationsService {
       if (observed.failures > 0) {
         findings.push(`${observed.failures} of them reported a failure outcome.`);
       }
+    }
+
+    const probe = await this.lifecycle.probe(organizationId, id);
+    if (probe) {
+      findings.push(probe.ok ? probe.detail : `Provider probe failed: ${probe.detail}`);
     }
 
     return {
@@ -568,6 +850,7 @@ export class IntegrationsService {
     integration: IntegrationRecord,
     deliveries: Map<string, DeliveryStats>,
     now: number,
+    lastSyncAt: number | null = null,
   ): IntegrationView {
     const observed = deliveries.get(integration.vendor);
 
@@ -580,21 +863,30 @@ export class IntegrationsService {
       health: this.healthOf(integration, observed, now),
       description: integration.description ?? "",
       externalId: integration.externalId,
-      resourceLabel: findCatalogueEntry(integration.vendor)?.oauth?.resourceLabel ?? null,
+      resourceLabel:
+        findCatalogueEntry(integration.vendor)?.oauth?.resourceLabel ??
+        (findCatalogueEntry(integration.vendor)?.authMode === "connection" ? "table" : null),
       connectedAt: integration.connectedAt,
       lastEventAt: integration.lastEventAt,
-      // Null, not zero, when nothing has ever arrived: an integration nobody has
-      // wired up yet and one that is delivering nothing right now are different
-      // situations, and zero would read as a measurement of the second.
       eventsProcessed24h: observed ? observed.total : integration.lastEventAt === null ? null : 0,
       errorRatePct: observed && observed.total > 0 ? (observed.failures / observed.total) * 100 : null,
       ingestLagSeconds: observed && observed.total > 0 ? observed.avgLagMs / 1000 : null,
       mappedProcesses: integration.mappedProcessIds,
-      // `settings` is non-secret by construction — the schema keeps credential
-      // material on the ApiKey row — but it is passed through rather than
-      // spread, so a future column cannot leak into a response by accident.
+      authType: integration.authType,
+      lastSyncAt,
+      capabilities: this.lifecycle.capabilities(integration.vendor),
       settings: { ...integration.settings },
     };
+  }
+
+  private async latestSyncAt(organizationId: string, integrationId: string): Promise<number | null> {
+    const incremental = await this.syncs.latestSucceeded(organizationId, integrationId, "incremental");
+    const initial = await this.syncs.latestSucceeded(organizationId, integrationId, "initial");
+    const stamps = [incremental?.completedAt, initial?.completedAt].filter(
+      (value): value is number => value !== null && value !== undefined,
+    );
+    if (stamps.length === 0) return null;
+    return Math.max(...stamps);
   }
 
   /**

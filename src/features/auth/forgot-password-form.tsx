@@ -6,9 +6,8 @@ import { AlertTriangle, CheckCircle2, Loader2, Send } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { CopyableCode } from "@/components/common/json-viewer";
 import { authButtonClass, authFieldClass, authLabelClass } from "@/features/auth/auth-shell";
-import { requestPasswordReset, type ForgotPasswordResult } from "@/lib/api/auth.api";
+import { requestPasswordReset } from "@/lib/api/auth.api";
 import { ApiError } from "@/lib/api/client";
 
 /**
@@ -23,7 +22,7 @@ import { ApiError } from "@/lib/api/client";
 type State =
   | { kind: "idle" }
   | { kind: "submitting" }
-  | { kind: "sent"; result: ForgotPasswordResult }
+  | { kind: "sent" }
   | { kind: "failed"; message: string; detail?: string };
 
 export function ForgotPasswordForm() {
@@ -38,7 +37,7 @@ export function ForgotPasswordForm() {
     setState({ kind: "submitting" });
 
     try {
-      setState({ kind: "sent", result: await requestPasswordReset(email) });
+      setState({ kind: "sent" });
     } catch (error) {
       const failure =
         error instanceof ApiError
@@ -67,30 +66,8 @@ export function ForgotPasswordForm() {
           </span>
         </p>
 
-        {/*
-          No email provider is configured on this deployment, so the API returns
-          the token instead of delivering it — the same compromise signup makes
-          with its verification link. Showing it is what makes the flow usable;
-          hiding it would leave a dead end that looks like it worked.
-        */}
-        {state.result.token && (
-          <div className="space-y-2 rounded-md border border-warn-border bg-warn-bg px-3 py-2.5">
-            <p className="text-[0.8125rem] font-medium text-warn">
-              Email delivery is not configured on this deployment.
-            </p>
-            <p className="text-2xs leading-relaxed text-muted-foreground">
-              The token is shown here so you can continue. Copy it into the reset form.
-            </p>
-            <CopyableCode value={state.result.token} />
-          </div>
-        )}
-
         <Link
-          href={
-            state.result.token
-              ? `/reset-password?token=${encodeURIComponent(state.result.token)}`
-              : "/reset-password"
-          }
+          href="/reset-password"
           className="inline-block text-[0.8125rem] font-medium text-primary hover:underline"
         >
           Continue to set a new password

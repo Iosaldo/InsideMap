@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 
 import { PrismaClient } from "@prisma/client";
 
+import { enableRls, runWithRls } from "../src/infrastructure/prisma/rls-context";
 import { ApiKeyService } from "../src/modules/auth/api-key.service";
 import { PasswordService } from "../src/modules/auth/password.service";
 import { UlidGenerator } from "../src/infrastructure/identity";
@@ -22,7 +23,7 @@ import { UlidGenerator } from "../src/infrastructure/identity";
  * expose.
  */
 
-const prisma = new PrismaClient();
+const prisma = enableRls(new PrismaClient());
 const apiKeys = new ApiKeyService();
 const passwords = new PasswordService();
 const ids = new UlidGenerator();
@@ -32,6 +33,10 @@ async function main(): Promise<void> {
     throw new Error("Refusing to seed a production database");
   }
 
+  await runWithRls({ bypass: true }, () => seed());
+}
+
+async function seed(): Promise<void> {
   const organizationId = ids.generate("org");
 
   const organization = await prisma.organization.upsert({

@@ -174,8 +174,6 @@ Stated here rather than left to be found:
 - **No email delivery.** Verification and reset links are returned in the
   response for the console to display. Every flow that depends on delivery is
   honest about it, but none of them work the way they eventually should.
-- **No MFA.** `users.mfaEnabled` and `organization_settings.requireMfa` are
-  modelled; neither is enforced.
 - **OAuth is unreachable from the console.** Both legs are implemented and
   tested, but no sign-in button starts a round trip, and the callback URL the API
   builds is not on the console proxy's allowlist. See the gaps section in
@@ -192,6 +190,5 @@ Stated here rather than left to be found:
 2. Email delivery, then enforcing verification
 3. Wiring OAuth through to the console
 4. The correlation engine, with relationship types and confidence
-5. MFA
-6. The execution engine, with retries and a dead-letter queue
-7. OpenTelemetry traces and metrics
+5. The execution engine, with retries and a dead-letter queue
+6. OpenTelemetry traces and metrics

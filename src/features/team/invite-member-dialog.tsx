@@ -125,7 +125,7 @@ export function InviteMemberDialog() {
               />
             </div>
 
-            <fieldset className="space-y-2">
+            <fieldset className="m-0 min-w-0 w-full space-y-2 border-0 p-0">
               <legend className="text-[0.8125rem] font-medium">Role</legend>
               <div className="space-y-1.5">
                 {ROLES.map((option) => (

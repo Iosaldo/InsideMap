@@ -1,22 +1,30 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 
 import { PasswordService } from "./password.service";
+import { MfaService } from "./mfa.service";
+import { IpAllowlistService } from "./ip-allowlist.service";
+import { emailVerificationIsEnforced } from "./email-verification";
 import { AccountsService, type CreatedAccount } from "../accounts/accounts.service";
 import { slugify } from "../../domain/accounts/account";
 import { permissionsForRole, scopesForRole } from "./authorization";
 import { TokenService } from "./token.service";
 import { AppError } from "../../common/errors/app-error";
+import { runWithRls } from "../../infrastructure/prisma/rls-context";
+import { AppConfigService } from "../../config/config.service";
 import {
   AUDIT_LOG,
   CLOCK,
+  EMAIL_SENDER,
   ID_GENERATOR,
   SESSION_REPOSITORY,
   SETTINGS_REPOSITORY,
   USER_REPOSITORY,
   type AuditLog,
   type Clock,
+  type EmailSender,
   type IdGenerator,
   type MembershipRecord,
+  type SessionRecord,
   type SessionRepository,
   type SettingsRepository,
   type UserRecord,
@@ -47,6 +55,23 @@ export interface SessionTokens {
   tokenType: "Bearer";
 }
 
+export interface AuthenticatedLogin extends SessionTokens {
+  status: "authenticated";
+  profile: AuthenticatedProfile;
+}
+
+export interface MfaChallengeLogin {
+  status: "mfa_required" | "mfa_enrollment_required";
+  mfaToken: string;
+  expiresIn: number;
+}
+
+export interface EmailVerificationLogin {
+  status: "email_verification_required";
+}
+
+export type LoginResult = AuthenticatedLogin | MfaChallengeLogin | EmailVerificationLogin;
+
 export interface AuthenticatedProfile {
   user: {
     id: string;
@@ -54,6 +79,8 @@ export interface AuthenticatedProfile {
     name: string;
     avatarTone: number;
     mfaEnabled: boolean;
+    /** Whether `emailVerifiedAt` is set. Console sessions require this; API keys do not. */
+    emailVerified: boolean;
   };
   /**
    * The tenant this session acts in, named rather than only identified.
@@ -76,24 +103,20 @@ export interface AuthenticatedProfile {
   permissions: string[];
 }
 
-export interface LoginResult extends SessionTokens {
-  profile: AuthenticatedProfile;
-}
-
 /**
  * What signup returns.
  *
- * A session, so the person is already in; and the credentials the tenant will
- * need, which exist exactly once. The verification token is here rather than in
- * an email because there is no email — the console shows it and the person
- * copies it, which is at least honest about what happened.
+ * No session: the address has not been proven yet, and a session here would
+ * skip the gate login enforces. The API key and webhook secret exist exactly
+ * once and are returned here. Verification mail is sent, not returned.
  */
-export interface SignupResult extends SessionTokens {
+export interface SignupResult {
+  status: "email_verification_required";
   profile: AuthenticatedProfile;
   organization: CreatedAccount["organization"];
   apiKey: CreatedAccount["apiKey"];
   webhookSecret: string;
-  emailVerification: { token: string; expiresAt: number };
+  emailVerification: { delivered: boolean; expiresAt: number };
 }
 
 /** Where a self-service tenant is created. Operators may pass their own. */
@@ -108,6 +131,15 @@ const DEFAULT_REGION = "eu-west-1";
  */
 const SLUG_ATTEMPTS = 6;
 
+/**
+ * How long a spent refresh token may still fetch the successor.
+ *
+ * Two Next proxy instances with the same cookie will spend the same token
+ * within milliseconds of each other. Treating that as theft signs the whole
+ * company out. After this window a replay is still compromise.
+ */
+const REFRESH_REUSE_GRACE_MS = 20_000;
+
 @Injectable()
 export class AuthService {
   private readonly logger = new Logger(AuthService.name);
@@ -116,6 +148,10 @@ export class AuthService {
     private readonly passwords: PasswordService,
     private readonly tokens: TokenService,
     private readonly accounts: AccountsService,
+    private readonly mfa: MfaService,
+    private readonly ipAllowlist: IpAllowlistService,
+    private readonly config: AppConfigService,
+    @Inject(EMAIL_SENDER) private readonly email: EmailSender,
     @Inject(USER_REPOSITORY) private readonly users: UserRepository,
     @Inject(SESSION_REPOSITORY) private readonly sessions: SessionRepository,
     @Inject(AUDIT_LOG) private readonly audit: AuditLog,
@@ -125,21 +161,12 @@ export class AuthService {
   ) {}
 
   /**
-   * Exchanges credentials for a session.
-   *
-   * `organizationId` is optional: a person who belongs to exactly one
-   * organization does not have to name it, and one who belongs to several must,
-   * because the alternative — picking the first — silently decides which
-   * tenant's data they are about to look at.
-   */
-  /**
-   * Registration: an organization, its owner, and a session, in that order.
+   * Registration: an organization, its owner, and no session.
    *
    * Delegates the writing to `AccountsService` rather than reimplementing it, so
    * the two ways a tenant can come into existence — a person signing up and an
    * operator provisioning — cannot drift into producing different states. The
-   * session is issued here because signup that ends at a login form is a signup
-   * that makes the person prove, immediately, the password they just chose.
+   * session waits for the address to be proven; login is what issues it.
    */
   async signup(input: {
     organizationName: string;
@@ -163,8 +190,6 @@ export class AuthService {
       throw new Error("Account was created without a resolvable owner");
     }
 
-    const tokens = await this.issueSession(user, membership, input.origin, now);
-
     await this.recordAudit({
       organizationId: account.organization.id,
       actorUserId: user.id,
@@ -180,10 +205,7 @@ export class AuthService {
     });
 
     return {
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
-      expiresIn: tokens.expiresIn,
-      tokenType: "Bearer",
+      status: "email_verification_required",
       profile: await this.profile(user, membership),
       organization: account.organization,
       apiKey: account.apiKey,
@@ -221,7 +243,7 @@ export class AuthService {
         return await this.accounts.create({
           name: organizationName,
           slug,
-          plan: "trial",
+          plan: "free",
           region: DEFAULT_REGION,
           owner,
         });
@@ -241,13 +263,25 @@ export class AuthService {
   }
 
   /** Issues a fresh link, invalidating any outstanding one. */
-  async reissueVerification(userId: string): Promise<{ token: string; expiresAt: number }> {
+  async reissueVerification(userId: string): Promise<{ delivered: boolean; expiresAt: number }> {
     const user = await this.users.findById(userId);
     if (!user) throw AppError.unauthenticated("The session is no longer active.");
 
     return this.accounts.issueVerification(user.id, user.email, this.clock.now());
   }
 
+  /**
+   * Exchanges credentials for a session.
+   *
+   * `organizationId` is optional: a person who belongs to exactly one
+   * organization does not have to name it, and one who belongs to several must,
+   * because the alternative — picking the first — silently decides which
+   * tenant's data they are about to look at.
+   *
+   * A correct password is not enough when the address is unverified, when the
+   * account has a second factor, or when the organization requires one: those
+   * cases return a challenge, not tokens.
+   */
   async login(input: {
     email: string;
     password: string;
@@ -300,7 +334,9 @@ export class AuthService {
       throw AppError.unauthenticated("Email or password is incorrect.");
     }
 
-    const membership = await this.resolveMembership(user, input.organizationId);
+    const membership = await runWithRls({ userId: user.id }, () =>
+      this.resolveMembership(user, input.organizationId),
+    );
 
     // A password that verified against outdated parameters is re-hashed while
     // we hold the plaintext — the only moment it is available to do so.
@@ -311,29 +347,17 @@ export class AuthService {
       });
     }
 
-    const tokens = await this.issueSession(user, membership, input.origin, now);
-
-    await this.recordAudit({
-      organizationId: membership.organizationId,
-      actorUserId: user.id,
-      actorEmail: user.email,
-      actorName: user.name,
-      action: "auth.login",
-      resourceType: "session",
-      status: "success",
-      origin: input.origin,
-      metadata: { role: membership.role },
-      occurredAt: now,
-    });
-
-    return { ...tokens, profile: await this.profile(user, membership) };
+    return runWithRls({ userId: user.id, organizationId: membership.organizationId }, () =>
+      this.completeAuthentication(user, membership, input.origin, now, { method: "password" }),
+    );
   }
 
   /**
    * Rotates a refresh token.
    *
-   * Presenting a token that was already rotated away is treated as compromise,
-   * not as a retry: both copies are assumed to be in circulation, so every
+   * Presenting a token that was already rotated away is usually two console
+   * instances sharing a cookie, so a short grace window serves them the same
+   * successor. After that window both copies are assumed compromised: every
    * session the user holds is revoked and they have to sign in again.
    */
   async refresh(input: { refreshToken: string; origin: RequestOrigin }): Promise<LoginResult> {
@@ -343,7 +367,11 @@ export class AuthService {
 
     if (!session) throw AppError.unauthenticated("The refresh token is not valid.");
 
+    return runWithRls({ organizationId: session.organizationId, userId: session.userId }, async () => {
     if (session.revokedAt !== null || session.rotatedToId !== null) {
+      const replayed = await this.refreshWithinGrace(session, now);
+      if (replayed) return replayed;
+
       await this.sessions.revokeAllForUser(session.userId, now);
       await this.recordAudit({
         organizationId: session.organizationId,
@@ -404,22 +432,36 @@ export class AuthService {
     const user = await this.users.findById(session.userId);
     if (!user || user.status !== "active") throw AppError.unauthenticated("The account is not active.");
 
+    if (user.emailVerifiedAt === null && this.mustVerifyEmail()) {
+      throw AppError.unauthenticated("The account is not active.");
+    }
+
     const membership = await this.users.findMembership(user.id, session.organizationId);
     if (!membership || membership.status !== "active") {
       await this.sessions.revoke(session.id, now);
       throw AppError.unauthenticated("The account has no access to this organization.");
     }
 
+    await this.ipAllowlist.assertAllowed(membership.organizationId, input.origin.ip);
+
     const issued = await this.issueSession(user, membership, input.origin, now);
-    await this.sessions.markRotated(session.id, issued.sessionId, now);
+    await this.sessions.markRotated(
+      session.id,
+      issued.sessionId,
+      now,
+      issued.refreshToken,
+      now + REFRESH_REUSE_GRACE_MS,
+    );
 
     return {
       accessToken: issued.accessToken,
       refreshToken: issued.refreshToken,
       expiresIn: issued.expiresIn,
       tokenType: "Bearer",
+      status: "authenticated",
       profile: await this.profile(user, membership),
     };
+    });
   }
 
   /**
@@ -440,23 +482,10 @@ export class AuthService {
       throw AppError.unauthenticated("The account is not active.");
     }
 
-    const membership = await this.resolveMembership(user, undefined);
-    const tokens = await this.issueSession(user, membership, origin, now);
-
-    await this.recordAudit({
-      organizationId: membership.organizationId,
-      actorUserId: user.id,
-      actorEmail: user.email,
-      actorName: user.name,
-      action: "auth.login",
-      resourceType: "session",
-      status: "success",
-      origin,
-      metadata: { role: membership.role, method: "federated" },
-      occurredAt: now,
-    });
-
-    return { ...tokens, profile: await this.profile(user, membership) };
+    const membership = await runWithRls({ userId: user.id }, () => this.resolveMembership(user, undefined));
+    return runWithRls({ userId: user.id, organizationId: membership.organizationId }, () =>
+      this.completeAuthentication(user, membership, origin, now, { method: "federated" }),
+    );
   }
 
   /** Ends one session. Idempotent: logging out twice is not an error. */
@@ -488,6 +517,287 @@ export class AuthService {
     return this.profile(user, membership);
   }
 
+  private mustVerifyEmail(): boolean {
+    return emailVerificationIsEnforced(this.email, this.config);
+  }
+
+  /**
+   * Password or federated identity has already been proven. Issues a session,
+   * or a short-lived challenge if a second factor is required, or asks the
+   * person to confirm their address first.
+   */
+  private async completeAuthentication(
+    user: UserRecord,
+    membership: MembershipRecord,
+    origin: RequestOrigin,
+    now: number,
+    metadata: Record<string, string>,
+  ): Promise<LoginResult> {
+    await this.ipAllowlist.assertAllowed(membership.organizationId, origin.ip);
+
+    if (user.emailVerifiedAt === null && this.mustVerifyEmail()) {
+      await this.accounts.issueVerification(user.id, user.email, now);
+      return { status: "email_verification_required" };
+    }
+
+    const settings = await this.settings.find(membership.organizationId);
+
+    if (user.mfaEnabled) {
+      const challenge = await this.mfa.issueChallenge({
+        userId: user.id,
+        organizationId: membership.organizationId,
+        purpose: "verify",
+        ip: origin.ip,
+        now,
+      });
+      return { status: "mfa_required", mfaToken: challenge.token, expiresIn: challenge.expiresIn };
+    }
+
+    if (settings.requireMfa) {
+      const challenge = await this.mfa.issueChallenge({
+        userId: user.id,
+        organizationId: membership.organizationId,
+        purpose: "enroll",
+        ip: origin.ip,
+        now,
+      });
+      return {
+        status: "mfa_enrollment_required",
+        mfaToken: challenge.token,
+        expiresIn: challenge.expiresIn,
+      };
+    }
+
+    return this.finishLogin(user, membership, origin, now, metadata);
+  }
+
+  async verifyMfa(input: {
+    mfaToken: string;
+    code: string;
+    origin: RequestOrigin;
+  }): Promise<AuthenticatedLogin> {
+    const now = this.clock.now();
+    const challenge = await this.mfa.readChallenge(input.mfaToken, now);
+    if (challenge.purpose !== "verify") {
+      throw AppError.unauthenticated("This sign-in step has expired. Sign in again.");
+    }
+
+    return runWithRls(
+      { userId: challenge.userId, organizationId: challenge.organizationId },
+      () => this.finishMfaVerify(challenge, input, now),
+    );
+  }
+
+  private async finishMfaVerify(
+    challenge: { id: string; userId: string; organizationId: string; purpose: string },
+    input: { mfaToken: string; code: string; origin: RequestOrigin },
+    now: number,
+  ): Promise<AuthenticatedLogin> {
+    const user = await this.users.findById(challenge.userId);
+    const membership = await this.users.findMembership(challenge.userId, challenge.organizationId);
+    if (!user || user.status !== "active" || !membership || membership.status !== "active") {
+      throw AppError.unauthenticated("The verification code is not valid.");
+    }
+
+    const accepted = await this.mfa.verifyCode(user.id, input.code, now);
+    if (!accepted) {
+      await this.recordAudit({
+        organizationId: membership.organizationId,
+        actorUserId: user.id,
+        actorEmail: user.email,
+        actorName: user.name,
+        action: "auth.mfa_verify",
+        resourceType: "session",
+        status: "failure",
+        origin: input.origin,
+        metadata: { reason: "invalid_code" },
+        occurredAt: now,
+      });
+      throw AppError.unauthenticated("The verification code is not valid.");
+    }
+
+    await this.mfa.consumeChallenge(challenge.id, now);
+    return this.finishLogin(user, membership, input.origin, now, { method: "mfa" });
+  }
+
+  async beginLoginEnrolment(mfaToken: string, now = this.clock.now()): Promise<{ secret: string; otpauthUrl: string }> {
+    const challenge = await this.mfa.readChallenge(mfaToken, now);
+    if (challenge.purpose !== "enroll") {
+      throw AppError.unauthenticated("This sign-in step has expired. Sign in again.");
+    }
+    const user = await this.users.findById(challenge.userId);
+    if (!user) throw AppError.unauthenticated("This sign-in step has expired. Sign in again.");
+    return this.mfa.beginEnrolment(user.id, user.email, now);
+  }
+
+  async confirmLoginEnrolment(input: {
+    mfaToken: string;
+    code: string;
+    origin: RequestOrigin;
+  }): Promise<AuthenticatedLogin & { backupCodes: string[] }> {
+    const now = this.clock.now();
+    const challenge = await this.mfa.readChallenge(input.mfaToken, now);
+    if (challenge.purpose !== "enroll") {
+      throw AppError.unauthenticated("This sign-in step has expired. Sign in again.");
+    }
+
+    return runWithRls({ userId: challenge.userId, organizationId: challenge.organizationId }, async () => {
+    const user = await this.users.findById(challenge.userId);
+    const membership = await this.users.findMembership(challenge.userId, challenge.organizationId);
+    if (!user || !membership) {
+      throw AppError.unauthenticated("This sign-in step has expired. Sign in again.");
+    }
+
+    let enrolment;
+    try {
+      enrolment = await this.mfa.confirmEnrolment(user.id, input.code, now);
+    } catch (error) {
+      // Enrolment during login has no session yet, so a wrong code is a 401
+      // like every other failed sign-in step — not a 422 that would imply
+      // the request was malformed.
+      if (error instanceof AppError && error.code === "invalid_payload") {
+        throw AppError.unauthenticated("The verification code is not valid.");
+      }
+      throw error;
+    }
+    await this.mfa.consumeChallenge(challenge.id, now);
+
+    const enabled = await this.users.findById(user.id);
+    const session = await this.finishLogin(enabled ?? user, membership, input.origin, now, {
+      method: "mfa_enrolment",
+    });
+
+    await this.recordAudit({
+      organizationId: membership.organizationId,
+      actorUserId: user.id,
+      actorEmail: user.email,
+      actorName: user.name,
+      action: "auth.mfa_enrolled",
+      resourceType: "user",
+      resourceId: user.id,
+      status: "success",
+      origin: input.origin,
+      occurredAt: now,
+    });
+
+    return { ...session, backupCodes: enrolment.backupCodes };
+    });
+  }
+
+  async beginEnrolment(userId: string): Promise<{ secret: string; otpauthUrl: string }> {
+    const user = await this.users.findById(userId);
+    if (!user) throw AppError.unauthenticated("The session is no longer active.");
+    return this.mfa.beginEnrolment(user.id, user.email, this.clock.now());
+  }
+
+  async confirmEnrolment(
+    userId: string,
+    code: string,
+    origin: RequestOrigin,
+  ): Promise<{ backupCodes: string[]; mfaEnabled: true }> {
+    const now = this.clock.now();
+    const user = await this.users.findById(userId);
+    if (!user) throw AppError.unauthenticated("The session is no longer active.");
+
+    const enrolment = await this.mfa.confirmEnrolment(user.id, code, now);
+
+    await this.recordAudit({
+      organizationId: null,
+      actorUserId: user.id,
+      actorEmail: user.email,
+      actorName: user.name,
+      action: "auth.mfa_enrolled",
+      resourceType: "user",
+      resourceId: user.id,
+      status: "success",
+      origin,
+      occurredAt: now,
+    });
+
+    return { backupCodes: enrolment.backupCodes, mfaEnabled: true };
+  }
+
+  async disableMfa(
+    userId: string,
+    organizationId: string,
+    code: string,
+    origin: RequestOrigin,
+  ): Promise<{ mfaEnabled: false }> {
+    const now = this.clock.now();
+    const settings = await this.settings.find(organizationId);
+    if (settings.requireMfa) {
+      throw new AppError(
+        "invalid_state",
+        "This organization requires a second factor",
+        409,
+        "Disable the organization requirement before removing MFA from your account.",
+      );
+    }
+
+    const accepted = await this.mfa.verifyCode(userId, code, now);
+    if (!accepted) {
+      throw AppError.invalidPayload("The verification code is not valid.");
+    }
+
+    const user = await this.users.findById(userId);
+    await this.mfa.disable(userId, now);
+
+    await this.recordAudit({
+      organizationId,
+      actorUserId: userId,
+      actorEmail: user?.email ?? null,
+      actorName: user?.name ?? "unknown",
+      action: "auth.mfa_disabled",
+      resourceType: "user",
+      resourceId: userId,
+      status: "success",
+      origin,
+      occurredAt: now,
+    });
+
+    return { mfaEnabled: false };
+  }
+
+  private async finishLogin(
+    user: UserRecord,
+    membership: MembershipRecord,
+    origin: RequestOrigin,
+    now: number,
+    metadata: Record<string, string>,
+  ): Promise<AuthenticatedLogin> {
+    if (user.emailVerifiedAt === null && this.mustVerifyEmail()) {
+      throw AppError.emailNotVerified();
+    }
+
+    await this.ipAllowlist.assertAllowed(membership.organizationId, origin.ip);
+
+    const tokens = await this.issueSession(user, membership, origin, now);
+
+    // Success audit is not on the response path: a slow write must not hold the
+    // session. Failures still await, because they have nothing else to return.
+    void this.recordAudit({
+      organizationId: membership.organizationId,
+      actorUserId: user.id,
+      actorEmail: user.email,
+      actorName: user.name,
+      action: "auth.login",
+      resourceType: "session",
+      status: "success",
+      origin,
+      metadata: { role: membership.role, ...metadata },
+      occurredAt: now,
+    });
+
+    return {
+      status: "authenticated",
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      expiresIn: tokens.expiresIn,
+      tokenType: "Bearer",
+      profile: await this.profile(user, membership),
+    };
+  }
+
   private async resolveMembership(
     user: UserRecord,
     requested: string | undefined,
@@ -517,6 +827,54 @@ export class AuthService {
     return memberships[0]!;
   }
 
+  /**
+   * Serves the successor pair when a spent refresh is presented inside the
+   * grace window. Returns null when the window has closed or the successor is
+   * gone — the caller then treats the replay as theft.
+   */
+  private async refreshWithinGrace(
+    session: SessionRecord,
+    now: number,
+  ): Promise<AuthenticatedLogin | null> {
+    if (
+      session.rotatedToId === null ||
+      session.graceRefreshToken === null ||
+      session.graceExpiresAt === null ||
+      session.graceExpiresAt <= now
+    ) {
+      return null;
+    }
+
+    const successor = await this.sessions.findById(session.rotatedToId);
+    if (!successor || successor.revokedAt !== null || successor.expiresAt <= now) {
+      return null;
+    }
+
+    const user = await this.users.findById(session.userId);
+    if (!user || user.status !== "active") return null;
+    if (user.emailVerifiedAt === null && this.mustVerifyEmail()) return null;
+
+    const membership = await this.users.findMembership(user.id, session.organizationId);
+    if (!membership || membership.status !== "active") return null;
+
+    const accessToken = this.tokens.issueAccessToken({
+      userId: user.id,
+      organizationId: membership.organizationId,
+      sessionId: successor.id,
+      role: membership.role,
+      now,
+    });
+
+    return {
+      accessToken,
+      refreshToken: session.graceRefreshToken,
+      expiresIn: this.tokens.accessTtlSeconds,
+      tokenType: "Bearer",
+      status: "authenticated",
+      profile: await this.profile(user, membership),
+    };
+  }
+
   private async issueSession(
     user: UserRecord,
     membership: MembershipRecord,
@@ -538,6 +896,8 @@ export class AuthService {
       expiresAt: now + this.tokens.refreshTtlSeconds * 1000,
       revokedAt: null,
       rotatedToId: null,
+      graceRefreshToken: null,
+      graceExpiresAt: null,
     });
 
     const accessToken = this.tokens.issueAccessToken({
@@ -574,6 +934,7 @@ export class AuthService {
         name: user.name,
         avatarTone: user.avatarTone,
         mfaEnabled: user.mfaEnabled,
+        emailVerified: user.emailVerifiedAt !== null,
       },
       organization: organization
         ? {

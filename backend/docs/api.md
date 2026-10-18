@@ -65,7 +65,8 @@ difference is useful only to someone probing.
 Public routes are the health probes, the account-recovery flows, and the routes
 whose purpose is to *produce* a credential: `POST /auth/login`,
 `POST /auth/refresh`, `POST /auth/signup`, `POST /auth/verify-email`,
-`POST /auth/forgot-password`, `POST /auth/reset-password` and both
+`POST /auth/forgot-password`, `POST /auth/reset-password`, the MFA challenge
+routes (`POST /auth/mfa/verify`, `enroll-begin`, `enroll-complete`) and both
 `GET /auth/oauth/:provider` legs. Provider webhooks take no first-party
 credential but must carry a valid signature.
 
@@ -181,15 +182,20 @@ limited per address.
 
 Flat rather than nested, because this is a form: one screen, four fields. It
 writes the organization, the owner, their OWNER membership, the tenant's settings
-and its first API key **in one transaction**, then issues a session. An
-organization with a key but no member would authenticate machines and lock out
-every person.
+and its first API key **in one transaction**. No session is issued until the
+address is verified — login after the link is what produces one.
 
 A taken slug is resolved by appending a counter rather than by refusing —
 telling a customer their own company name is unavailable would be absurd.
 
-The response carries the session, and the verification token, because there is
-no mail provider to send it. Nothing claims a message was sent.
+The response carries the API key and webhook secret (once), and
+`status: "email_verification_required"`. The verification token is emailed,
+never returned.
+
+Unverified login is the same shape: `{ "status": "email_verification_required" }`
+and no tokens. Leftover sessions may call `GET /auth/me`,
+`POST /auth/verification-link` and `POST /auth/logout`; other console routes
+return `403 email_not_verified`. API keys are not gated on verification.
 
 ### `POST /auth/login`
 
@@ -204,14 +210,33 @@ one here would tell the caller something about the stored one.
 Unknown address, wrong password and suspended account produce one identical
 answer. Rate limited per address.
 
+If the account has MFA enabled, the body is `{ "status": "mfa_required", "mfaToken": "…", "expiresIn": 300 }`
+and **no session** is issued. `POST /auth/mfa/verify` with that token and a TOTP
+or unused backup code is what produces the session. If the organization requires
+MFA and this account has none, `status` is `mfa_enrollment_required`; enrolment
+then confirmation (`POST /auth/mfa/enroll-begin` · `POST /auth/mfa/enroll-complete`)
+issues both the factor and the session. Backup codes are returned once.
+
+### `POST /auth/mfa/verify` · `POST /auth/mfa/enroll-begin` · `POST /auth/mfa/enroll-complete`
+
+Public, rate limited. The challenge token is a five-minute, single-use digest —
+the same shape as a password-reset token. A wrong code does not consume it.
+
+### `POST /auth/mfa/enroll` · `POST /auth/mfa/confirm` · `POST /auth/mfa/disable`
+
+Session required. Enrolment stores a pending TOTP secret until a code from the
+authenticator confirms it. Disable needs a current code and is refused while
+`requireMfa` is on.
+
 ### `POST /auth/refresh`
 
 ```json
 { "refreshToken": "…" }
 ```
 
-Rotates. Re-presenting a spent token is treated as theft and revokes every
-session the account holds.
+Rotates. Re-presenting a spent token inside a short grace window returns the
+same successor (two console instances sharing a cookie). After that window it is
+treated as theft and revokes every session the account holds.
 
 ### `POST /auth/logout`
 
@@ -220,8 +245,9 @@ once.
 
 ### `GET /auth/me`
 
-Profile, role, and the permissions the API will enforce — so the console gates
-on the same list the guard uses rather than a copy that can drift.
+Profile, role, `emailVerified`, and the permissions the API will enforce — so the
+console gates on the same list the guard uses rather than a copy that can drift.
+Reachable with an unverified leftover session.
 
 ### `POST /auth/verify-email` · `POST /auth/verification-link`
 
@@ -241,15 +267,15 @@ reissues, invalidating the previous link.
 
 Both public — the person asking has, by definition, no way to sign in.
 `forgot-password` answers identically whether or not the address is registered.
+The body is `{ "delivered": true|false }` only — never a token. `delivered` is
+whether this deployment has a mailer, not whether this address received anything.
+
 The minimum password length is enforced on reset, where a password is being set,
 and not at sign-in.
 
 Redeeming a token **revokes every session the account holds**. A reset is usually
 a response to a compromise, and leaving the attacker's session alive would defeat
 the point.
-
-With no mail provider configured the link is returned in the response for the
-console to display, and the response says it was not delivered.
 
 ### `GET /auth/oauth/:provider` · `GET /auth/oauth/:provider/callback`
 
@@ -308,9 +334,18 @@ queued and no second effect occurs. Re-sending is safe and expected.
 
 ### `POST /webhooks/:source/:integrationId`
 
-Receive a provider delivery. `source` is one of `stripe`, `github`, `slack`,
+Receive a provider delivery. `source` is one of `stripe`, `github`,
 `generic`. `integrationId` is the non-secret handle; the signature is what
-authenticates.
+authenticates. After the HMAC verifies, `source` must match the integration's
+vendor (`generic` excepted). A valid signature on the wrong adapter is `404`.
+
+### `POST /webhooks/slack`
+
+Slack Events API. One Request URL per Slack app, authenticated by the app
+Signing Secret (`X-Slack-Signature: v0=…` over `v0:{timestamp}:{raw body}`).
+The workspace is `team_id` in the body, which maps to `Integration.externalId`.
+`url_verification` is answered with `{ "challenge": "…" }` at HTTP 200 and is
+never stored.
 
 Signature headers by scheme:
 
@@ -318,7 +353,8 @@ Signature headers by scheme:
 | --- | --- | --- |
 | `stripe` | `stripe-signature` | `t=<unix>,v1=<hmac-hex>` over `<t>.<raw body>` |
 | `github` | `x-hub-signature-256` | `sha256=<hmac-hex>` over the raw body |
-| `slack`, `generic` | `x-insightos-signature` | `t=<unix>,v1=<hmac-hex>` over `<t>.<raw body>` |
+| `generic` | `x-insightos-signature` | `t=<unix>,v1=<hmac-hex>` over `<t>.<raw body>` |
+| `slack` | `x-slack-signature` + `x-slack-request-timestamp` | `v0=<hmac-hex>` over `v0:{timestamp}:{raw body}` |
 
 The signature must cover the **exact bytes sent**. Deliveries outside
 `WEBHOOK_TOLERANCE_SECONDS` are rejected as replays.
@@ -584,9 +620,10 @@ bodiless status stays bodiless.
 | `POST /members` | `members:write` | `members.manage` |
 | `PATCH /members/:id` | `members:write` | `members.manage` |
 | `DELETE /members/:id` | `members:write` | `members.manage` |
+| `POST /members/:id/mfa/reset` | `members:write` | `members.manage` |
 | `GET /permissions` | `members:read` | — |
 | `GET /settings` | `members:read` | — |
-| `PATCH /settings` | `members:write` | `members.manage` |
+| `PATCH /settings` | `members:write` | `security.manage` |
 | `GET /api-keys` | `api-keys:write` | `api-keys.manage` |
 | `GET /webhooks` | `integrations:read` | `integrations.manage` |
 | `GET /audit` | `audit:read` | `audit.view` |
@@ -604,10 +641,15 @@ Role change body is `{ "role": "operator" }`. Roles are `owner`, `admin`,
 console renders the same table the API applies rather than a copy that drifts.
 
 `PATCH /settings` accepts **only the settings that are actually enforced** —
-today, `sessionIdleMinutes` (5 minutes to 30 days). Everything else is stripped
-silently, so a console sending the whole object keeps working, but a value
-nothing honours never reaches the database and cannot be mistaken later for a
-control that was configured.
+`sessionIdleMinutes` (5 minutes to 30 days), `requireMfa`, `eventRetentionDays`,
+`signalRetentionDays`, and `allowedCidrs` (max 50). Retention is clamped to the
+organization's plan cap and the worker deletes events and signals older than the
+effective window. Audit history is not a setting and is never deleted by that
+sweep. An empty IP list is unrestricted; inbound provider webhooks skip it.
+Unknown keys are stripped silently, so a console sending the whole object keeps
+working. Turning `requireMfa` on requires the caller to already have MFA, and
+revokes sessions in this organization for members who do not. Only the owner
+holds `security.manage`.
 
 `GET /audit` accepts `search`, `actions` (CSV), `statuses` (CSV of `success`,
 `failure`, `denied`), `from`, `to`, `limit` (max 200) and `cursor`.

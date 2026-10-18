@@ -22,6 +22,22 @@ export const configurationSchema = z
 
     DATABASE_URL: z.string().url().optional(),
     /**
+     * Prisma client pool size for one Nest process.
+     *
+     * Do not use 1 on this API: that is a serverless recipe and produces P2024
+     * under concurrent dashboard loads. `instances × DATABASE_POOL_SIZE` must
+     * stay below the pooler/Postgres cap. Default 5 is conservative for one
+     * instance; production should set this explicitly. Cap 20 so a typo cannot
+     * stampede Supabase.
+     */
+    DATABASE_POOL_SIZE: z.coerce.number().int().min(1).max(20).default(5),
+    /**
+     * Seconds Prisma waits for a free client-pool slot. Raising this does not
+     * create capacity — it only makes P2024 slower. Keep it at 10 unless you
+     * have measured otherwise.
+     */
+    DATABASE_POOL_TIMEOUT_SECONDS: z.coerce.number().int().min(1).max(30).default(10),
+    /**
      * Session connection used only by the migration engine.
      *
      * Prisma's migrations cannot run through a transaction pooler — they fail
@@ -79,12 +95,12 @@ export const configurationSchema = z
     /**
      * Where providers reach this API from the public internet.
      *
-     * Only used to compose the webhook URL handed over when a source is
-     * connected. It cannot be derived: `PORT` is what the process binds
-     * locally, which behind a load balancer or a tunnel is not the address
-     * Stripe will post to — and handing an operator a URL that resolves to
-     * nothing is worse than asking for one, because it fails at the provider
-     * hours later with no clue pointing back here.
+     * Used to compose sign-in OAuth callbacks and the webhook URL handed over
+     * when a source is connected. It cannot be derived: `PORT` is what the
+     * process binds locally, which behind a load balancer or a tunnel is not
+     * the address a provider will redirect or post to — and handing an operator
+     * a URL that resolves to nothing is worse than asking for one, because it
+     * fails at the provider hours later with no clue pointing back here.
      */
     PUBLIC_API_URL: z.string().url().optional(),
 
@@ -105,36 +121,124 @@ export const configurationSchema = z
      * Connecting a GitHub *source*, which is a different OAuth App from signing
      * in with GitHub above.
      *
-     * They cannot share one: GitHub matches a redirect_uri on host and port, and
-     * the two callbacks land in different places — sign-in returns through the
-     * console, a source authorization returns to the API. Deliberately no
-     * fallback to `GITHUB_CLIENT_ID`, because a silent fallback is how the two
-     * would end up sharing an app and failing at the redirect, which is a
-     * confusing failure to debug from the error GitHub shows.
+     * They cannot share one: GitHub matches a redirect_uri on host and path, and
+     * the two callbacks are different routes on this API — sign-in at
+     * `/auth/oauth/github/callback`, a source authorization at
+     * `/integrations/oauth/github/callback`. Deliberately no fallback to
+     * `GITHUB_CLIENT_ID`, because a silent fallback is how the two would end up
+     * sharing an app and failing at the redirect, which is a confusing failure
+     * to debug from the error GitHub shows.
      */
     GITHUB_CONNECTOR_CLIENT_ID: z.string().optional(),
     GITHUB_CONNECTOR_CLIENT_SECRET: z.string().optional(),
+    /**
+     * Allow RFC1918 destinations for the PostgreSQL connector.
+     *
+     * Off by default: a SaaS replica should not pull from a tenant's LAN.
+     * Self-hosted deployments that sit on the same network set this to `true`.
+     */
+    POSTGRES_CONNECTOR_ALLOW_PRIVATE: z.enum(["true", "false"]).optional(),
+
+    /**
+     * Connecting Slack as a source. There is no Slack sign-in provider, and
+     * these still must not be reused for anything else: the Events API signing
+     * secret is an app-level credential, not a tenant webhook secret.
+     */
+    SLACK_CONNECTOR_CLIENT_ID: z.string().optional(),
+    SLACK_CONNECTOR_CLIENT_SECRET: z.string().optional(),
+    SLACK_SIGNING_SECRET: z.string().optional(),
 
     /** Rejects webhook deliveries whose signed timestamp is outside this window. */
     WEBHOOK_TOLERANCE_SECONDS: z.coerce.number().int().positive().default(300),
+    /**
+     * Hours the previous inbound webhook secret still verifies after rotation.
+     * Providers take time to switch; a hard cut would drop deliveries in flight.
+     */
+    WEBHOOK_SECRET_GRACE_HOURS: z.coerce.number().int().nonnegative().default(24),
     /** Hard cap on a single ingestion body, enforced before JSON parsing. */
     MAX_EVENT_PAYLOAD_BYTES: z.coerce.number().int().positive().default(256 * 1024),
     /** Events stamped further into the future than this are rejected as clock-skewed. */
     MAX_EVENT_CLOCK_SKEW_SECONDS: z.coerce.number().int().positive().default(300),
 
+    /**
+     * Process-wide ingest ceiling, per organization per minute.
+     *
+     * The effective budget is `min(this, plan.eventsPerMinute)`. Enterprise
+     * cannot exceed what a replica is willing to accept; a trial org cannot
+     * spend the farm's full ceiling.
+     */
     INGEST_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(600),
+    /**
+     * Stripe Billing. Checkout and the customer portal fail closed when the
+     * secret or the webhook signing secret is absent. Price IDs are required
+     * only when a self-serve checkout is attempted.
+     */
+    STRIPE_SECRET_KEY: z.string().min(1).optional(),
+    STRIPE_WEBHOOK_SECRET: z.string().min(1).optional(),
+    STRIPE_PRICE_STARTER_MONTH: z.string().min(1).optional(),
+    STRIPE_PRICE_STARTER_YEAR: z.string().min(1).optional(),
+    STRIPE_PRICE_GROWTH_MONTH: z.string().min(1).optional(),
+    STRIPE_PRICE_GROWTH_YEAR: z.string().min(1).optional(),
+    STRIPE_PRICE_BUSINESS_MONTH: z.string().min(1).optional(),
+    STRIPE_PRICE_BUSINESS_YEAR: z.string().min(1).optional(),
+    BILLING_TRIAL_DAYS: z.coerce.number().int().nonnegative().default(14),
+    /**
+     * How often the worker deletes events and signals past the effective
+     * retention window. Audit rows are never in that sweep.
+     */
+    RETENTION_SWEEP_INTERVAL_MS: z.coerce.number().int().positive().default(60 * 60 * 1000),
 
     /**
      * Per-address quota for the endpoints that run before a credential exists:
-     * sign-in, signup and email verification. Low, because a person signing in
+     * sign-in, signup, verification and MFA challenge completion. Low, because a person signing in
      * does it once and a script doing it a thousand times is the case this
      * exists for.
      */
     AUTH_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(20),
+    /**
+     * Tighter than the public auth quota. `POST /accounts` mints a tenant, so
+     * even a holder of the provisioning token should not be able to flood it.
+     */
+    ACCOUNTS_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(5),
+
+    /**
+     * Mail. Production refuses to boot without `EMAIL_FROM` and a transport:
+     * SMTP (`SMTP_HOST`) or a webhook (`EMAIL_WEBHOOK_URL`). A reset token in
+     * an HTTP body is how anyone who can reach the API resets a known address.
+     *
+     * SMTP is Nodemailer. `EMAIL_WEBHOOK_URL` is a POST endpoint that accepts
+     * `{ from, to, subject, text }` — Resend, Postmark, or a worker you own.
+     */
+    EMAIL_FROM: z.string().email().optional(),
+    SMTP_HOST: z.string().min(1).optional(),
+    SMTP_PORT: z.coerce.number().int().positive().default(587),
+    SMTP_USER: z.string().min(1).optional(),
+    SMTP_PASS: z.string().min(1).optional(),
+    /** `true` = implicit TLS (typically port 465). Unset: 465 is TLS, 587 is STARTTLS. */
+    SMTP_SECURE: z.enum(["true", "false"]).optional(),
+    EMAIL_WEBHOOK_URL: z.string().url().optional(),
+    /**
+     * Writes the last outbound message to a local dump file. Production rejects
+     * the flag: a mailbox dump on a server is a pile of reset tokens.
+     */
+    DEV_RETURN_EMAIL_LINKS: z.enum(["true", "false"]).optional(),
 
     EVENT_STREAM_KEY: z.string().default("insightos:events"),
     EVENT_STREAM_GROUP: z.string().default("event-processors"),
     EVENT_STREAM_MAX_DELIVERIES: z.coerce.number().int().positive().default(5),
+    /**
+     * How long an unacknowledged claim is held before another consumer may
+     * reclaim it. Must exceed the longest a worker may spend on one message
+     * (outbound timeout × attempts × in-flight waves), or a slow delivery is
+     * stolen mid-flight and processed twice.
+     */
+    EVENT_STREAM_VISIBILITY_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
+    /** Override the per-process consumer name. Tests use this to run two consumers. */
+    EVENT_STREAM_CONSUMER_NAME: z.string().min(1).optional(),
+    /** Per outbound POST. A hung Slack URL must not stall the worker loop. */
+    OUTBOUND_TIMEOUT_MS: z.coerce.number().int().positive().default(5_000),
+    /** Concurrent outbound deliveries per announce() call. */
+    OUTBOUND_MAX_IN_FLIGHT: z.coerce.number().int().positive().default(4),
 
     OTEL_EXPORTER_OTLP_ENDPOINT: z.string().url().optional(),
 
@@ -200,6 +304,13 @@ export const configurationSchema = z
         message: "must be 32 bytes, base64-encoded (generate with: openssl rand -base64 32)",
       });
     }
+    if (env.SMTP_USER && !env.SMTP_PASS) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["SMTP_PASS"],
+        message: "SMTP_PASS is required when SMTP_USER is set",
+      });
+    }
 
     if (env.NODE_ENV === "production") {
       // Integration credentials are stored encrypted, so a production deployment
@@ -224,6 +335,28 @@ export const configurationSchema = z
           code: z.ZodIssueCode.custom,
           path: ["JWT_REFRESH_SECRET"],
           message: "refresh secret must differ from the access secret",
+        });
+      }
+      if (env.DEV_RETURN_EMAIL_LINKS === "true") {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["DEV_RETURN_EMAIL_LINKS"],
+          message: "DEV_RETURN_EMAIL_LINKS is refused in production",
+        });
+      }
+      if (!env.EMAIL_FROM) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["EMAIL_FROM"],
+          message: "EMAIL_FROM is required in production so reset and verification mail can be sent",
+        });
+      }
+      if (!env.SMTP_HOST && !env.EMAIL_WEBHOOK_URL) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["SMTP_HOST"],
+          message:
+            "SMTP_HOST or EMAIL_WEBHOOK_URL is required in production; the API never returns one-time tokens in HTTP",
         });
       }
     }

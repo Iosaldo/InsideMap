@@ -7,6 +7,7 @@ import {
   type UseQueryOptions,
 } from "@tanstack/react-query";
 
+import * as billingApi from "@/lib/api/billing.api";
 import * as eventsApi from "@/lib/api/events.api";
 import * as integrationsApi from "@/lib/api/integrations.api";
 import * as organizationApi from "@/lib/api/organization.api";
@@ -31,6 +32,16 @@ import type { Signal } from "@/types/signal";
 type QueryOpts<T> = Omit<UseQueryOptions<T, Error, T>, "queryKey" | "queryFn">;
 
 /* -------------------------------------------------------------- overview -- */
+
+export function useDashboardOverview(
+  options?: QueryOpts<Awaited<ReturnType<typeof overviewApi.getDashboardOverview>>>,
+) {
+  return useQuery({
+    queryKey: queryKeys.overview.dashboard(),
+    queryFn: () => overviewApi.getDashboardOverview(),
+    ...options,
+  });
+}
 
 export function useOverviewKpis(options?: QueryOpts<Awaited<ReturnType<typeof overviewApi.getOverviewKpis>>>) {
   return useQuery({
@@ -379,6 +390,68 @@ export function useSelectIntegrationResource() {
   });
 }
 
+export function useTestIntegration() {
+  return useMutation({
+    mutationFn: (id: string) => integrationsApi.testIntegration(id),
+  });
+}
+
+export function useSyncIntegration() {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: (id: string) => integrationsApi.syncIntegration(id),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.integrations.all });
+      void client.invalidateQueries({ queryKey: queryKeys.organization.audit() });
+    },
+  });
+}
+
+export function useProbeIntegrationConnection() {
+  return useMutation({
+    mutationFn: integrationsApi.probeIntegrationConnection,
+  });
+}
+
+export function useUpdateIntegrationConnection() {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({
+      id,
+      connection,
+    }: {
+      id: string;
+      connection: integrationsApi.PostgresConnectionInput;
+    }) => integrationsApi.updateIntegrationConnection(id, connection),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.integrations.all });
+    },
+  });
+}
+
+export function useMapIntegrationResources() {
+  const client = useQueryClient();
+
+  return useMutation({
+    mutationFn: ({
+      id,
+      resources,
+    }: {
+      id: string;
+      resources: Array<{
+        resource: string;
+        mapping: integrationsApi.PostgresTableMapping;
+      }>;
+    }) => integrationsApi.mapIntegrationResources(id, resources),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: queryKeys.integrations.all });
+      void client.invalidateQueries({ queryKey: queryKeys.organization.audit() });
+    },
+  });
+}
+
 export function useCreateWebhook() {
   const client = useQueryClient();
 
@@ -517,16 +590,68 @@ export function useSettings() {
   });
 }
 
+export function useBilling() {
+  return useQuery({
+    queryKey: queryKeys.organization.billing(),
+    queryFn: () => billingApi.getBilling(),
+  });
+}
+
 export function useUpdateSettings() {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: (changes: Partial<{ sessionIdleMinutes: number }>) =>
-      organizationApi.updateSettings(changes),
+    mutationFn: (
+      changes: Partial<{
+        sessionIdleMinutes: number;
+        requireMfa: boolean;
+        eventRetentionDays: number;
+        signalRetentionDays: number;
+        allowedCidrs: string[];
+      }>,
+    ) => organizationApi.updateSettings(changes),
     onSuccess: (updated) => {
-      // The response is the new state, so it seeds the cache directly rather
-      // than triggering a second round trip for something already in hand.
       queryClient.setQueryData(queryKeys.organization.settings(), updated);
+    },
+  });
+}
+
+export function useBeginMfaEnrolment() {
+  return useMutation({
+    mutationFn: () => organizationApi.beginMfaEnrolment(),
+  });
+}
+
+export function useConfirmMfaEnrolment() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (code: string) => organizationApi.confirmMfaEnrolment(code),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.organization.currentUser() });
+    },
+  });
+}
+
+export function useDisableMfa() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (code: string) => organizationApi.disableMfa(code),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.organization.currentUser() });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.organization.settings() });
+    },
+  });
+}
+
+export function useResetMemberMfa() {
+  const queryClient = useQueryClient();
+
+  return useMutation({
+    mutationFn: (id: string) => organizationApi.resetMemberMfa(id),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: queryKeys.organization.all });
     },
   });
 }

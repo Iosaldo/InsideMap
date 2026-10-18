@@ -14,7 +14,7 @@ import { AllowPrincipals, RequirePermissions, RequireScopes } from "../auth/deco
 import { Tenant, type AuthenticatedRequest, type TenantContext } from "../auth/tenant-context";
 import { AppError } from "../../common/errors/app-error";
 import { success, type SuccessEnvelope } from "../../common/http/envelope";
-import type { AuditPage, WebhookRecord } from "../../ports";
+import type { AuditPage, WebhookView } from "../../ports";
 
 /**
  * Administration: members, permissions, credentials and the audit trail.
@@ -47,13 +47,17 @@ const roleSchema = z.object({
 /**
  * Only the enforced settings are accepted.
  *
- * `.strip()` drops the rest silently rather than failing, so a console sending
- * the whole object keeps working — but a value nothing honours never reaches
- * the database and cannot be mistaken later for a control that was configured.
+ * `.strip()` drops unknown keys so a console sending the whole object keeps
+ * working. Retention, idle timeout and MFA are the ones that currently change
+ * behaviour; a value nothing honours still never reaches the database.
  */
 const settingsSchema = z
   .object({
     sessionIdleMinutes: z.coerce.number().int().min(5).max(60 * 24 * 30).optional(),
+    requireMfa: z.boolean().optional(),
+    eventRetentionDays: z.coerce.number().int().min(1).max(3650).optional(),
+    signalRetentionDays: z.coerce.number().int().min(1).max(3650).optional(),
+    allowedCidrs: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
   })
   .strip();
 
@@ -235,6 +239,30 @@ export class OrganizationController {
     await this.organization.removeMember(actor(tenant, request), identifier(id));
   }
 
+  @Post("members/:id/mfa/reset")
+  @HttpCode(200)
+  @AllowPrincipals("user")
+  @RequireScopes("members:write")
+  @RequirePermissions("members.manage")
+  @ApiOperation({
+    summary: "Clear a member's second factor",
+    description:
+      "They re-enrol on the next sign-in. Sessions they hold in this " +
+      "organization are revoked immediately. You cannot reset your own MFA here.",
+  })
+  @ApiResponse({ status: 200, description: "MFA cleared." })
+  @ApiResponse({ status: 409, description: "Own account, or MFA was not enabled." })
+  async resetMfa(
+    @Tenant() tenant: TenantContext,
+    @Param("id") id: string,
+    @Req() request: AuthenticatedRequest,
+  ): Promise<SuccessEnvelope<TeamMemberView>> {
+    return success(
+      await this.organization.resetMfa(actor(tenant, request), identifier(id)),
+      meta(request),
+    );
+  }
+
   @Get("permissions")
   @RequireScopes("members:read")
   @ApiOperation({
@@ -277,7 +305,7 @@ export class OrganizationController {
   async webhooks(
     @Tenant() tenant: TenantContext,
     @Req() request: AuthenticatedRequest,
-  ): Promise<SuccessEnvelope<WebhookRecord[]>> {
+  ): Promise<SuccessEnvelope<WebhookView[]>> {
     return success(await this.organization.webhooksFor(tenant.organizationId), meta(request));
   }
 
@@ -300,7 +328,7 @@ export class OrganizationController {
     @Tenant() tenant: TenantContext,
     @Body() body: unknown,
     @Req() request: AuthenticatedRequest,
-  ): Promise<SuccessEnvelope<{ webhook: WebhookRecord; signingSecret: string | null }>> {
+  ): Promise<SuccessEnvelope<{ webhook: WebhookView; url: string; signingSecret: string | null }>> {
     const parsed = createWebhookSchema.safeParse(body);
     if (!parsed.success) throw AppError.validation("Invalid destination", issues(parsed.error));
 
@@ -325,7 +353,7 @@ export class OrganizationController {
     @Param("id") id: string,
     @Body() body: unknown,
     @Req() request: AuthenticatedRequest,
-  ): Promise<SuccessEnvelope<WebhookRecord>> {
+  ): Promise<SuccessEnvelope<WebhookView>> {
     const parsed = updateWebhookSchema.safeParse(body);
     if (!parsed.success) throw AppError.validation("Invalid destination", issues(parsed.error));
 
@@ -370,13 +398,15 @@ export class OrganizationController {
   @Patch("settings")
   @AllowPrincipals("user")
   @RequireScopes("members:write")
-  @RequirePermissions("members.manage")
+  @RequirePermissions("security.manage")
   @ApiOperation({
     summary: "Change an enforced setting",
     description:
-      "Accepts only settings that currently take effect. Today that is the " +
-      "session idle timeout, checked on every refresh: a session unused for " +
-      "longer is refused and revoked.",
+      "Accepts settings that currently take effect: the session idle timeout, " +
+      "whether every member must have a second factor, event/signal retention " +
+      "days (clamped to the plan cap), and IP allowlists. The worker deletes " +
+      "history older than the effective window. Audit rows are not covered. " +
+      "Inbound provider webhooks are not checked against the IP allowlist.",
   })
   @ApiResponse({ status: 200, description: "The updated settings." })
   async updateSettings(

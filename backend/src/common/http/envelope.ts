@@ -38,6 +38,12 @@ export interface ErrorEnvelope {
     message: string;
     detail?: string;
     requestId: string;
+    resource?: string;
+    feature?: string;
+    limit?: number | null;
+    current?: number;
+    plan?: string;
+    upgradeRequired?: boolean;
   };
 }
 

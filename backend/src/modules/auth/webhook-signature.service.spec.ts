@@ -147,3 +147,118 @@ describe("GitHub signature scheme", () => {
     ).toEqual({ ok: false, reason: "malformed_signature" });
   });
 });
+
+describe("Slack signature scheme", () => {
+  const raw = body({ type: "event_callback", team_id: "T1" });
+
+  function verify(
+    headers: Record<string, string | undefined>,
+    now = NOW,
+    rawBody: Buffer = raw,
+  ) {
+    return service.verify({
+      scheme: "slack",
+      secret: SECRET,
+      rawBody,
+      headers,
+      toleranceSeconds: 300,
+      now,
+    });
+  }
+
+  it("accepts a signature it produced", () => {
+    const signed = service.signSlack(SECRET, raw, NOW);
+    expect(
+      verify({
+        "x-slack-signature": signed.signature,
+        "x-slack-request-timestamp": signed.timestamp,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("rejects a tampered body", () => {
+    const signed = service.signSlack(SECRET, raw, NOW);
+    expect(
+      verify(
+        {
+          "x-slack-signature": signed.signature,
+          "x-slack-request-timestamp": signed.timestamp,
+        },
+        NOW,
+        body({ type: "event_callback", team_id: "T1", injected: true }),
+      ),
+    ).toEqual({ ok: false, reason: "signature_mismatch" });
+  });
+
+  it("rejects a replayed delivery outside the tolerance", () => {
+    const signed = service.signSlack(SECRET, raw, NOW);
+    expect(
+      verify(
+        {
+          "x-slack-signature": signed.signature,
+          "x-slack-request-timestamp": signed.timestamp,
+        },
+        NOW + 3_600_000,
+      ),
+    ).toEqual({ ok: false, reason: "timestamp_out_of_tolerance" });
+  });
+
+  it("rejects a missing or malformed header", () => {
+    expect(verify({})).toEqual({ ok: false, reason: "missing_signature" });
+    const signed = service.signSlack(SECRET, raw, NOW);
+    expect(
+      verify({
+        "x-slack-signature": signed.signature.slice("v0=".length),
+        "x-slack-request-timestamp": signed.timestamp,
+      }),
+    ).toEqual({ ok: false, reason: "malformed_signature" });
+  });
+});
+
+describe("dual-secret verification", () => {
+  const raw = body({ eventType: "checkout.completed" });
+  const previous = "whsec_previous";
+  const current = SECRET;
+
+  it("accepts a signature made with the previous secret", () => {
+    const signature = service.sign(previous, raw, NOW);
+    expect(
+      service.verifyWithSecrets({
+        scheme: "insightos",
+        secrets: [current, previous],
+        rawBody: raw,
+        headers: { "x-insightos-signature": signature },
+        toleranceSeconds: 300,
+        now: NOW,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("still prefers the current secret", () => {
+    const signature = service.sign(current, raw, NOW);
+    expect(
+      service.verifyWithSecrets({
+        scheme: "insightos",
+        secrets: [current, previous],
+        rawBody: raw,
+        headers: { "x-insightos-signature": signature },
+        toleranceSeconds: 300,
+        now: NOW,
+      }).ok,
+    ).toBe(true);
+  });
+
+  it("rejects when neither secret matches", () => {
+    const signature = service.sign("whsec_other", raw, NOW);
+    expect(
+      service.verifyWithSecrets({
+        scheme: "insightos",
+        secrets: [current, previous],
+        rawBody: raw,
+        headers: { "x-insightos-signature": signature },
+        toleranceSeconds: 300,
+        now: NOW,
+      }),
+    ).toEqual({ ok: false, reason: "signature_mismatch" });
+  });
+});

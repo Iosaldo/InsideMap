@@ -4,6 +4,7 @@ import { DocumentBuilder, SwaggerModule } from "@nestjs/swagger";
 import type { INestApplication } from "@nestjs/common";
 
 import { AllExceptionsFilter } from "./common/filters/all-exceptions.filter";
+import { RequestTimingInterceptor } from "./common/http/request-timing.interceptor";
 import type { AppConfigService } from "./config/config.service";
 
 /**
@@ -45,6 +46,7 @@ export function configureApp(app: INestApplication, config: AppConfigService): v
 
   app.setGlobalPrefix(config.get("API_BASE_PATH"));
   app.useGlobalFilters(new AllExceptionsFilter());
+  app.useGlobalInterceptors(new RequestTimingInterceptor());
 }
 
 export function configureOpenApi(app: INestApplication, basePath: string): void {

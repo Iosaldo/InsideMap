@@ -7,14 +7,15 @@ import { createHarness, type Harness } from "./harness";
  * Organization settings, end to end.
  *
  * The whole point of this module is the distinction between *stored* and
- * *enforced*. The table models eight settings; one of them currently changes
+ * *enforced*. The table models eight settings; two of them currently change
  * how the platform behaves, and the API says which. A settings screen that let
  * somebody set a retention period nothing honours would be selling a control
  * that does not exist — the same failure the onboarding form used to make by
  * writing answers to `localStorage` and reporting success.
  *
- * So the tests below check two things above all: that the enforced setting
- * genuinely takes effect, and that the unenforced ones cannot be written.
+ * So the tests below check two things above all: that the enforced settings
+ * genuinely take effect, and that a retention period above the plan cap is
+ * refused rather than stored as a promise the worker would ignore.
  */
 
 const BASE = "/api/v1";
@@ -48,9 +49,21 @@ describe("stored versus enforced", () => {
 
     // The console renders the difference from this, rather than showing eight
     // switches of which seven do nothing.
-    expect(response.body.data.enforced).toEqual(["sessionIdleMinutes"]);
-    expect(response.body.data.eventRetentionDays).toBe(90);
+    expect(response.body.data.enforced).toEqual([
+      "sessionIdleMinutes",
+      "requireMfa",
+      "eventRetentionDays",
+      "signalRetentionDays",
+      "allowedCidrs",
+    ]);
+    expect(response.body.data.eventRetentionDays).toBe(7);
     expect(response.body.data.requireMfa).toBe(false);
+    expect(response.body.data.entitlements.plan).toBe("free");
+    expect(response.body.data.entitlements.sso).toBe(false);
+    expect(response.body.data.usage.members).toEqual({ used: 1, limit: 2 });
+    expect(response.body.data.usage.integrations).toEqual({ used: 0, limit: 2 });
+    expect(response.body.data.usage.eventsThisMonth).toEqual({ used: 0, limit: 1_000 });
+    expect(response.body.data.usage.periodEnd).toBeGreaterThan(response.body.data.usage.periodStart);
   });
 
   it("changes an enforced setting", async () => {
@@ -65,25 +78,24 @@ describe("stored versus enforced", () => {
     expect(response.body.data.sessionIdleMinutes).toBe(60);
   });
 
-  it("silently ignores a setting nothing honours", async () => {
+  it("persists retention and clamps the stored default to the plan cap on read", async () => {
     const owner = await sessionFor("owner");
 
     await request(harness.app.getHttpServer())
       .patch(`${BASE}/settings`)
       .set("Authorization", `Bearer ${owner.accessToken}`)
       .send({ requireMfa: true, eventRetentionDays: 5, sessionIdleMinutes: 90 })
-      .expect(200);
+      .expect(409);
 
-    const after = await request(harness.app.getHttpServer())
-      .get(`${BASE}/settings`)
+    const afterTimeout = await request(harness.app.getHttpServer())
+      .patch(`${BASE}/settings`)
       .set("Authorization", `Bearer ${owner.accessToken}`)
+      .send({ eventRetentionDays: 5, sessionIdleMinutes: 90 })
       .expect(200);
 
-    // The enforced one changed; the others did not, because storing them would
-    // leave a value somebody could later mistake for a configured control.
-    expect(after.body.data.sessionIdleMinutes).toBe(90);
-    expect(after.body.data.requireMfa).toBe(false);
-    expect(after.body.data.eventRetentionDays).toBe(90);
+    expect(afterTimeout.body.data.sessionIdleMinutes).toBe(90);
+    expect(afterTimeout.body.data.requireMfa).toBe(false);
+    expect(afterTimeout.body.data.eventRetentionDays).toBe(5);
   });
 
   it("bounds the idle timeout", async () => {
@@ -187,12 +199,28 @@ describe("authorization", () => {
       .expect(200);
   });
 
-  it.each(["viewer", "analyst", "operator"])("refuses a %s on write", async (role) => {
+  it.each(["viewer", "analyst", "operator", "admin"])("refuses a %s on write", async (role) => {
     const actor = await sessionFor(role);
 
     await request(harness.app.getHttpServer())
       .patch(`${BASE}/settings`)
       .set("Authorization", `Bearer ${actor.accessToken}`)
+      .send({ sessionIdleMinutes: 30 })
+      .expect(403);
+  });
+
+  it("lets an admin invite without being able to change security settings", async () => {
+    const admin = await sessionFor("admin");
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/members`)
+      .set("Authorization", `Bearer ${admin.accessToken}`)
+      .send({ email: "newcomer@example.test", name: "New Comer", role: "analyst" })
+      .expect(201);
+
+    await request(harness.app.getHttpServer())
+      .patch(`${BASE}/settings`)
+      .set("Authorization", `Bearer ${admin.accessToken}`)
       .send({ sessionIdleMinutes: 30 })
       .expect(403);
   });
@@ -229,5 +257,96 @@ describe("organization isolation", () => {
       .expect(200);
 
     expect(mine.body.data.sessionIdleMinutes).toBe(720);
+  });
+});
+
+describe("IP allowlists", () => {
+  it("refuses sessions and API keys outside the list, and leaves webhooks alone", async () => {
+    const owner = await sessionFor("owner");
+
+    await request(harness.app.getHttpServer())
+      .patch(`${BASE}/settings`)
+      .set("Authorization", `Bearer ${owner.accessToken}`)
+      .send({ allowedCidrs: ["10.0.0.0/8"] })
+      .expect(200);
+
+    const login = await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/login`)
+      .send({ email: owner.email, password: owner.password })
+      .expect(403);
+    expect(login.body.error.code).toBe("ip_not_allowed");
+
+    const key = await request(harness.app.getHttpServer())
+      .get(`${BASE}/signals`)
+      .set("X-API-Key", harness.apiKey)
+      .expect(403);
+    expect(key.body.error.code).toBe("ip_not_allowed");
+
+    const blocked = await request(harness.app.getHttpServer())
+      .get(`${BASE}/signals`)
+      .set("Authorization", `Bearer ${owner.accessToken}`)
+      .expect(403);
+    expect(blocked.body.error.code).toBe("ip_not_allowed");
+
+    const webhook = await request(harness.app.getHttpServer())
+      .post(`${BASE}/webhooks/generic/${harness.integrationHandle}`)
+      .send({ eventType: "x", sourceEventId: "1" });
+    expect(webhook.status).toBe(401);
+    expect(webhook.body.error.code).toBe("invalid_signature");
+  });
+
+  it("allows the listed address and an empty list", async () => {
+    const owner = await sessionFor("owner");
+
+    await request(harness.app.getHttpServer())
+      .patch(`${BASE}/settings`)
+      .set("Authorization", `Bearer ${owner.accessToken}`)
+      .send({ allowedCidrs: ["127.0.0.1/32"] })
+      .expect(200);
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/login`)
+      .send({ email: owner.email, password: owner.password })
+      .expect(200);
+
+    await request(harness.app.getHttpServer())
+      .patch(`${BASE}/settings`)
+      .set("Authorization", `Bearer ${owner.accessToken}`)
+      .send({ allowedCidrs: [] })
+      .expect(200);
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/login`)
+      .send({ email: owner.email, password: owner.password })
+      .expect(200);
+  });
+
+  it("rejects a malformed CIDR", async () => {
+    const owner = await sessionFor("owner");
+
+    const response = await request(harness.app.getHttpServer())
+      .patch(`${BASE}/settings`)
+      .set("Authorization", `Bearer ${owner.accessToken}`)
+      .send({ allowedCidrs: ["not-an-ip"] })
+      .expect(400);
+    expect(response.body.error.code).toBe("validation_failed");
+  });
+});
+
+describe("usage", () => {
+  it("counts members, integrations, and events received this UTC month", async () => {
+    const owner = await sessionFor("owner");
+    harness.seedIntegration({ id: "int_billing_usage" });
+    await harness.seedEvents({ count: 3 });
+
+    const response = await request(harness.app.getHttpServer())
+      .get(`${BASE}/settings`)
+      .set("Authorization", `Bearer ${owner.accessToken}`)
+      .expect(200);
+
+    expect(response.body.data.usage.members.used).toBe(1);
+    expect(response.body.data.usage.integrations.used).toBe(1);
+    expect(response.body.data.usage.eventsThisMonth.used).toBe(3);
+    expect(response.body.data.usage.eventsThisMonth.limit).toBe(1_000);
   });
 });

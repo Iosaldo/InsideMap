@@ -80,8 +80,11 @@ it takes it as a parameter or through a port. `DetectionEngine` receives an
 
 1. Implement `SourceAdapter` in `src/domain/events/adapters/`.
 2. Register it in the `SourceAdapterRegistry` factory in `app.module.ts`.
-3. Add its signature scheme to `SCHEME_BY_SOURCE` in `webhook.guard.ts` if the
-   provider signs differently from the first-party scheme.
+   Availability is derived from that registry — do not list a connector as
+   receivable until its real signature scheme is implemented.
+3. Add its signature scheme: per-integration HMAC in `webhook.guard.ts`
+   `SCHEME_BY_SOURCE`, or an app-level guard (Slack: `SlackWebhookGuard` +
+   `POST /webhooks/slack`) when the provider has one Request URL.
 
 Nothing else changes. The pipeline, the detectors and storage only ever see
 `NormalizedEvent`.

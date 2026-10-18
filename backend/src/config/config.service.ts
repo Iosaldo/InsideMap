@@ -34,4 +34,22 @@ export class AppConfigService {
   get isTest(): boolean {
     return this.config.NODE_ENV === "test";
   }
+
+  /**
+   * Where providers reach this API from the public internet.
+   *
+   * Sign-in OAuth callbacks and webhook URLs are both composed from this, so a
+   * GitHub OAuth App's Authorization callback URL can be registered exactly
+   * once against a host GitHub can actually redirect a browser to.
+   *
+   * Falls back to the local bind address so development works with no extra
+   * configuration. That value is only correct when the API is genuinely
+   * reachable there — see `PUBLIC_API_URL`.
+   */
+  publicApiUrl(): string {
+    const configured = this.get("PUBLIC_API_URL");
+    if (configured) return configured.replace(/\/+$/, "");
+
+    return `http://localhost:${this.get("PORT")}${this.get("API_BASE_PATH")}`;
+  }
 }

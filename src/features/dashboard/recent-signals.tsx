@@ -4,10 +4,10 @@ import Link from "next/link";
 import { ArrowUpRight } from "lucide-react";
 
 import { ConfidenceIndicator } from "@/components/common/indicators";
-import { AllClearState, ErrorState, RowSkeleton } from "@/components/common/states";
+import { AllClearState } from "@/components/common/states";
 import { Button } from "@/components/ui/button";
 import { Card, CardHeader, CardTitle } from "@/components/ui/card";
-import { useSignals } from "@/hooks/use-insight-queries";
+import { useDashboardSlice } from "@/features/dashboard/dashboard-overview-context";
 import { SEVERITY_TO_STATUS, SIGNAL_CATEGORY_LABEL, STATUS_STYLE } from "@/lib/constants";
 import { formatTime } from "@/lib/format";
 import { cn } from "@/lib/utils";
@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
  * legible without any additional chrome.
  */
 export function RecentSignalsPanel() {
-  const { data, isLoading, error, refetch } = useSignals({ states: ["active"], limit: 8 });
+  const { recentSignals: data } = useDashboardSlice();
 
   return (
     <Card className="flex h-full min-w-0 flex-col">
@@ -35,9 +35,7 @@ export function RecentSignalsPanel() {
       </CardHeader>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-4">
-        {isLoading && <RowSkeleton rows={6} className="-mx-4 divide-y-0" />}
-        {error && <ErrorState error={error} onRetry={() => refetch()} compact />}
-        {data?.length === 0 && (
+        {data.length === 0 && (
           <AllClearState
             compact
             title="No active signals"
@@ -45,7 +43,7 @@ export function RecentSignalsPanel() {
           />
         )}
 
-        {data && data.length > 0 && (
+        {data.length > 0 && (
           <ol className="relative space-y-0">
             {data.map((signal, index) => {
               const status = SEVERITY_TO_STATUS[signal.severity];
