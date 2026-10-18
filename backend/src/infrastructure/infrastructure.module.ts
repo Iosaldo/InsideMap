@@ -25,6 +25,7 @@ import {
   MemorySignalRepository,
   MemoryUserRepository,
   MemoryRagDocumentRepository,
+  MemoryMlPredictionRepository,
 } from "./memory/memory.adapters";
 import {
   PrismaAccountRepository,
@@ -49,6 +50,7 @@ import {
   PrismaSignalRepository,
   PrismaUserRepository,
   PrismaRagDocumentRepository,
+  PrismaMlPredictionRepository,
 } from "./prisma/prisma.adapters";
 import { PrismaService } from "./prisma/prisma.service";
 import { RedisEventStream } from "./redis/redis-event-stream";
@@ -83,6 +85,7 @@ import {
   SIGNAL_REPOSITORY,
   USER_REPOSITORY,
   RAG_DOCUMENT_REPOSITORY,
+  ML_PREDICTION_REPOSITORY,
 } from "../ports";
 
 /**
@@ -122,6 +125,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
   MemorySettingsRepository,
       MemoryWebhookRepository,
       MemoryRagDocumentRepository,
+      MemoryMlPredictionRepository,
       { provide: EVENT_REPOSITORY, useExisting: MemoryEventRepository },
       { provide: SIGNAL_REPOSITORY, useExisting: MemorySignalRepository },
       { provide: BASELINE_STORE, useExisting: MemoryBaselineStore },
@@ -147,6 +151,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
       { provide: FEDERATED_ACCOUNT_REPOSITORY, useExisting: MemoryFederatedAccountRepository },
       { provide: SETTINGS_REPOSITORY, useExisting: MemorySettingsRepository },
       { provide: RAG_DOCUMENT_REPOSITORY, useExisting: MemoryRagDocumentRepository },
+      { provide: ML_PREDICTION_REPOSITORY, useExisting: MemoryMlPredictionRepository },
     ];
   }
 
@@ -174,6 +179,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
   PrismaSettingsRepository,
     PrismaWebhookRepository,
     PrismaRagDocumentRepository,
+    PrismaMlPredictionRepository,
     { provide: EVENT_REPOSITORY, useExisting: PrismaEventRepository },
     { provide: SIGNAL_REPOSITORY, useExisting: PrismaSignalRepository },
     { provide: BASELINE_STORE, useExisting: PrismaBaselineStore },
@@ -199,6 +205,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
     { provide: FEDERATED_ACCOUNT_REPOSITORY, useExisting: PrismaFederatedAccountRepository },
     { provide: SETTINGS_REPOSITORY, useExisting: PrismaSettingsRepository },
     { provide: RAG_DOCUMENT_REPOSITORY, useExisting: PrismaRagDocumentRepository },
+    { provide: ML_PREDICTION_REPOSITORY, useExisting: PrismaMlPredictionRepository },
   ];
 }
 
@@ -259,6 +266,7 @@ export class InfrastructureModule {
         FEDERATED_ACCOUNT_REPOSITORY,
         SETTINGS_REPOSITORY,
         RAG_DOCUMENT_REPOSITORY,
+        ML_PREDICTION_REPOSITORY,
         EVENT_STREAM,
         // Concrete classes are exported too so that seeding and tests can reach
         // adapter-specific helpers (`MemoryApiKeyRepository.seed`) without
