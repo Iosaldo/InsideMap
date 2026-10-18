@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type CSSProperties } from "react";
 import { Mesh, Program, Renderer, Triangle } from "ogl";
 
 import "./Prism.css";
