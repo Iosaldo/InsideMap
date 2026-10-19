@@ -46,7 +46,8 @@
   },
   "overrides": {
     "js-yaml": "^5.2.2",
-    "deepmerge-ts": "^8.0.0"
+    "deepmerge-ts": "^8.0.0",
+    "tinypool": "2.2.0"
   },
   "devDependencies": {
     "@eslint/js": "^9.39.0",
