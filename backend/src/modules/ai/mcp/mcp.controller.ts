@@ -1,9 +1,10 @@
-import { Body, Controller, HttpCode, Post } from "@nestjs/common";
+import { Body, Controller, HttpCode, Post, UseGuards } from "@nestjs/common";
 import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 
 import { RequireScopes } from "../../auth/decorators";
 import { Tenant, type TenantContext } from "../../auth/tenant-context";
 import { McpService } from "./mcp.service";
+import { AiRateLimitGuard } from "../governance/ai-rate-limit.guard";
 
 /**
  * HTTP transport for the Model Context Protocol.
@@ -19,6 +20,7 @@ export class McpController {
 
   @Post("mcp")
   @HttpCode(200)
+  @UseGuards(AiRateLimitGuard)
   @RequireScopes("signals:read", "processes:read", "events:read")
   @ApiOperation({
     summary: "Model Context Protocol (JSON-RPC)",

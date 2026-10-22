@@ -30,6 +30,7 @@ import {
   MemoryUserRepository,
   MemoryRagDocumentRepository,
   MemoryMlPredictionRepository,
+  MemoryAiInteractionRepository,
 } from "./memory/memory.adapters";
 import {
   PrismaAccountRepository,
@@ -59,6 +60,7 @@ import {
   PrismaUserRepository,
   PrismaRagDocumentRepository,
   PrismaMlPredictionRepository,
+  PrismaAiInteractionRepository,
 } from "./prisma/prisma.adapters";
 import { PrismaService, createRlsPrisma } from "./prisma/prisma.service";
 import { RedisEventStream } from "./redis/redis-event-stream";
@@ -105,6 +107,7 @@ import {
   USER_REPOSITORY,
   RAG_DOCUMENT_REPOSITORY,
   ML_PREDICTION_REPOSITORY,
+  AI_INTERACTION_REPOSITORY,
   RATE_LIMITER,
   OAUTH_NONCE_STORE,
   BILLING_STORE,
@@ -156,6 +159,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
       MemoryWebhookRepository,
       MemoryRagDocumentRepository,
       MemoryMlPredictionRepository,
+      MemoryAiInteractionRepository,
       { provide: EVENT_REPOSITORY, useExisting: MemoryEventRepository },
       { provide: SIGNAL_REPOSITORY, useExisting: MemorySignalRepository },
       { provide: BASELINE_STORE, useExisting: MemoryBaselineStore },
@@ -189,6 +193,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
       { provide: SETTINGS_REPOSITORY, useExisting: MemorySettingsRepository },
       { provide: RAG_DOCUMENT_REPOSITORY, useExisting: MemoryRagDocumentRepository },
       { provide: ML_PREDICTION_REPOSITORY, useExisting: MemoryMlPredictionRepository },
+      { provide: AI_INTERACTION_REPOSITORY, useExisting: MemoryAiInteractionRepository },
       MemoryBillingStore,
       { provide: BILLING_STORE, useExisting: MemoryBillingStore },
     ];
@@ -223,6 +228,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
     PrismaWebhookRepository,
     PrismaRagDocumentRepository,
     PrismaMlPredictionRepository,
+    PrismaAiInteractionRepository,
     { provide: EVENT_REPOSITORY, useExisting: PrismaEventRepository },
     { provide: SIGNAL_REPOSITORY, useExisting: PrismaSignalRepository },
     { provide: BASELINE_STORE, useExisting: PrismaBaselineStore },
@@ -256,6 +262,7 @@ function persistenceProviders(config: AppConfigService): Provider[] {
     { provide: SETTINGS_REPOSITORY, useExisting: PrismaSettingsRepository },
     { provide: RAG_DOCUMENT_REPOSITORY, useExisting: PrismaRagDocumentRepository },
     { provide: ML_PREDICTION_REPOSITORY, useExisting: PrismaMlPredictionRepository },
+    { provide: AI_INTERACTION_REPOSITORY, useExisting: PrismaAiInteractionRepository },
     PrismaBillingStore,
     { provide: BILLING_STORE, useExisting: PrismaBillingStore },
   ];
@@ -369,6 +376,7 @@ export class InfrastructureModule {
         SETTINGS_REPOSITORY,
         RAG_DOCUMENT_REPOSITORY,
         ML_PREDICTION_REPOSITORY,
+        AI_INTERACTION_REPOSITORY,
         BILLING_STORE,
         BILLING_PROVIDER,
         EVENT_STREAM,

@@ -111,6 +111,7 @@ import type {
   EventRepository,
   EventWriteResult,
   SignalRepository,
+  AiInteractionRecord,
 } from "../../ports";
 
 /**
@@ -4369,5 +4370,104 @@ function toMlRow(row: {
     dataFingerprint: row.dataFingerprint,
     summary: row.summary,
     createdAt: row.createdAt.getTime(),
+  };
+}
+
+@Injectable()
+export class PrismaAiInteractionRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async record(entry: AiInteractionRecord): Promise<void> {
+    const scope = { organizationId: entry.organizationId, userId: entry.actorUserId ?? "" };
+    await runWithRls(scope, () =>
+      this.prisma.aiInteraction.create({
+        data: {
+          id: entry.id,
+          organizationId: entry.organizationId,
+          actorUserId: entry.actorUserId,
+          actorApiKeyId: entry.actorApiKeyId,
+          surface: entry.surface,
+          action: entry.action,
+          model: entry.model,
+          promptHash: entry.promptHash,
+          promptPreview: entry.promptPreview,
+          toolsCalled: entry.toolsCalled,
+          outcome: entry.outcome,
+          latencyMs: entry.latencyMs,
+          promptTokens: entry.promptTokens,
+          completionTokens: entry.completionTokens,
+          injectionFlags: entry.injectionFlags,
+          piiEntityTypes: entry.piiEntityTypes,
+          requestId: entry.requestId,
+          metadata: entry.metadata as Prisma.InputJsonValue,
+          occurredAt: BigInt(entry.occurredAt),
+        },
+      }),
+    );
+  }
+
+  async list(organizationId: string, limit: number): Promise<AiInteractionRecord[]> {
+    return runWithRls({ organizationId, userId: "" }, async () => {
+      const rows = await this.prisma.aiInteraction.findMany({
+        where: { organizationId },
+        orderBy: { occurredAt: "desc" },
+        take: limit,
+      });
+      return rows.map(toAiInteraction);
+    });
+  }
+
+  async purgeOlderThan(olderThan: number): Promise<number> {
+    // Worker-wide retention: every tenant, same as the event retention sweep.
+    return runWithRls({ bypass: true, organizationId: "" }, async () => {
+      const result = await this.prisma.aiInteraction.deleteMany({
+        where: { occurredAt: { lt: BigInt(olderThan) } },
+      });
+      return result.count;
+    });
+  }
+}
+
+function toAiInteraction(row: {
+  id: string;
+  organizationId: string;
+  actorUserId: string | null;
+  actorApiKeyId: string | null;
+  surface: string;
+  action: string;
+  model: string | null;
+  promptHash: string;
+  promptPreview: string | null;
+  toolsCalled: string[];
+  outcome: string;
+  latencyMs: number;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  injectionFlags: string[];
+  piiEntityTypes: string[];
+  requestId: string | null;
+  metadata: Prisma.JsonValue;
+  occurredAt: bigint;
+}): AiInteractionRecord {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    actorUserId: row.actorUserId,
+    actorApiKeyId: row.actorApiKeyId,
+    surface: row.surface as AiInteractionRecord["surface"],
+    action: row.action,
+    model: row.model,
+    promptHash: row.promptHash,
+    promptPreview: row.promptPreview,
+    toolsCalled: row.toolsCalled,
+    outcome: row.outcome as AiInteractionRecord["outcome"],
+    latencyMs: row.latencyMs,
+    promptTokens: row.promptTokens,
+    completionTokens: row.completionTokens,
+    injectionFlags: row.injectionFlags,
+    piiEntityTypes: row.piiEntityTypes,
+    requestId: row.requestId,
+    metadata: (row.metadata as Record<string, string> | null) ?? {},
+    occurredAt: Number(row.occurredAt),
   };
 }

@@ -406,15 +406,14 @@ Projetado para encaixar sem refactoring:
 7. **Pseudonimização RGPD.** Microsoft Presidio no payload antes de treinar
    (como no roadmap da Fase 2 para RAG). Importante quando os event logs
    contêm resource/user ids reais.
-8. **Scheduler de refresh.** Hoje o refresh é pull: a consola/CI tem de
-   chamar `POST /ai/ml/refresh/*`. Fase 4 adiciona um worker BullMQ que
-   agenda refresh por tenant+processo com cadências diferentes (SLA risk:
-   hora; forecast: 6 horas; conformance: diariamente).
-9. **Observabilidade com Langfuse.** Trace de cada tool call do agente,
-   latência de cada endpoint ML, custo de GPU/CPU por refresh.
-10. **Model registry externo.** `joblib` em disco é o PoC. Fase 5 move para
-    MLflow (ou Weights & Biases, se tolerável para RGPD), com versioning,
-    linhagem de dados e aprovação de modelo antes do deploy.
+8. **Scheduler de refresh.** Entregue na [Fase 5](./ai-governance.md)
+   (`AI_SCHEDULER_ENABLED`, no worker). Continua a ser um loop interno —
+   não BullMQ — alinhado com o *event worker* existente.
+9. **Observabilidade com Langfuse.** Entregue na Fase 5 como export
+   opcional para Langfuse **self-hosted** (`LANGFUSE_ENABLED`). Cloud
+   Langfuse é recusado.
+10. **Model registry externo.** `joblib` em disco continua a ser o PoC.
+    MLflow fica para a Fase 6.
 
 ---
 
@@ -423,6 +422,7 @@ Projetado para encaixar sem refactoring:
 - Plano completo: `uploads/plano-ia-local-insidemap.md` (secção 9).
 - Fase 1 (pré-requisito): [`ai-local.md`](./ai-local.md).
 - Fase 2 (opcional): [`ai-rag.md`](./ai-rag.md).
+- Fase 5 (governação): [`ai-governance.md`](./ai-governance.md).
 - PM4Py: https://processintelligence.solutions/pm4py (recomendado pela Fase 4).
 - LightGBM: https://lightgbm.readthedocs.io/
 - Nixtla StatsForecast: https://github.com/nixtla/statsforecast

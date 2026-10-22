@@ -72,6 +72,10 @@ import { AiService } from "./modules/ai/ai.service";
 import { AiToolsService } from "./modules/ai/ai.tools";
 import { McpController } from "./modules/ai/mcp/mcp.controller";
 import { McpService } from "./modules/ai/mcp/mcp.service";
+import { AiAuditService } from "./modules/ai/governance/ai-audit.service";
+import { AiObservability } from "./modules/ai/governance/ai-observability";
+import { AiRateLimitGuard } from "./modules/ai/governance/ai-rate-limit.guard";
+import { AiSchedulerService } from "./modules/ai/governance/ai-scheduler.service";
 import { LlmClient } from "./modules/ai/llm.client";
 import { EmbeddingsClient } from "./modules/ai/rag/embeddings.client";
 import { RagController } from "./modules/ai/rag/rag.controller";
@@ -101,7 +105,10 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
  * in review.
  */
 @Module({
-  imports: [AppConfigModule, InfrastructureModule.forRoot()],
+  // `InfrastructureModule.forRoot()` is called from `forRoot()` below, not
+  // here: a decorator argument runs at import time, which is how a rejected
+  // environment used to crash the process before `bootstrap()` could print it.
+  imports: [AppConfigModule],
   controllers: [
     AuthController,
     OAuthController,
@@ -277,7 +284,17 @@ export class AppModule implements NestModule {
           // Same reason as `OAuthProviderRegistry` below: the constructor takes its
           // list as an argument with a default, which DI would try to resolve.
           provide: ConnectorRegistry,
-          useFactory: () => new ConnectorRegistry(),
+          useFactory: (config: AppConfigService) =>
+            new ConnectorRegistry([
+              new GitHubConnector(),
+              new SlackConnector(),
+              new PostgresConnector({
+                allowPrivate: config.get("POSTGRES_CONNECTOR_ALLOW_PRIVATE") === "true",
+                allowLoopback: config.get("NODE_ENV") !== "production",
+                allowInsecureSsl: config.get("NODE_ENV") !== "production",
+              }),
+            ]),
+          inject: [AppConfigService],
         },
         OrganizationService,
         LlmClient,
@@ -288,6 +305,10 @@ export class AppModule implements NestModule {
         AiToolsService,
         AiService,
         McpService,
+        AiAuditService,
+        AiObservability,
+        AiRateLimitGuard,
+        AiSchedulerService,
         {
           // A factory, because the registry takes its provider list as a
           // constructor argument with a default — which Nest's DI would otherwise
@@ -303,6 +324,7 @@ export class AppModule implements NestModule {
               new StripeAdapter(),
               new GitHubAdapter(),
               new SlackAdapter(),
+              new PostgresAdapter(),
             ]),
         },
         {

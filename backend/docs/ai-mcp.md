@@ -38,6 +38,6 @@ O texto em `result.content[0].text` é o JSON que o assistente também receberia
 
 ## O que esta fase não faz
 
-O roadmap da camada preditiva (treino assíncrono, PM4Py, SHAP, scheduler)
-continua em [`ai-ml.md`](./ai-ml.md). O MCP não escreve dados e não abre o
-runtime do modelo à internet.
+O scheduler de refresh ML e a governação (PII, auditoria, Langfuse
+self-hosted, eval em CI) estão na [Fase 5](./ai-governance.md). O MCP não
+escreve dados e não abre o runtime do modelo à internet.

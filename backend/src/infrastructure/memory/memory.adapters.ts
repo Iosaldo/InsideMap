@@ -84,6 +84,7 @@ import type {
   EventWriteResult,
   SignalRepository,
   StreamMessage,
+  AiInteractionRecord,
 } from "../../ports";
 
 /**
@@ -2550,5 +2551,37 @@ export class MemoryMlPredictionRepository {
       })
       .sort((a, b) => b.computedAt - a.computedAt)
       .slice(0, query.limit);
+  }
+}
+
+/**
+ * In-memory AI interaction log. Bounded so a test that floods chat cannot
+ * leak the process; production uses the Prisma adapter with a retention sweep.
+ */
+@Injectable()
+export class MemoryAiInteractionRepository {
+  private static readonly MAX_ENTRIES = 5_000;
+  private readonly entries: AiInteractionRecord[] = [];
+
+  async record(entry: AiInteractionRecord): Promise<void> {
+    this.entries.push(entry);
+    if (this.entries.length > MemoryAiInteractionRepository.MAX_ENTRIES) {
+      this.entries.splice(0, this.entries.length - MemoryAiInteractionRepository.MAX_ENTRIES);
+    }
+  }
+
+  async list(organizationId: string, limit: number): Promise<AiInteractionRecord[]> {
+    return this.entries
+      .filter((entry) => entry.organizationId === organizationId)
+      .sort((a, b) => b.occurredAt - a.occurredAt)
+      .slice(0, limit);
+  }
+
+  async purgeOlderThan(olderThan: number): Promise<number> {
+    const before = this.entries.length;
+    for (let i = this.entries.length - 1; i >= 0; i -= 1) {
+      if ((this.entries[i]?.occurredAt ?? 0) < olderThan) this.entries.splice(i, 1);
+    }
+    return before - this.entries.length;
   }
 }

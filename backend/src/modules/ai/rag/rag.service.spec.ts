@@ -29,6 +29,7 @@ const CONFIG_DEFAULTS: Record<string, unknown> = {
   RAG_SEARCH_TOP_K: 3,
   RAG_HYBRID_VECTOR_WEIGHT: 0.7,
   RAG_MAX_DOCUMENT_BYTES: 1_000_000,
+  AI_PII_REDACTION_ENABLED: false,
 };
 
 function fakeConfig(overrides: Record<string, unknown> = {}): AppConfigService {
@@ -298,6 +299,31 @@ describe("RagService — search", () => {
     await expect(service.search("org_a", "  \n ")).rejects.toMatchObject({
       code: "validation_failed",
     });
+  });
+});
+
+describe("RagService — PII redaction before embed", () => {
+  it("indexes the redacted text so an email never reaches the embedding runtime", async () => {
+    const seen: string[] = [];
+    const embeddings = fakeEmbedder();
+    const original = embeddings.embed.bind(embeddings);
+    embeddings.embed = async (request) => {
+      seen.push(...request.inputs);
+      return original(request);
+    };
+
+    const { service } = serviceWith({
+      embeddings,
+      config: { AI_PII_REDACTION_ENABLED: true, RAG_CHUNK_SIZE_CHARS: 800 },
+    });
+    await service.ingest({
+      organizationId: "org_a",
+      title: "Contactos",
+      content: "Escrever para ana@acme.pt em caso de incidente.",
+    });
+
+    expect(seen.join(" ")).toContain("[EMAIL]");
+    expect(seen.join(" ")).not.toContain("ana@acme.pt");
   });
 });
 

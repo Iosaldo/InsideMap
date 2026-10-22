@@ -1932,6 +1932,53 @@ export interface MlPredictionRepository {
 }
 
 /**
+ * Structured log of AI interactions (Phase 5).
+ *
+ * Separate from the operator-facing `AuditLog` so AI traces can have a
+ * shorter RGPD retention window without touching the rest of the trail.
+ * Prompts are never stored in the clear: `promptHash` plus a redacted
+ * preview is the entire record of what was asked.
+ */
+export const AI_INTERACTION_REPOSITORY = Symbol("AiInteractionRepository");
+
+export type AiInteractionSurface = "chat" | "mcp" | "rag" | "ml" | "scheduler";
+export type AiInteractionOutcome = "ok" | "error" | "blocked" | "rate_limited" | "disabled";
+
+export interface AiInteractionRecord {
+  id: string;
+  organizationId: string;
+  actorUserId: string | null;
+  actorApiKeyId: string | null;
+  surface: AiInteractionSurface;
+  action: string;
+  model: string | null;
+  promptHash: string;
+  promptPreview: string | null;
+  toolsCalled: string[];
+  outcome: AiInteractionOutcome;
+  latencyMs: number;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  injectionFlags: string[];
+  piiEntityTypes: string[];
+  requestId: string | null;
+  metadata: Record<string, string>;
+  occurredAt: number;
+}
+
+export interface AiInteractionDraft extends Omit<AiInteractionRecord, "id" | "occurredAt"> {
+  id?: string;
+  occurredAt?: number;
+}
+
+export interface AiInteractionRepository {
+  record(entry: AiInteractionRecord): Promise<void>;
+  list(organizationId: string, limit: number): Promise<AiInteractionRecord[]>;
+  /** Deletes rows older than `olderThan` (epoch ms). Returns how many went. */
+  purgeOlderThan(olderThan: number): Promise<number>;
+}
+
+/**
  * One-shot OAuth `nonce` values.
  *
  * The encrypted `state` blob is replayable until its TTL unless the nonce

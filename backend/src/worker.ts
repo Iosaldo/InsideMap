@@ -10,6 +10,7 @@ import { NestFactory } from "@nestjs/core";
 import { AppModule } from "./app.module";
 import { EventWorkerService } from "./modules/processing/event-worker.service";
 import { ConnectorLifecycleService } from "./modules/integrations/connector-lifecycle.service";
+import { AiSchedulerService } from "./modules/ai/governance/ai-scheduler.service";
 
 /**
  * Worker entrypoint.
@@ -24,6 +25,7 @@ async function bootstrap(): Promise<void> {
   const logger = new Logger("Worker");
   const worker = app.get(EventWorkerService);
   const lifecycle = app.get(ConnectorLifecycleService);
+  const scheduler = app.get(AiSchedulerService);
 
   const controller = new AbortController();
 
@@ -37,7 +39,11 @@ async function bootstrap(): Promise<void> {
   process.once("SIGTERM", () => shutdown("SIGTERM"));
   process.once("SIGINT", () => shutdown("SIGINT"));
 
-  await Promise.all([worker.run(controller.signal), lifecycle.run(controller.signal)]);
+  await Promise.all([
+    worker.run(controller.signal),
+    lifecycle.run(controller.signal),
+    scheduler.run(controller.signal),
+  ]);
   await app.close();
   logger.log("Worker exited cleanly");
 }

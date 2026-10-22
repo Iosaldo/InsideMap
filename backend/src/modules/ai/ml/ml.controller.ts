@@ -6,6 +6,7 @@ import {
   Post,
   Query,
   Req,
+  UseGuards,
 } from "@nestjs/common";
 import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { z } from "zod";
@@ -20,6 +21,7 @@ import {
   type TenantContext,
 } from "../../auth/tenant-context";
 import { MlService, type MlHealthReport } from "./ml.service";
+import { AiRateLimitGuard } from "../governance/ai-rate-limit.guard";
 
 /**
  * HTTP surface for the predictive layer.
@@ -72,6 +74,7 @@ const latestSchema = z.object({
 
 @ApiTags("ai")
 @Controller("ai/ml")
+@UseGuards(AiRateLimitGuard)
 export class MlController {
   constructor(private readonly ml: MlService) {}
 

@@ -8,6 +8,7 @@ import {
   Post,
   Query,
   Req,
+  UseGuards,
 } from "@nestjs/common";
 import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import { z } from "zod";
@@ -21,6 +22,7 @@ import {
   type TenantContext,
 } from "../../auth/tenant-context";
 import { RagService, type IngestionOutcome, type SearchOutcome } from "./rag.service";
+import { AiRateLimitGuard } from "../governance/ai-rate-limit.guard";
 import type { RagDocumentSource } from "../../../ports";
 
 /**
@@ -68,6 +70,7 @@ interface IngestResponse {
 
 @ApiTags("ai")
 @Controller("ai/rag")
+@UseGuards(AiRateLimitGuard)
 export class RagController {
   constructor(private readonly rag: RagService) {}
 

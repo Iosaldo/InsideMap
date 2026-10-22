@@ -354,3 +354,10 @@ from external registries can be added with
   Fase 3 do plano, com micro-serviço Python (FastAPI + LightGBM +
   statsmodels + scikit-learn) para risco de SLA, deteção de anomalias,
   forecasting e conformance checking, consumido pelo assistente da Fase 1
+- [`backend/docs/ai-mcp.md`](backend/docs/ai-mcp.md) — **Fase 4 (pt-PT)**:
+  servidor MCP com as mesmas tools de leitura do assistente
+- [`backend/docs/ai-governance.md`](backend/docs/ai-governance.md) —
+  **Fase 5 (pt-PT)**: PII, auditoria, Langfuse self-hosted, eval em CI,
+  rate limit / OWASP, scheduler, AI Act
+- [`backend/docs/ai-act.md`](backend/docs/ai-act.md) — esqueleto de DPIA e
+  transparência (art.º 50.º), informativo

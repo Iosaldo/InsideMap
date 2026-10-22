@@ -169,6 +169,15 @@ services:
       ML_ENABLED: ${ML_ENABLED:-false}
       ML_BASE_URL: http://ml-service:8000
       ML_API_KEY: ${ML_API_KEY:-}
+      # Phase 5. Governance stays local and off (except PII redaction, a control).
+      AI_PII_REDACTION_ENABLED: ${AI_PII_REDACTION_ENABLED:-true}
+      AI_BLOCK_INJECTION: ${AI_BLOCK_INJECTION:-true}
+      AI_RATE_LIMIT_PER_MINUTE: ${AI_RATE_LIMIT_PER_MINUTE:-20}
+      LANGFUSE_ENABLED: ${LANGFUSE_ENABLED:-false}
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-http://langfuse:3000}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      AI_SCHEDULER_ENABLED: ${AI_SCHEDULER_ENABLED:-false}
     ports:
       - "4000:4000"
     depends_on:
@@ -191,6 +200,13 @@ services:
       JWT_SECRET: local-development-only-secret-not-for-production
       JWT_REFRESH_SECRET: local-development-only-refresh-secret-differs
       LOG_LEVEL: info
+      AI_SCHEDULER_ENABLED: ${AI_SCHEDULER_ENABLED:-false}
+      AI_SCHEDULER_INTERVAL_MS: ${AI_SCHEDULER_INTERVAL_MS:-3600000}
+      AI_INTERACTION_RETENTION_DAYS: ${AI_INTERACTION_RETENTION_DAYS:-90}
+      ML_ENABLED: ${ML_ENABLED:-false}
+      ML_BASE_URL: http://ml-service:8000
+      ML_API_KEY: ${ML_API_KEY:-}
+      RAG_ENABLED: ${RAG_ENABLED:-false}
     depends_on:
       migrate:
         condition: service_completed_successfully

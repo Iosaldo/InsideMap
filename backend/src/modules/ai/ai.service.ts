@@ -1,10 +1,14 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable, Logger, Optional } from "@nestjs/common";
 
 import { AppError } from "../../common/errors/app-error";
 import { AppConfigService } from "../../config/config.service";
 import type { TenantContext } from "../auth/tenant-context";
 import { AiToolsService } from "./ai.tools";
 import { LlmClient, type ChatMessage } from "./llm.client";
+import { AiAuditService } from "./governance/ai-audit.service";
+import { AiObservability } from "./governance/ai-observability";
+import { redactPiiIfEnabled } from "./governance/pii";
+import { detectPromptInjection } from "./governance/prompt-injection";
 
 /**
  * The assistant's orchestration layer.
@@ -75,12 +79,16 @@ export type AgentStreamEvent =
 export class AiService {
   private readonly logger = new Logger(AiService.name);
   private readonly maxIterations: number;
+  private readonly config: AppConfigService;
 
   constructor(
     private readonly llm: LlmClient,
     private readonly tools: AiToolsService,
     config: AppConfigService,
+    @Optional() private readonly audit?: AiAuditService,
+    @Optional() private readonly observability?: AiObservability,
   ) {
+    this.config = config;
     this.maxIterations = config.get("LLM_MAX_TOOL_ITERATIONS");
   }
 
@@ -95,12 +103,33 @@ export class AiService {
     baseUrl: string;
     detail?: string;
     tools: string[];
+    governance: {
+      piiRedaction: boolean;
+      blockInjection: boolean;
+      rateLimitPerMinute: number;
+      langfuse: boolean;
+      scheduler: boolean;
+      transparencyNotice: string;
+    };
   }> {
     const probe = await this.llm.probe();
     return {
       enabled: this.llm.isEnabled(),
       ...probe,
       tools: this.tools.definitions().map((tool) => tool.function.name),
+      governance: {
+        piiRedaction: this.config.get("AI_PII_REDACTION_ENABLED"),
+        blockInjection: this.config.get("AI_BLOCK_INJECTION"),
+        rateLimitPerMinute: this.config.get("AI_RATE_LIMIT_PER_MINUTE"),
+        langfuse: this.config.get("LANGFUSE_ENABLED"),
+        scheduler: this.config.get("AI_SCHEDULER_ENABLED"),
+        transparencyNotice:
+          "Está a interagir com um sistema de IA auto-hospedado do InsideMap. " +
+          "As respostas são geradas por um modelo local e devem ser revistas por um humano " +
+          "antes de qualquer decisão operacional. O sistema está classificado como risco " +
+          "limitado (Regulamento (UE) 2024/1689, art.º 50.º) quando usado para análise de " +
+          "processos, não para avaliar colaboradores individuais.",
+      },
     };
   }
 
@@ -124,13 +153,50 @@ export class AiService {
     }
 
     const tenant = input.tenant;
+    const started = Date.now();
+    const lastUser = [...input.messages].reverse().find((message) => message.role === "user");
+    const rawPrompt = lastUser?.content ?? "";
+    const injection = detectPromptInjection(rawPrompt);
+    const pii = redactPiiIfEnabled(rawPrompt, this.config.get("AI_PII_REDACTION_ENABLED"));
+
+    if (injection.severity === "high" && this.config.get("AI_BLOCK_INJECTION")) {
+      yield {
+        type: "error",
+        code: "validation_failed",
+        message:
+          "Pedido recusado: parece uma tentativa de injeção de prompt. Reformule a pergunta sobre o processo.",
+      };
+      await this.recordTurn({
+        tenant,
+        outcome: "blocked",
+        prompt: rawPrompt,
+        toolsCalled: [],
+        latencyMs: Date.now() - started,
+        injectionFlags: injection.flags,
+        piiEntityTypes: pii.entities.map((entity) => entity.type),
+      });
+      return;
+    }
+
+    const redactedMessages = input.messages.map((message) =>
+      message.role === "user"
+        ? {
+            ...message,
+            content: redactPiiIfEnabled(message.content ?? "", this.config.get("AI_PII_REDACTION_ENABLED")).text,
+          }
+        : message,
+    );
+
     const working: ChatMessage[] = [
       { role: "system", content: `${SYSTEM_PROMPT}\n\nContexto: organizationId=${tenant.organizationId}` },
-      ...input.messages,
+      ...redactedMessages,
     ];
 
     const toolDefinitions = this.tools.definitions();
     let iterations = 0;
+    const toolsCalled: string[] = [];
+    let outcome: "ok" | "error" = "ok";
+    let tokens = "";
 
     try {
       yield { type: "status", stage: "thinking" };
@@ -165,6 +231,7 @@ export class AiService {
             call.function.arguments,
             { tenant, logger: this.logger },
           );
+          toolsCalled.push(call.function.name);
           yield { type: "tool", name: call.function.name, summary: result.summary };
           working.push({
             role: "tool",
@@ -184,6 +251,7 @@ export class AiService {
       for await (const chunk of this.llm.stream({ messages: working, temperature: 0.2 })) {
         if (chunk.type === "token") {
           gotAnyToken = true;
+          tokens += chunk.token;
           yield { type: "token", token: chunk.token };
         }
       }
@@ -200,10 +268,64 @@ export class AiService {
 
       yield { type: "done", iterations };
     } catch (error) {
+      outcome = "error";
       const { code, message } = describeError(error);
       this.logger.warn(`AI turn failed: ${message}`);
       yield { type: "error", code, message };
+    } finally {
+      await this.recordTurn({
+        tenant,
+        outcome,
+        prompt: rawPrompt,
+        toolsCalled,
+        latencyMs: Date.now() - started,
+        injectionFlags: injection.flags,
+        piiEntityTypes: pii.entities.map((entity) => entity.type),
+        outputPreview: tokens.slice(0, 200),
+      });
     }
+  }
+
+  private async recordTurn(input: {
+    tenant: TenantContext;
+    outcome: "ok" | "error" | "blocked";
+    prompt: string;
+    toolsCalled: readonly string[];
+    latencyMs: number;
+    injectionFlags: readonly string[];
+    piiEntityTypes: readonly string[];
+    outputPreview?: string;
+  }): Promise<void> {
+    const preview = redactPiiIfEnabled(
+      input.prompt,
+      this.config.get("AI_PII_REDACTION_ENABLED"),
+    ).text.slice(0, 200);
+
+    await this.audit?.record({
+      tenant: input.tenant,
+      surface: "chat",
+      action: "turn",
+      outcome: input.outcome,
+      prompt: input.prompt,
+      model: this.llm.modelName?.() ?? this.config.get("LLM_MODEL"),
+      toolsCalled: input.toolsCalled,
+      latencyMs: input.latencyMs,
+      injectionFlags: input.injectionFlags,
+      metadata: {
+        pii: input.piiEntityTypes.join(","),
+      },
+    });
+
+    await this.observability?.record({
+      name: "ai.chat",
+      organizationId: input.tenant.organizationId,
+      model: this.config.get("LLM_MODEL"),
+      inputPreview: preview,
+      outputPreview: input.outputPreview,
+      toolsCalled: input.toolsCalled,
+      latencyMs: input.latencyMs,
+      outcome: input.outcome,
+    });
   }
 }
 

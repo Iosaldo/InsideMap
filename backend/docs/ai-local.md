@@ -256,7 +256,7 @@ Baseada no [OWASP Top 10 for LLM Applications 2025](https://genai.owasp.org/llm-
 | **Vector/Embedding Weakness** | N/A nesta fase (RAG é Fase 2). |
 | **Prompt Injection (direta)** | Prompt-system explícito; conteúdo de ferramentas é devolvido como JSON — não como texto livre que o modelo possa interpretar como instrução nova. |
 | **Sensitive Information Disclosure** | O runtime nunca é exposto à Internet (bind `localhost` no Ollama por omissão); o tenant isolation acontece em cada chamada. |
-| **Unbounded Consumption** | `LLM_REQUEST_TIMEOUT_MS` e `LLM_MAX_TOOL_ITERATIONS` dão limites rígidos. O endpoint usa o mesmo `RateLimitGuard` global que o resto da API. |
+| **Unbounded Consumption** | `LLM_REQUEST_TIMEOUT_MS` e `LLM_MAX_TOOL_ITERATIONS` na Fase 1; a Fase 5 acrescenta `AiRateLimitGuard` (`AI_RATE_LIMIT_PER_MINUTE`, chave `ai:{org}`), independente do quota de ingestão. |
 | **System Prompt Leakage** | O prompt-system é injetado no servidor e não é devolvido ao cliente. |
 
 ---
@@ -302,8 +302,10 @@ a reindexar** toda a base.
   leitura do assistente ficam disponíveis a outros clientes por JSON-RPC.
   Guia: [`ai-mcp.md`](./ai-mcp.md). O treino assíncrono, o PM4Py e o SHAP
   continuam no roadmap da camada preditiva.
-- **Fase 5** — Produção: migrar o runtime para vLLM, adicionar Langfuse para
-  observabilidade e `promptfoo` em CI. Fecho da DPIA.
+- **Fase 5** — **✅ Implementada** — ver [`ai-governance.md`](./ai-governance.md)
+  e o esqueleto de DPIA/AI Act em [`ai-act.md`](./ai-act.md). PII local,
+  auditoria de turnos, Langfuse self-hosted opcional, golden set em CI,
+  rate limit, recusa de LLM cloud, scheduler de refresh ML (off by default).
 - **Fase 6** — Otimização: fine-tuning QLoRA de modelos pequenos para
   classificação de tickets/notas, re-treino automático dos modelos
   preditivos.

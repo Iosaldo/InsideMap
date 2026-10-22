@@ -4,7 +4,7 @@ import { MemoryOAuthNonceStore } from "./memory-oauth-nonce.store";
 
 describe("MemoryOAuthNonceStore", () => {
   it("consumes a reserved nonce once", async () => {
-    let now = 1_000;
+    const now = 1_000;
     const store = new MemoryOAuthNonceStore({ now: () => now });
 
     expect(await store.reserve("n1", 10_000)).toBe(true);

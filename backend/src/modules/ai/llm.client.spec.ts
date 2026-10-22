@@ -57,6 +57,23 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe("LlmClient — cloud runtime refusal", () => {
+  it("does not call a hosted OpenAI endpoint", async () => {
+    const fetchSpy = vi.fn();
+    globalThis.fetch = fetchSpy as unknown as typeof fetch;
+
+    const client = new LlmClient(fakeConfig({ LLM_BASE_URL: "https://api.openai.com/v1" }));
+    const probe = await client.probe();
+    expect(probe.available).toBe(false);
+    expect(probe.detail).toMatch(/cloud API/i);
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    await expect(client.chat({ messages: [{ role: "user", content: "oi" }] })).rejects.toBeInstanceOf(
+      AppError,
+    );
+  });
+});
+
 describe("LlmClient — disabled mode", () => {
   it("reports probe as unavailable without touching the network", async () => {
     const fetchSpy = vi.fn();

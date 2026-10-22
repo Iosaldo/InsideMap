@@ -47,6 +47,13 @@ describe("GET /ai/health", () => {
         "listRecentEvents",
       ]),
     );
+    expect(response.body.data.governance).toMatchObject({
+      piiRedaction: true,
+      blockInjection: true,
+      langfuse: false,
+      scheduler: false,
+    });
+    expect(response.body.data.governance.transparencyNotice).toMatch(/sistema de IA/i);
   });
 
   it("requires authentication", async () => {

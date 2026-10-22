@@ -79,6 +79,7 @@ describe("concurrent logins", () => {
     };
 
     // Machine-readable line the reporter and the write-up both scrape.
+    // eslint-disable-next-line no-console -- scraped by the load-test reporter
     console.log(`LOGIN_LOAD_REPORT ${JSON.stringify(report)}`);
 
     expect(report.failed).toBe(0);

@@ -2,6 +2,7 @@ import { Injectable, Logger } from "@nestjs/common";
 
 import { AppError } from "../../common/errors/app-error";
 import { AppConfigService } from "../../config/config.service";
+import { assertLocalLlmRuntimeUrl } from "./governance/runtime-policy";
 
 /**
  * Provider-agnostic client for an OpenAI-compatible `chat/completions` endpoint.
@@ -117,6 +118,11 @@ export class LlmClient {
         baseUrl: this.baseUrl,
         detail: "LLM_ENABLED is false",
       };
+    }
+
+    const cloud = this.cloudRuntimeDetail();
+    if (cloud) {
+      return { available: false, model: this.model, baseUrl: this.baseUrl, detail: cloud };
     }
 
     try {
@@ -267,6 +273,20 @@ export class LlmClient {
       throw AppError.dependencyUnavailable(
         "Local AI is disabled. Set LLM_ENABLED=true and point LLM_BASE_URL at a running Ollama/vLLM.",
       );
+    }
+    this.assertLocalRuntime();
+  }
+
+  private assertLocalRuntime(): void {
+    assertLocalLlmRuntimeUrl(this.baseUrl);
+  }
+
+  private cloudRuntimeDetail(): string | undefined {
+    try {
+      this.assertLocalRuntime();
+      return undefined;
+    } catch (error) {
+      return error instanceof AppError ? (error.detail ?? error.message) : String(error);
     }
   }
 

@@ -164,6 +164,7 @@ model Organization {
   settings        OrganizationSettings?
   ragDocuments    RagDocumentSource[]
   mlPredictions   MlPrediction[]
+  aiInteractions  AiInteraction[]
 
   @@map("organizations")
 }
@@ -1622,4 +1623,38 @@ model MlPrediction {
   /// For listing recent predictions in the UI.
   @@index([organizationId, createdAt(sort: Desc)], map: "ml_predictions_recent")
   @@map("ml_predictions")
+}
+
+/// Structured AI interaction log (Phase 5).
+///
+/// Append-only from the application. Retention is a dedicated sweep
+/// (`AI_INTERACTION_RETENTION_DAYS`) so prompts/traces can be shorter-lived
+/// than the operator audit trail without a human deleting rows. The raw
+/// prompt is never stored: `promptHash` plus a PII-redacted preview.
+model AiInteraction {
+  id               String   @id
+  organizationId   String
+  actorUserId      String?
+  actorApiKeyId    String?
+  surface          String
+  action           String
+  model            String?
+  promptHash       String
+  promptPreview    String?  @db.Text
+  toolsCalled      String[] @default([])
+  outcome          String
+  latencyMs        Int
+  promptTokens     Int?
+  completionTokens Int?
+  injectionFlags   String[] @default([])
+  piiEntityTypes   String[] @default([])
+  requestId        String?
+  metadata         Json     @default("{}")
+  occurredAt       BigInt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, occurredAt(sort: Desc)], map: "ai_interactions_org_recent")
+  @@index([occurredAt], map: "ai_interactions_retention")
+  @@map("ai_interactions")
 }

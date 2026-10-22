@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Post, Req, Res } from "@nestjs/common";
+import { Body, Controller, Get, HttpCode, Post, Req, Res, UseGuards } from "@nestjs/common";
 import { ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import type { Response } from "express";
 import { z } from "zod";
@@ -8,6 +8,7 @@ import { success, type SuccessEnvelope } from "../../common/http/envelope";
 import { RequireScopes } from "../auth/decorators";
 import { Tenant, type AuthenticatedRequest, type TenantContext } from "../auth/tenant-context";
 import { AiService } from "./ai.service";
+import { AiRateLimitGuard } from "./governance/ai-rate-limit.guard";
 
 /**
  * HTTP surface for the local AI assistant.
@@ -59,6 +60,7 @@ export class AiController {
 
   @Post("chat")
   @HttpCode(200)
+  @UseGuards(AiRateLimitGuard)
   @RequireScopes("signals:read", "processes:read", "events:read")
   @ApiOperation({
     summary: "Streaming AI chat with tool-calling",

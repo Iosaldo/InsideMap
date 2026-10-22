@@ -2,6 +2,7 @@ import { Injectable, Logger } from "@nestjs/common";
 
 import { AppError } from "../../../common/errors/app-error";
 import { AppConfigService } from "../../../config/config.service";
+import { assertLocalLlmRuntimeUrl } from "../governance/runtime-policy";
 
 /**
  * Thin client for the `/v1/embeddings` endpoint of the local OpenAI-compatible
@@ -104,6 +105,17 @@ export class EmbeddingsClient {
     }
 
     try {
+      assertLocalLlmRuntimeUrl(this.baseUrl);
+    } catch (error) {
+      return {
+        available: false,
+        model: this.model,
+        dim: this.expectedDim,
+        detail: error instanceof AppError ? (error.detail ?? error.message) : String(error),
+      };
+    }
+
+    try {
       // One tiny input through the actual embedding path — any lighter check
       // (e.g. GET /v1/models) can report success while the model itself has
       // not been pulled yet, which is the exact "silent half-configured"
@@ -127,6 +139,7 @@ export class EmbeddingsClient {
         "RAG is disabled. Set RAG_ENABLED=true and ensure EMBEDDING_MODEL is pulled on the LLM runtime.",
       );
     }
+    assertLocalLlmRuntimeUrl(this.baseUrl);
   }
 
   private async callRuntime(

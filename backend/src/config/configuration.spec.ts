@@ -87,5 +87,13 @@ describe("loadConfiguration", () => {
     expect(config.EVENT_STREAM_VISIBILITY_TIMEOUT_MS).toBe(120_000);
     expect(config.OUTBOUND_TIMEOUT_MS).toBe(5_000);
     expect(config.OUTBOUND_MAX_IN_FLIGHT).toBe(4);
+    expect(config.LLM_ENABLED).toBe(false);
+    expect(config.RAG_ENABLED).toBe(false);
+    expect(config.ML_ENABLED).toBe(false);
+    expect(config.LANGFUSE_ENABLED).toBe(false);
+    expect(config.AI_SCHEDULER_ENABLED).toBe(false);
+    expect(config.AI_PII_REDACTION_ENABLED).toBe(true);
+    expect(config.AI_BLOCK_INJECTION).toBe(true);
+    expect(config.AI_RATE_LIMIT_PER_MINUTE).toBe(20);
   });
 });

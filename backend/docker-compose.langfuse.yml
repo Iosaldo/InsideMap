@@ -1,0 +1,32 @@
+# Overlay opcional — Langfuse self-hosted para a Fase 5.
+#
+# Não entra no `docker compose up` normal. Arranque:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.langfuse.yml --profile ai-obs up
+#
+# Depois, na API:
+#
+#   LANGFUSE_ENABLED=true
+#   LANGFUSE_BASE_URL=http://langfuse:3000
+#   LANGFUSE_PUBLIC_KEY=...
+#   LANGFUSE_SECRET_KEY=...
+#
+# Langfuse Cloud (cloud.langfuse.com) é recusado pelo cliente. Este ficheiro
+# usa a imagem oficial contra o Postgres já existente do stack.
+
+services:
+  langfuse:
+    image: langfuse/langfuse:2
+    profiles: ["ai-obs"]
+    ports:
+      - "3001:3000"
+    environment:
+      DATABASE_URL: postgresql://insightos:insightos@postgres:5432/insightos?schema=langfuse
+      NEXTAUTH_URL: http://localhost:3001
+      NEXTAUTH_SECRET: local-development-only-langfuse-nextauth
+      SALT: local-development-only-langfuse-salt
+      TELEMETRY_ENABLED: "false"
+      LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
+    depends_on:
+      postgres:
+        condition: service_healthy

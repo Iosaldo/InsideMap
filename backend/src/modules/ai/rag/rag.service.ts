@@ -11,6 +11,7 @@ import {
   type RagSearchHit,
 } from "../../../ports";
 import { EmbeddingsClient } from "./embeddings.client";
+import { redactPiiIfEnabled } from "../governance/pii";
 import { chunkText, contentHash, normaliseContent } from "./text";
 
 /**
@@ -102,7 +103,11 @@ export class RagService {
   async ingest(input: IngestionInput): Promise<IngestionOutcome> {
     this.ensureEnabled();
 
-    const normalised = normaliseContent(input.content);
+    const redacted = redactPiiIfEnabled(
+      input.content,
+      this.config.get("AI_PII_REDACTION_ENABLED"),
+    );
+    const normalised = normaliseContent(redacted.text);
     if (normalised.length === 0) {
       throw AppError.validation(
         "Document is empty after normalisation",
@@ -241,7 +246,10 @@ export class RagService {
   ): Promise<SearchOutcome> {
     this.ensureEnabled();
 
-    const trimmed = text.trim();
+    const trimmed = redactPiiIfEnabled(
+      text.trim(),
+      this.config.get("AI_PII_REDACTION_ENABLED"),
+    ).text.trim();
     if (trimmed.length === 0) {
       throw AppError.validation("Search query is empty");
     }

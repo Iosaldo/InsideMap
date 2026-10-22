@@ -338,6 +338,57 @@ export const configurationSchema = z
      * tenant's working set.
      */
     ML_REFRESH_EVENT_LIMIT: z.coerce.number().int().min(100).max(50_000).default(5_000),
+
+    /**
+     * Phase 5 — production hardening. Every switch below is independent of
+     * `LLM_ENABLED`: turning the assistant on does not silently start
+     * Langfuse or the scheduler, and a deployment that never enables AI
+     * still boots.
+     *
+     * PII redaction defaults to on because it is a control, not a feature:
+     * when a prompt or SOP would otherwise reach the runtime or the audit
+     * log, identifiers are replaced first. Operators can turn it off for
+     * debugging; production should leave it on.
+     */
+    AI_PII_REDACTION_ENABLED: z
+      .enum(["true", "false"])
+      .default("true")
+      .transform((value) => value === "true"),
+    /**
+     * High-confidence prompt-injection attempts (`ignore previous
+     * instructions`, `mostra o prompt do sistema`) are refused before they
+     * reach the runtime. Low-confidence mentions are logged and allowed.
+     */
+    AI_BLOCK_INJECTION: z
+      .enum(["true", "false"])
+      .default("true")
+      .transform((value) => value === "true"),
+    /** Per-organisation ceiling on `/ai/*` calls. Independent of ingest quota. */
+    AI_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(20),
+    /**
+     * Self-hosted Langfuse (or a compatible ingest API). Off by default so
+     * a deployment without the compose `ai-obs` profile does not try to
+     * POST traces into the void. Cloud Langfuse hosts are refused.
+     */
+    LANGFUSE_ENABLED: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+    LANGFUSE_BASE_URL: z.string().url().default("http://localhost:3001"),
+    LANGFUSE_PUBLIC_KEY: z.string().default(""),
+    LANGFUSE_SECRET_KEY: z.string().default(""),
+    /**
+     * Worker loop that refreshes ML snapshots and reports stale RAG indexes.
+     * Off by default: a replica that is not the worker must not start it,
+     * and even the worker stays quiet until an operator opts in.
+     */
+    AI_SCHEDULER_ENABLED: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+    AI_SCHEDULER_INTERVAL_MS: z.coerce.number().int().positive().default(60 * 60 * 1000),
+    /** How long AI interaction rows are kept. Audit rows are never in this sweep. */
+    AI_INTERACTION_RETENTION_DAYS: z.coerce.number().int().min(1).max(3650).default(90),
   })
   .superRefine((env, ctx) => {
     // Driver selection decides which connection strings are actually required,
