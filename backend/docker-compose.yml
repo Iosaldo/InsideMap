@@ -8,7 +8,12 @@ name: insightos
 
 services:
   postgres:
-    image: postgres:17-alpine
+    # pgvector/pgvector ships Postgres 17 with the pgvector extension already
+    # installed in the image, so the first-run migration can run
+    # `CREATE EXTENSION vector` without a sidecar install step. The data
+    # format is identical to upstream Postgres, so an existing volume from
+    # `postgres:17-alpine` keeps working after switching to this image.
+    image: pgvector/pgvector:pg17
     environment:
       POSTGRES_USER: insightos
       POSTGRES_PASSWORD: insightos
@@ -79,6 +84,31 @@ services:
       timeout: 5s
       retries: 30
 
+  # Phase 3 — predictive ML micro-service.
+  #
+  # Python/FastAPI, PM4Py-lite + LightGBM + statsmodels + scikit-learn.
+  # Reachable only on the compose internal network; the api service calls it
+  # via `http://ml-service:8000`. Model artefacts persist in `ml-models`
+  # between restarts so a retrain is not required on every boot.
+  ml-service:
+    build:
+      context: ./ml-service
+    profiles: ["ai"]
+    ports:
+      # Exposed on the host only for local inspection via curl/httpie;
+      # production should drop this and rely on the internal network.
+      - "8000:8000"
+    environment:
+      ML_API_KEY: ${ML_API_KEY:-}
+      ML_MODEL_STORE: /var/lib/insidemap-ml
+    volumes:
+      - ml-models:/var/lib/insidemap-ml
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as r; r.urlopen('http://localhost:8000/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
+
   # Pulls the configured chat and embedding models once the server is up, then
   # exits. Separate from the server itself so a restart of Ollama does not
   # re-download gigabytes. Both tags are overridable from the host environment.
@@ -129,6 +159,16 @@ services:
       LLM_BASE_URL: http://ollama:11434/v1
       LLM_MODEL: ${LLM_MODEL:-qwen2.5:7b-instruct}
       LLM_API_KEY: local
+      # Phase 2 (RAG). Disabled by default: Phase 1 chat works without this.
+      # The embedding model is pulled by `ollama-pull`.
+      RAG_ENABLED: ${RAG_ENABLED:-false}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-bge-m3}
+      EMBEDDING_DIM: ${EMBEDDING_DIM:-1024}
+      # Phase 3. Disabled by default: the api service still boots end-to-end
+      # when the ml-service container is not running under the 'ai' profile.
+      ML_ENABLED: ${ML_ENABLED:-false}
+      ML_BASE_URL: http://ml-service:8000
+      ML_API_KEY: ${ML_API_KEY:-}
     ports:
       - "4000:4000"
     depends_on:
@@ -165,3 +205,4 @@ volumes:
   postgres-data:
   redis-data:
   ollama-data:
+  ml-models:

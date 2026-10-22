@@ -28,6 +28,8 @@ import {
   MemorySessionRepository,
   MemorySignalRepository,
   MemoryUserRepository,
+  MemoryRagDocumentRepository,
+  MemoryMlPredictionRepository,
 } from "./memory/memory.adapters";
 import {
   PrismaAccountRepository,
@@ -55,6 +57,8 @@ import {
   PrismaSessionRepository,
   PrismaSignalRepository,
   PrismaUserRepository,
+  PrismaRagDocumentRepository,
+  PrismaMlPredictionRepository,
 } from "./prisma/prisma.adapters";
 import { PrismaService, createRlsPrisma } from "./prisma/prisma.service";
 import { RedisEventStream } from "./redis/redis-event-stream";
@@ -99,6 +103,8 @@ import {
   SESSION_REPOSITORY,
   SIGNAL_REPOSITORY,
   USER_REPOSITORY,
+  RAG_DOCUMENT_REPOSITORY,
+  ML_PREDICTION_REPOSITORY,
   RATE_LIMITER,
   OAUTH_NONCE_STORE,
   BILLING_STORE,
@@ -148,6 +154,8 @@ function persistenceProviders(config: AppConfigService): Provider[] {
       MemoryPasswordResetRepository,
   MemorySettingsRepository,
       MemoryWebhookRepository,
+      MemoryRagDocumentRepository,
+      MemoryMlPredictionRepository,
       { provide: EVENT_REPOSITORY, useExisting: MemoryEventRepository },
       { provide: SIGNAL_REPOSITORY, useExisting: MemorySignalRepository },
       { provide: BASELINE_STORE, useExisting: MemoryBaselineStore },
@@ -179,6 +187,8 @@ function persistenceProviders(config: AppConfigService): Provider[] {
       { provide: MFA_BACKUP_CODE_REPOSITORY, useExisting: MemoryMfaBackupCodeRepository },
       { provide: FEDERATED_ACCOUNT_REPOSITORY, useExisting: MemoryFederatedAccountRepository },
       { provide: SETTINGS_REPOSITORY, useExisting: MemorySettingsRepository },
+      { provide: RAG_DOCUMENT_REPOSITORY, useExisting: MemoryRagDocumentRepository },
+      { provide: ML_PREDICTION_REPOSITORY, useExisting: MemoryMlPredictionRepository },
       MemoryBillingStore,
       { provide: BILLING_STORE, useExisting: MemoryBillingStore },
     ];
@@ -211,6 +221,8 @@ function persistenceProviders(config: AppConfigService): Provider[] {
     PrismaPasswordResetRepository,
   PrismaSettingsRepository,
     PrismaWebhookRepository,
+    PrismaRagDocumentRepository,
+    PrismaMlPredictionRepository,
     { provide: EVENT_REPOSITORY, useExisting: PrismaEventRepository },
     { provide: SIGNAL_REPOSITORY, useExisting: PrismaSignalRepository },
     { provide: BASELINE_STORE, useExisting: PrismaBaselineStore },
@@ -242,6 +254,8 @@ function persistenceProviders(config: AppConfigService): Provider[] {
     { provide: MFA_BACKUP_CODE_REPOSITORY, useExisting: PrismaMfaBackupCodeRepository },
     { provide: FEDERATED_ACCOUNT_REPOSITORY, useExisting: PrismaFederatedAccountRepository },
     { provide: SETTINGS_REPOSITORY, useExisting: PrismaSettingsRepository },
+    { provide: RAG_DOCUMENT_REPOSITORY, useExisting: PrismaRagDocumentRepository },
+    { provide: ML_PREDICTION_REPOSITORY, useExisting: PrismaMlPredictionRepository },
     PrismaBillingStore,
     { provide: BILLING_STORE, useExisting: PrismaBillingStore },
   ];
@@ -353,6 +367,8 @@ export class InfrastructureModule {
         MFA_BACKUP_CODE_REPOSITORY,
         FEDERATED_ACCOUNT_REPOSITORY,
         SETTINGS_REPOSITORY,
+        RAG_DOCUMENT_REPOSITORY,
+        ML_PREDICTION_REPOSITORY,
         BILLING_STORE,
         BILLING_PROVIDER,
         EVENT_STREAM,
