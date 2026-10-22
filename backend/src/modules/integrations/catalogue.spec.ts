@@ -1,3 +1,5 @@
+import { describe, expect, it } from "vitest";
+
 import { CATALOGUE } from "./catalogue";
 
 describe("catalogue operator docs", () => {

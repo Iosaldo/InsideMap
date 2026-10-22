@@ -70,6 +70,8 @@ import { OverviewService } from "./modules/overview/overview.service";
 import { AiController } from "./modules/ai/ai.controller";
 import { AiService } from "./modules/ai/ai.service";
 import { AiToolsService } from "./modules/ai/ai.tools";
+import { McpController } from "./modules/ai/mcp/mcp.controller";
+import { McpService } from "./modules/ai/mcp/mcp.service";
 import { LlmClient } from "./modules/ai/llm.client";
 import { EmbeddingsClient } from "./modules/ai/rag/embeddings.client";
 import { RagController } from "./modules/ai/rag/rag.controller";
@@ -241,6 +243,7 @@ export class AppModule implements NestModule {
         OrganizationController,
         NotificationsController,
         AiController,
+        McpController,
         RagController,
         MlController,
       ],
@@ -284,6 +287,7 @@ export class AppModule implements NestModule {
         MlService,
         AiToolsService,
         AiService,
+        McpService,
         {
           // A factory, because the registry takes its provider list as a
           // constructor argument with a default — which Nest's DI would otherwise

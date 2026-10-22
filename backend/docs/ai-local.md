@@ -298,9 +298,10 @@ a reindexar** toda a base.
 - **Fase 3** — Camada preditiva: micro-serviço Python (FastAPI) com PM4Py,
   LightGBM, StatsForecast e PyOD. Resultados expostos como novas ferramentas
   (`getCaseRisk`, `getConformanceReport`).
-- **Fase 4** — Agente completo + servidor MCP: expor o InsideMap como
-  servidor Model Context Protocol para reutilizar as ferramentas noutros
-  clientes.
+- **Fase 4** — Servidor MCP em `POST /api/v1/ai/mcp`. Os mesmos tools de
+  leitura do assistente ficam disponíveis a outros clientes por JSON-RPC.
+  Guia: [`ai-mcp.md`](./ai-mcp.md). O treino assíncrono, o PM4Py e o SHAP
+  continuam no roadmap da camada preditiva.
 - **Fase 5** — Produção: migrar o runtime para vLLM, adicionar Langfuse para
   observabilidade e `promptfoo` em CI. Fecho da DPIA.
 - **Fase 6** — Otimização: fine-tuning QLoRA de modelos pequenos para
