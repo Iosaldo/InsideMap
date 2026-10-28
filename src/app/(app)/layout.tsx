@@ -1,5 +1,11 @@
+import type { Metadata } from "next";
+
 import { AppShell } from "@/components/layout/app-shell";
 import { requireSession } from "@/lib/auth/server";
+
+export const metadata: Metadata = {
+  robots: { index: false, follow: false },
+};
 
 /**
  * The console shell, and the second of the two route checks.

@@ -25,6 +25,7 @@ function redirectToSignIn(): void {
   if (path === "/login" || path.startsWith("/login/")) return;
   if (path === "/signup" || path.startsWith("/signup/")) return;
   if (path === "/verify-email" || path.startsWith("/verify-email/")) return;
+  if (path === "/forgot-password" || path === "/reset-password") return;
 
   const next = `${path}${window.location.search}`;
   window.location.replace(`/login?next=${encodeURIComponent(next)}`);

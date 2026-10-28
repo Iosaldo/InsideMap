@@ -105,6 +105,9 @@ export async function http<T>(path: string, init?: RequestInit): Promise<T> {
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       ...init,
+      // Tenant-scoped. A cached GET served to the next person on the same
+      // browser profile is how one session's dashboard becomes another's.
+      cache: "no-store",
       headers: {
         "Content-Type": "application/json",
         ...init?.headers,
