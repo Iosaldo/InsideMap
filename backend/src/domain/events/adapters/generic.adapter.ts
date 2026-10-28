@@ -35,8 +35,8 @@ export const genericEventSchema = z
     severity: z.enum(["info", "notice", "warning", "error"]).optional(),
     durationMs: z.number().finite().nonnegative().max(86_400_000).nullish(),
     message: z.string().max(2048).optional(),
-    payload: z.record(z.unknown()).default({}),
-    metadata: z.record(z.unknown()).default({}),
+    payload: z.record(z.string(), z.unknown()).default({}),
+    metadata: z.record(z.string(), z.unknown()).default({}),
   })
   .strict();
 
