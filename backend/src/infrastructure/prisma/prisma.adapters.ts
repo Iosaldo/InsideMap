@@ -3862,3 +3862,515 @@ function toSettingsRecord(row: {
     updatedAt: row.updatedAt.getTime(),
   };
 }
+
+/**
+ * RAG document repository backed by pgvector.
+ *
+ * All embedding writes and all retrieval queries go through raw SQL — the
+ * Prisma client has no first-class type for `vector`, and the HNSW index is
+ * only exercised when the query uses the `<=>` operator the extension
+ * provides. Non-vector fields (title, status, metadata) still use the typed
+ * Prisma client so joins stay cheap and the schema is the single source of
+ * truth for the column list.
+ *
+ * The hybrid retrieval query combines cosine similarity with a normalised
+ * `ts_rank_cd` score in a single CTE pass, filters by tenant before the HNSW
+ * probe and before the GIN probe, and returns at most `topK` rows ordered by
+ * the weighted sum. No row ever leaves the database without the tenant
+ * predicate, so a bug in application code cannot leak a chunk from another
+ * organisation into an answer.
+ */
+@Injectable()
+export class PrismaRagDocumentRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async upsertSource(draft: {
+    id: string;
+    organizationId: string;
+    title: string;
+    mimeType: string;
+    byteSize: number;
+    sourceUri: string | null;
+    contentHash: string;
+    embeddingModel: string;
+    embeddingDim: number;
+    tags: string[];
+  }): Promise<{
+    document: RagSourceRow;
+    created: boolean;
+  }> {
+    // Natural idempotency: on conflict with (organizationId, contentHash) the
+    // existing row is returned. `updatedAt` is explicitly set so Prisma does
+    // not treat the no-op update as a value-less write.
+    const existing = await this.prisma.ragDocumentSource.findUnique({
+      where: {
+        organizationId_contentHash: {
+          organizationId: draft.organizationId,
+          contentHash: draft.contentHash,
+        },
+      },
+    });
+
+    if (existing) {
+      return { document: toSourceRow(existing), created: false };
+    }
+
+    const created = await this.prisma.ragDocumentSource.create({
+      data: {
+        id: draft.id,
+        organizationId: draft.organizationId,
+        title: draft.title,
+        mimeType: draft.mimeType,
+        byteSize: draft.byteSize,
+        sourceUri: draft.sourceUri,
+        contentHash: draft.contentHash,
+        embeddingModel: draft.embeddingModel,
+        embeddingDim: draft.embeddingDim,
+        tags: draft.tags,
+        updatedAt: new Date(),
+      },
+    });
+
+    return { document: toSourceRow(created), created: true };
+  }
+
+  async markStatus(
+    organizationId: string,
+    documentId: string,
+    status: RagSourceRow["status"],
+    statusDetail?: string,
+  ): Promise<void> {
+    const now = new Date();
+    await this.prisma.ragDocumentSource.updateMany({
+      where: { id: documentId, organizationId },
+      data: {
+        status: STATUS_TO_DB[status],
+        statusDetail: statusDetail ?? null,
+        updatedAt: now,
+        ...(status === "ready" ? { indexedAt: BigInt(now.getTime()) } : {}),
+      },
+    });
+  }
+
+  async replaceChunks(
+    organizationId: string,
+    documentId: string,
+    chunks: readonly {
+      id: string;
+      documentId: string;
+      organizationId: string;
+      chunkIndex: number;
+      content: string;
+      tokenCount: number | null;
+      embedding: readonly number[];
+      embeddingModel: string;
+      metadata: Record<string, unknown>;
+    }[],
+  ): Promise<void> {
+    // One transaction: delete the previous chunks and insert the new ones
+    // atomically, so a crash halfway through does not leave a document
+    // partially indexed and retrieval visible to the operator.
+    await this.prisma.$transaction(async (tx) => {
+      await tx.ragDocumentChunk.deleteMany({ where: { documentId, organizationId } });
+
+      for (const chunk of chunks) {
+        // Prisma cannot bind a `vector` literal, so we build the column list
+        // by hand and pass the embedding as a Postgres array literal. The
+        // dimension is enforced by the column type, so a mis-sized vector
+        // throws here with a legible error rather than silently truncating.
+        const literal = toVectorLiteral(chunk.embedding);
+        await tx.$executeRaw`
+          INSERT INTO "rag_document_chunks" (
+            "id", "documentId", "organizationId", "chunkIndex", "content",
+            "tokenCount", "embedding", "embeddingModel", "metadata", "createdAt"
+          )
+          VALUES (
+            ${chunk.id},
+            ${chunk.documentId},
+            ${chunk.organizationId},
+            ${chunk.chunkIndex},
+            ${chunk.content},
+            ${chunk.tokenCount},
+            ${literal}::vector,
+            ${chunk.embeddingModel},
+            ${chunk.metadata as unknown as Prisma.InputJsonValue}::jsonb,
+            CURRENT_TIMESTAMP
+          )
+        `;
+      }
+
+      // Lift the model summary onto the source row. All chunks in one call
+      // share one model (the service enforces this), so the "representative"
+      // first chunk is the honest source for the UI column.
+      const representative = chunks[0];
+      await tx.ragDocumentSource.updateMany({
+        where: { id: documentId, organizationId },
+        data: {
+          chunkCount: chunks.length,
+          updatedAt: new Date(),
+          ...(representative
+            ? { embeddingModel: representative.embeddingModel }
+            : {}),
+        },
+      });
+    });
+  }
+
+  async find(organizationId: string, id: string): Promise<RagSourceRow | null> {
+    const row = await this.prisma.ragDocumentSource.findFirst({ where: { id, organizationId } });
+    return row ? toSourceRow(row) : null;
+  }
+
+  async list(query: { organizationId: string; limit: number }): Promise<RagSourceRow[]> {
+    const rows = await this.prisma.ragDocumentSource.findMany({
+      where: { organizationId: query.organizationId },
+      orderBy: { createdAt: "desc" },
+      take: query.limit,
+    });
+    return rows.map(toSourceRow);
+  }
+
+  async delete(organizationId: string, id: string): Promise<boolean> {
+    // deleteMany returns a count, which is the honest way to answer "did
+    // anything happen" without round-tripping through a prior find — and
+    // avoids a 404 thrown as an exception that the service layer would just
+    // translate back into a boolean.
+    const result = await this.prisma.ragDocumentSource.deleteMany({
+      where: { id, organizationId },
+    });
+    return result.count > 0;
+  }
+
+  async search(query: {
+    organizationId: string;
+    embedding: readonly number[];
+    text: string;
+    embeddingModel: string;
+    topK: number;
+    vectorWeight: number;
+  }): Promise<Array<{
+    chunkId: string;
+    documentId: string;
+    title: string;
+    chunkIndex: number;
+    content: string;
+    tags: string[];
+    vectorScore: number;
+    lexicalScore: number;
+    score: number;
+    metadata: Record<string, unknown>;
+  }>> {
+    const vectorLiteral = toVectorLiteral(query.embedding);
+    const vectorWeight = Math.max(0, Math.min(1, query.vectorWeight));
+    const lexicalWeight = 1 - vectorWeight;
+
+    // The CTE computes raw scores for every candidate chunk that matches the
+    // tenant + model predicate; the outer SELECT normalises each half into
+    // [0, 1] and combines them with the configured weights. ts_rank_cd is
+    // bounded in theory but unbounded in practice, so it is clamped and
+    // divided by a reference value — anything above 1 saturates. The vector
+    // half comes from `<=>` which returns distance in [0, 2]; we convert to
+    // similarity in [0, 1] by `1 - distance/2`.
+    const rows = await this.prisma.$queryRaw<Array<{
+      chunkId: string;
+      documentId: string;
+      title: string;
+      chunkIndex: number;
+      content: string;
+      tags: string[];
+      vectorScore: number;
+      lexicalScore: number;
+      score: number;
+      metadata: Prisma.JsonValue;
+    }>>`
+      WITH candidates AS (
+        SELECT
+          c."id"             AS "chunkId",
+          c."documentId"     AS "documentId",
+          s."title"          AS "title",
+          c."chunkIndex"     AS "chunkIndex",
+          c."content"        AS "content",
+          s."tags"           AS "tags",
+          c."metadata"       AS "metadata",
+          1 - (c."embedding" <=> ${vectorLiteral}::vector) / 2             AS "vectorScore",
+          COALESCE(
+            LEAST(
+              ts_rank_cd(c."tsv", plainto_tsquery('simple', ${query.text})) / 0.3,
+              1.0
+            ),
+            0
+          )                                                                 AS "lexicalScore"
+        FROM "rag_document_chunks" c
+        JOIN "rag_document_sources" s ON s."id" = c."documentId"
+        WHERE c."organizationId" = ${query.organizationId}
+          AND c."embeddingModel" = ${query.embeddingModel}
+          AND c."embedding" IS NOT NULL
+      )
+      SELECT
+        "chunkId",
+        "documentId",
+        "title",
+        "chunkIndex",
+        "content",
+        "tags",
+        "metadata",
+        "vectorScore",
+        "lexicalScore",
+        "vectorScore" * ${vectorWeight}::float8 + "lexicalScore" * ${lexicalWeight}::float8 AS "score"
+      FROM candidates
+      ORDER BY "score" DESC
+      LIMIT ${query.topK}
+    `;
+
+    return rows.map((row) => ({
+      chunkId: row.chunkId,
+      documentId: row.documentId,
+      title: row.title,
+      chunkIndex: row.chunkIndex,
+      content: row.content,
+      tags: row.tags ?? [],
+      vectorScore: Number(row.vectorScore),
+      lexicalScore: Number(row.lexicalScore),
+      score: Number(row.score),
+      metadata: (row.metadata ?? {}) as Record<string, unknown>,
+    }));
+  }
+}
+
+/** Public shape of a source row, independent of the Prisma-generated type. */
+export interface RagSourceRow {
+  id: string;
+  organizationId: string;
+  title: string;
+  mimeType: string;
+  byteSize: number;
+  sourceUri: string | null;
+  contentHash: string;
+  chunkCount: number;
+  embeddingModel: string;
+  embeddingDim: number;
+  status: "pending" | "processing" | "ready" | "failed";
+  statusDetail: string | null;
+  tags: string[];
+  createdAt: number;
+  updatedAt: number;
+  indexedAt: number | null;
+}
+
+const STATUS_FROM_DB: Record<string, RagSourceRow["status"]> = {
+  PENDING: "pending",
+  PROCESSING: "processing",
+  READY: "ready",
+  FAILED: "failed",
+};
+
+const STATUS_TO_DB: Record<RagSourceRow["status"], "PENDING" | "PROCESSING" | "READY" | "FAILED"> = {
+  pending: "PENDING",
+  processing: "PROCESSING",
+  ready: "READY",
+  failed: "FAILED",
+};
+
+function toSourceRow(row: {
+  id: string;
+  organizationId: string;
+  title: string;
+  mimeType: string;
+  byteSize: number;
+  sourceUri: string | null;
+  contentHash: string;
+  chunkCount: number;
+  embeddingModel: string;
+  embeddingDim: number;
+  status: string;
+  statusDetail: string | null;
+  tags: string[];
+  createdAt: Date;
+  updatedAt: Date;
+  indexedAt: bigint | null;
+}): RagSourceRow {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    title: row.title,
+    mimeType: row.mimeType,
+    byteSize: row.byteSize,
+    sourceUri: row.sourceUri,
+    contentHash: row.contentHash,
+    chunkCount: row.chunkCount,
+    embeddingModel: row.embeddingModel,
+    embeddingDim: row.embeddingDim,
+    status: STATUS_FROM_DB[row.status] ?? "pending",
+    statusDetail: row.statusDetail,
+    tags: row.tags ?? [],
+    createdAt: row.createdAt.getTime(),
+    updatedAt: row.updatedAt.getTime(),
+    indexedAt: row.indexedAt === null ? null : Number(row.indexedAt),
+  };
+}
+
+/**
+ * Serialises a vector into the literal pgvector accepts: `'[0.1,0.2,...]'`.
+ *
+ * NaN and Infinity are rejected rather than being stringified: both would
+ * cause the pgvector cast to fail at insert time with a less helpful error
+ * than refusing them here.
+ */
+function toVectorLiteral(embedding: readonly number[]): string {
+  const parts: string[] = [];
+  for (let i = 0; i < embedding.length; i += 1) {
+    const value = embedding[i]!;
+    if (!Number.isFinite(value)) {
+      throw new Error(`Embedding contains non-finite value at index ${i}`);
+    }
+    parts.push(value.toString());
+  }
+  return `[${parts.join(",")}]`;
+}
+
+/**
+ * ML prediction cache backed by Postgres.
+ *
+ * Thin wrapper around Prisma — all the storage decisions live in the
+ * schema and the migration (payload as JSONB, denormalised metadata
+ * columns for cheap filtering, enum for kinds). The adapter translates
+ * between the TS domain shape (lowercase kind strings matching the Node
+ * convention everywhere else) and the Prisma enum (SCREAMING_CASE,
+ * matching the convention in this file).
+ */
+
+type PrismaMlKind = "SLA_RISK" | "ANOMALY_SERIES" | "FORECAST" | "CONFORMANCE";
+type TsMlKind = "sla-risk" | "anomaly-series" | "forecast" | "conformance";
+
+const ML_KIND_TO_DB: Record<TsMlKind, PrismaMlKind> = {
+  "sla-risk": "SLA_RISK",
+  "anomaly-series": "ANOMALY_SERIES",
+  forecast: "FORECAST",
+  conformance: "CONFORMANCE",
+};
+
+const ML_KIND_FROM_DB: Record<PrismaMlKind, TsMlKind> = {
+  SLA_RISK: "sla-risk",
+  ANOMALY_SERIES: "anomaly-series",
+  FORECAST: "forecast",
+  CONFORMANCE: "conformance",
+};
+
+export interface PrismaMlPredictionRow {
+  id: string;
+  organizationId: string;
+  processId: string | null;
+  kind: TsMlKind;
+  computedAt: number;
+  payload: Record<string, unknown>;
+  modelName: string;
+  modelVersion: string;
+  modelFramework: string;
+  dataFingerprint: string;
+  summary: string;
+  createdAt: number;
+}
+
+@Injectable()
+export class PrismaMlPredictionRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async insert(draft: {
+    id: string;
+    organizationId: string;
+    processId: string | null;
+    kind: TsMlKind;
+    computedAt: number;
+    payload: Record<string, unknown>;
+    modelName: string;
+    modelVersion: string;
+    modelFramework: string;
+    dataFingerprint: string;
+    summary: string;
+  }): Promise<PrismaMlPredictionRow> {
+    const row = await this.prisma.mlPrediction.create({
+      data: {
+        id: draft.id,
+        organizationId: draft.organizationId,
+        processId: draft.processId,
+        kind: ML_KIND_TO_DB[draft.kind],
+        computedAt: BigInt(draft.computedAt),
+        payload: draft.payload as unknown as Prisma.InputJsonValue,
+        modelName: draft.modelName,
+        modelVersion: draft.modelVersion,
+        modelFramework: draft.modelFramework,
+        dataFingerprint: draft.dataFingerprint,
+        summary: draft.summary,
+      },
+    });
+    return toMlRow(row);
+  }
+
+  async latest(
+    organizationId: string,
+    kind: TsMlKind,
+    processId?: string | null,
+  ): Promise<PrismaMlPredictionRow | null> {
+    const row = await this.prisma.mlPrediction.findFirst({
+      where: {
+        organizationId,
+        kind: ML_KIND_TO_DB[kind],
+        // Explicit undefined → ignore the filter. Null → match rows whose
+        // processId is itself null. Same semantics as the memory adapter.
+        ...(processId !== undefined ? { processId: processId ?? null } : {}),
+      },
+      orderBy: { computedAt: "desc" },
+    });
+    return row ? toMlRow(row) : null;
+  }
+
+  async list(query: {
+    organizationId: string;
+    kinds?: readonly TsMlKind[];
+    processId?: string | null;
+    limit: number;
+  }): Promise<PrismaMlPredictionRow[]> {
+    const rows = await this.prisma.mlPrediction.findMany({
+      where: {
+        organizationId: query.organizationId,
+        ...(query.kinds && query.kinds.length > 0
+          ? { kind: { in: query.kinds.map((k) => ML_KIND_TO_DB[k]) } }
+          : {}),
+        ...(query.processId !== undefined ? { processId: query.processId ?? null } : {}),
+      },
+      orderBy: { computedAt: "desc" },
+      take: query.limit,
+    });
+    return rows.map(toMlRow);
+  }
+}
+
+function toMlRow(row: {
+  id: string;
+  organizationId: string;
+  processId: string | null;
+  kind: string;
+  computedAt: bigint;
+  payload: Prisma.JsonValue;
+  modelName: string;
+  modelVersion: string;
+  modelFramework: string;
+  dataFingerprint: string;
+  summary: string;
+  createdAt: Date;
+}): PrismaMlPredictionRow {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    processId: row.processId,
+    kind: ML_KIND_FROM_DB[row.kind as PrismaMlKind] ?? "sla-risk",
+    computedAt: Number(row.computedAt),
+    payload: (row.payload as Record<string, unknown> | null) ?? {},
+    modelName: row.modelName,
+    modelVersion: row.modelVersion,
+    modelFramework: row.modelFramework,
+    dataFingerprint: row.dataFingerprint,
+    summary: row.summary,
+    createdAt: row.createdAt.getTime(),
+  };
+}

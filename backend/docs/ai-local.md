@@ -261,10 +261,13 @@ Baseada no [OWASP Top 10 for LLM Applications 2025](https://genai.owasp.org/llm-
 
 ---
 
-## 10. O que falta para a Fase 2 — RAG com pgvector
+## 10. Fase 2 — RAG com pgvector
 
-Esta Fase 1 **não** inclui pesquisa documental. Para implementar a Fase 2 (RAG
-sobre SOPs, documentação, histórico de incidentes), os passos previstos são:
+**✅ Implementada** — ver [`ai-rag.md`](./ai-rag.md) para o guia completo.
+Pré-requisito desta Fase 1 (`LLM_ENABLED=true`). Para a ligar basta pôr
+`RAG_ENABLED=true` depois de puxar o modelo de embeddings.
+
+Resumo da arquitetura entregue:
 
 1. **Extensão `pgvector` no Postgres do InsideMap**: migração Prisma a criar
    a extensão + tabela `doc_chunks` (`tenant_id`, `source`, `content`,
@@ -295,9 +298,10 @@ a reindexar** toda a base.
 - **Fase 3** — Camada preditiva: micro-serviço Python (FastAPI) com PM4Py,
   LightGBM, StatsForecast e PyOD. Resultados expostos como novas ferramentas
   (`getCaseRisk`, `getConformanceReport`).
-- **Fase 4** — Agente completo + servidor MCP: expor o InsideMap como
-  servidor Model Context Protocol para reutilizar as ferramentas noutros
-  clientes.
+- **Fase 4** — Servidor MCP em `POST /api/v1/ai/mcp`. Os mesmos tools de
+  leitura do assistente ficam disponíveis a outros clientes por JSON-RPC.
+  Guia: [`ai-mcp.md`](./ai-mcp.md). O treino assíncrono, o PM4Py e o SHAP
+  continuam no roadmap da camada preditiva.
 - **Fase 5** — Produção: migrar o runtime para vLLM, adicionar Langfuse para
   observabilidade e `promptfoo` em CI. Fecho da DPIA.
 - **Fase 6** — Otimização: fine-tuning QLoRA de modelos pequenos para

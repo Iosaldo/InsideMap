@@ -1,10 +1,17 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import nodemailer, { type Transporter } from "nodemailer";
 
 import { AppConfigService } from "../../config/config.service";
 import type { EmailSender, EmailSendResult, OutboundEmail } from "../../ports";
 
 const SEND_TIMEOUT_MS = 8_000;
+
+/**
+ * Present only in tests. Nest must not treat the optional transport argument
+ * as a dependency: its type is erased, so the runtime token becomes `Object`
+ * and the application fails to boot.
+ */
+const SMTP_TRANSPORT = Symbol("SmtpTransport");
 
 /**
  * Whether the SMTP session should use TLS from the first byte (`true`) or
@@ -55,7 +62,10 @@ export class NodemailerEmailSender implements EmailSender {
   private readonly from: string;
   private readonly transporter: Transporter;
 
-  constructor(config: AppConfigService, transporter?: Transporter) {
+  constructor(
+    config: AppConfigService,
+    @Optional() @Inject(SMTP_TRANSPORT) transporter?: Transporter,
+  ) {
     const from = config.get("EMAIL_FROM");
     if (!from) {
       throw new Error("EMAIL_FROM is required for the nodemailer mailer");
@@ -71,6 +81,7 @@ export class NodemailerEmailSender implements EmailSender {
         to: message.to,
         subject: message.subject,
         text: message.body,
+        ...(message.html ? { html: message.html } : {}),
       });
       return { delivered: true };
     } catch (error) {

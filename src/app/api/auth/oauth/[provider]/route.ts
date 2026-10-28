@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server";
 
 import { API_URL } from "@/lib/auth/server";
 import { safeRedirect } from "@/lib/auth/session";
+import { publicOrigin } from "@/lib/public-origin";
 
 /**
  * Starts a sign-in round trip with GitHub (or Google).
@@ -19,7 +20,7 @@ export async function GET(
   context: { params: Promise<{ provider: string }> },
 ): Promise<NextResponse> {
   const { provider } = await context.params;
-  const login = new URL("/login", request.url);
+  const login = new URL("/login", publicOrigin(request));
 
   if (!PROVIDERS.has(provider)) {
     login.searchParams.set("oauth_error", "invalid_request");

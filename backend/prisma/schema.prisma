@@ -25,7 +25,12 @@
 
 // cSpell:ignore prisma
 generator client {
-  provider = "prisma-client-js"
+  provider        = "prisma-client-js"
+  // `postgresqlExtensions` lets the schema declare the pgvector extension,
+  // so `prisma migrate` creates and tracks it instead of leaving the
+  // migration file to do that out of band. Still a preview feature in
+  // Prisma 6, so it has to be opted into explicitly.
+  previewFeatures = ["postgresqlExtensions"]
 }
 
 // `url` is the pooled connection the running application uses. Against a
@@ -37,9 +42,14 @@ generator client {
 // which cannot run through a transaction pooler at all. Without it `prisma migrate`
 // fails with that same 42P05 and no migration can be applied.
 datasource db {
-  provider  = "postgresql"
-  url       = env("DATABASE_URL")
-  directUrl = env("DIRECT_URL")
+  provider   = "postgresql"
+  url        = env("DATABASE_URL")
+  directUrl  = env("DIRECT_URL")
+  // Declared here so `prisma migrate` installs/updates the extension. The
+  // RAG tables below use `vector(N)` columns, declared as `Unsupported`
+  // because Prisma has no first-class vector type; all inserts and
+  // similarity queries against those columns go through raw SQL.
+  extensions = [vector]
 }
 
 enum Plan {
@@ -143,15 +153,17 @@ model Organization {
   processes       ProcessConfig[]
   memberships     Membership[]
   sessions        Session[]
-  integrations    Integration[]
-  webhooks        WebhookEndpoint[]
+  integrations         Integration[]
+  integrationResources IntegrationResource[]
+  integrationSyncs     IntegrationSync[]
+  webhooks             WebhookEndpoint[]
   recommendations Recommendation[]
   simulations     Simulation[]
   auditEntries    AuditLog[]
   notifications   Notification[]
   settings        OrganizationSettings?
-  integrationResources IntegrationResource[]
-  integrationSyncs     IntegrationSync[]
+  ragDocuments    RagDocumentSource[]
+  mlPredictions   MlPrediction[]
 
   @@map("organizations")
 }
@@ -1457,4 +1469,157 @@ model UserPreference {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@map("user_preferences")
+}
+
+// ── RAG (Retrieval-Augmented Generation) ────────────────────────────────────
+//
+// Phase 2 of the local-AI plan: pgvector-backed semantic + full-text search
+// over operator-provided documents (SOPs, runbooks, policies, "lessons
+// learned"). The chat assistant from Phase 1 cites answers back to these
+// chunks instead of inventing them.
+//
+// Design notes:
+//   - `rag_document_sources` holds the "big" row (title, hash, model used).
+//     `rag_document_chunks` holds the embeddings. Deleting a source cascades
+//     the chunks, which is the only safe way to invalidate the index after a
+//     document is removed.
+//   - `embedding` and `tsv` are physical columns the Prisma client cannot
+//     touch directly; every INSERT and every retrieval query runs via
+//     `$queryRaw` so the vector cast (`$1::vector`) and the `<=>` operator
+//     are expressed as the extension demands.
+//   - Both tables carry `organizationId` denormalised onto the chunk row so
+//     the hot-path retrieval query stays single-table and can be filtered
+//     before the HNSW index is probed.
+
+enum RagDocumentStatus {
+  PENDING
+  PROCESSING
+  READY
+  FAILED
+}
+
+model RagDocumentSource {
+  id              String            @id
+  organizationId  String
+  title           String
+  mimeType        String            @default("text/plain")
+  byteSize        Int
+  /// Original URL/path if the document was uploaded from one. Not required.
+  sourceUri       String?
+  /// SHA-256 over the normalised text, so re-uploading an identical document
+  /// does not re-embed it. Scoped to the tenant: two tenants may upload the
+  /// same text independently, and their indexes must stay separate.
+  contentHash     String
+  chunkCount      Int               @default(0)
+  /// Which embedding model produced the stored vectors. Changing it means
+  /// the chunks need to be re-generated; retrieval refuses to mix models in
+  /// one answer because the vector spaces are not comparable.
+  embeddingModel  String
+  embeddingDim    Int
+  status          RagDocumentStatus @default(PENDING)
+  statusDetail    String?           @db.Text
+  /// Operator-chosen tags, surfaced in citations. Free-form on purpose.
+  tags            String[]          @default([])
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+  /// Epoch milliseconds, matching the rest of the schema.
+  indexedAt       BigInt?
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  chunks       RagDocumentChunk[]
+
+  /// Idempotent re-upload: the same text under the same tenant collapses to
+  /// one row.
+  @@unique([organizationId, contentHash], map: "rag_docs_org_hash")
+  @@index([organizationId, status], map: "rag_docs_org_status")
+  @@index([organizationId, createdAt], map: "rag_docs_org_created")
+  @@map("rag_document_sources")
+}
+
+model RagDocumentChunk {
+  id              String   @id
+  documentId      String
+  /// Denormalised so retrieval queries can filter by tenant without a join —
+  /// the HNSW probe runs after the tenant predicate.
+  organizationId  String
+  chunkIndex      Int
+  content         String   @db.Text
+  tokenCount      Int?
+  /// pgvector column. Prisma has no first-class vector type, so this is left
+  /// as `Unsupported` and all reads/writes go through raw SQL. The dimension
+  /// matches `EMBEDDING_DIM` in the config schema.
+  embedding       Unsupported("vector(1024)")?
+  /// Which model generated this vector, cached from the parent source so a
+  /// single-table retrieval can filter out stale rows after a model change.
+  embeddingModel  String
+  /// Full-text search vector, maintained by a trigger declared in the
+  /// migration. Null on insert, populated by the trigger before commit.
+  tsv             Unsupported("tsvector")?
+  metadata        Json     @default("{}")
+  createdAt       DateTime @default(now())
+
+  document RagDocumentSource @relation(fields: [documentId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, documentId, chunkIndex], map: "rag_chunks_org_doc_idx")
+  @@index([documentId, chunkIndex], map: "rag_chunks_doc_idx")
+  @@map("rag_document_chunks")
+}
+
+// ── Predictive layer (Phase 3) ──────────────────────────────────────────────
+//
+// Snapshots of what the Python ML service last computed, cached per tenant.
+// Nothing here is a source of truth for the ML calculation itself — that
+// stays with the Python side so a model refresh does not race the console —
+// but these rows are what the AI agent reads when citing scores, and what
+// the dashboard reads when a user asks "what did it say about this process
+// yesterday?". A snapshot is immutable: the refresh endpoint inserts, it
+// never updates. Retention is left to a Phase 5 cron.
+//
+// Every row carries the model metadata from the Python side (name, version,
+// framework, data fingerprint) denormalised onto the row, so an answer the
+// assistant gives can quote not just "risk 0.72" but "risk 0.72 as of
+// 2026-10-20 09:14 by sla-risk v1 lightgbm 4.1 (fingerprint abc123…)".
+
+enum MlPredictionKind {
+  SLA_RISK
+  ANOMALY_SERIES
+  FORECAST
+  CONFORMANCE
+}
+
+model MlPrediction {
+  id             String           @id
+  organizationId String
+  /// Null for whole-organisation signals (anomaly series, forecast); set for
+  /// per-process ones (sla-risk, conformance). The AI tool uses this to scope
+  /// retrievals to the process the user asked about.
+  processId      String?
+  kind           MlPredictionKind
+  /// Point-in-time the ML service produced this answer, epoch ms. The row's
+  /// `createdAt` is when it was *stored*; they differ when the service lags.
+  computedAt     BigInt
+  /// Entire response body from the ML endpoint, verbatim. Kept as JSON
+  /// because the shape is wide (hundreds of points for a forecast) and
+  /// flattening every field into columns would double the migration churn
+  /// without buying any query capability we need.
+  payload        Json
+  /// Denormalised model metadata lifted out of `payload.model` for cheap
+  /// filtering ("show me all predictions from the v2 model") and auditing.
+  modelName      String
+  modelVersion   String
+  modelFramework String
+  dataFingerprint String
+  /// Short, operator-facing summary of what this prediction says. The AI
+  /// agent reads this as its first-line explanation; the full payload is
+  /// available on demand.
+  summary        String           @db.Text
+  createdAt      DateTime         @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+
+  /// The hot-path query: "latest prediction of kind K for this process".
+  @@index([organizationId, kind, processId, computedAt(sort: Desc)], map: "ml_predictions_latest")
+  /// For listing recent predictions in the UI.
+  @@index([organizationId, createdAt(sort: Desc)], map: "ml_predictions_recent")
+  @@map("ml_predictions")
 }
