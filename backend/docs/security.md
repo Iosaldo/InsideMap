@@ -32,7 +32,10 @@ and never sets `rls_bypass`. That is what lets the API role (`insidemap_app`,
 no `BYPASSRLS`) see that tenant's rows. Recovery that spans tenants is two
 SECURITY DEFINER functions that return no payloads —
 `app_list_organization_ids()` and `app_pending_event_backlog()` — then event
-rows are read per organization. `users` and the one-time token tables stay
+rows are read per organization. Both functions pin `search_path` to
+`pg_catalog, public`. EXECUTE is granted to the owner (`CURRENT_USER` at
+migrate time) and to `insidemap_app` when that role exists — never to
+`PUBLIC`, `anon`, or `authenticated`. `users` and the one-time token tables stay
 without policies, because they are resolved by email or secret hash before any
 organization is chosen. The database role must not be a superuser and must not
 have `BYPASSRLS`; the API logs a warning at startup when it is, because those
