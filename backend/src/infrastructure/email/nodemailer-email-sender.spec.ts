@@ -44,6 +44,21 @@ describe("NodemailerEmailSender", () => {
     expect(sender.lastSent()).toBeNull();
   });
 
+  it("forwards HTML when the message carries it", async () => {
+    const sendMail = vi.fn().mockResolvedValue({ messageId: "<1>" });
+    const sender = new NodemailerEmailSender(config(), { sendMail } as unknown as Transporter);
+    const html = '<p><a href="https://console.example/verify-email?token=abc">Verify</a></p>';
+
+    await expect(sender.send({ ...message, html })).resolves.toEqual({ delivered: true });
+    expect(sendMail).toHaveBeenCalledWith({
+      from: "ops@insidemap.example",
+      to: message.to,
+      subject: message.subject,
+      text: message.body,
+      html,
+    });
+  });
+
   it("reports a failed handoff without throwing", async () => {
     const sendMail = vi.fn().mockRejectedValue(new Error("connection refused"));
     const sender = new NodemailerEmailSender(config(), { sendMail } as unknown as Transporter);

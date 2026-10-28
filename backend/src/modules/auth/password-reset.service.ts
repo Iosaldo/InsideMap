@@ -2,7 +2,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { Inject, Injectable, Logger } from "@nestjs/common";
 
 import { PasswordService } from "./password.service";
+import { passwordResetMail } from "./transactional-mail";
 import { AppError } from "../../common/errors/app-error";
+import { AppConfigService } from "../../config/config.service";
 import {
   AUDIT_LOG,
   CLOCK,
@@ -65,6 +67,7 @@ export class PasswordResetService {
     @Inject(AUDIT_LOG) private readonly audit: AuditLog,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
+    private readonly config: AppConfigService,
   ) {}
 
   /**
@@ -124,13 +127,12 @@ export class PasswordResetService {
       at: now,
     });
 
+    const mail = passwordResetMail(this.config.get("CONSOLE_URL"), token);
     await this.email.send({
       to: user.email,
       subject: "Reset your InsideMap password",
-      body:
-        `Someone asked to reset the password for this address.\n\n` +
-        `Use this token within the next hour: ${token}\n\n` +
-        `If it was not you, nothing has changed and you can ignore this.`,
+      body: mail.body,
+      html: mail.html,
     });
 
     return { delivered: this.email.configured };

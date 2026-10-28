@@ -1663,8 +1663,17 @@ export interface Encryptor {
 export interface OutboundEmail {
   to: string;
   subject: string;
-  /** Plain text. Templating belongs to a provider, not to the domain. */
+  /**
+   * Plain text. Templating belongs to a provider, not to the domain; this is
+   * the body, including a console URL when the message carries a one-time token.
+   */
   body: string;
+  /**
+   * Optional HTML alternative. Nodemailer sends it as multipart/alternative;
+   * the webhook mailer forwards it when present. Callers that only have text
+   * omit it.
+   */
+  html?: string;
 }
 
 export interface EmailSendResult {
