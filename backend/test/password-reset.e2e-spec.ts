@@ -73,7 +73,10 @@ describe("redeeming a link", () => {
   it("sets the new password and lets the person sign in with it", async () => {
     const person = await harness.createUser({ email: "reset-me@example.test" });
     await requestReset(person.email);
-    const token = tokenFromEmail(harness.lastOutboundEmail());
+    const message = harness.lastOutboundEmail();
+    const token = tokenFromEmail(message);
+    expect(message?.body).toContain(`/reset-password?token=${encodeURIComponent(token)}`);
+    expect(message?.html).toContain(`/reset-password?token=${encodeURIComponent(token)}`);
 
     await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/reset-password`)

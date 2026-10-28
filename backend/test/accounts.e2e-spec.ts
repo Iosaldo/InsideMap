@@ -217,8 +217,11 @@ describe("the owner of a new account", () => {
     }).expect(201);
 
     expect(response.body.data.emailVerification.token).toBeUndefined();
-    const token = tokenFromEmail(harness.lastOutboundEmail());
+    const message = harness.lastOutboundEmail();
+    const token = tokenFromEmail(message);
     expect(typeof token).toBe("string");
+    expect(message?.body).toContain(`/verify-email?token=${encodeURIComponent(token)}`);
+    expect(message?.html).toContain(`/verify-email?token=${encodeURIComponent(token)}`);
     expect(response.body.data.emailVerification.expiresAt).toBeGreaterThan(Date.now());
 
     await request(harness.app.getHttpServer())
