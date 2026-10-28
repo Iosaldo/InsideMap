@@ -22,6 +22,7 @@ import {
   CommandShortcut,
 } from "@/components/ui/command";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/overlays";
+import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useHotkey } from "@/hooks/use-hotkey";
 import { useSearch } from "@/hooks/use-insight-queries";
 import { SEARCH_GROUP_LABEL, type SearchGroup } from "@/lib/api/search.api";
@@ -51,7 +52,10 @@ export function CommandPalette({
 }) {
   const router = useRouter();
   const [query, setQuery] = useState("");
-  const { data: results, isFetching } = useSearch(query);
+  const debouncedQuery = useDebouncedValue(query, 280);
+  const { data: results, isFetching } = useSearch(debouncedQuery);
+  const searching =
+    query.trim().length > 0 && (query.trim() !== debouncedQuery.trim() || isFetching);
 
   // Reset between openings so the palette never resumes a stale search.
   useEffect(() => {
@@ -97,14 +101,14 @@ export function CommandPalette({
               </CommandGroup>
             ) : (
               <>
-                {!hasResults && !isFetching && (
+                {!hasResults && !searching && (
                   <CommandEmpty>
                     Nothing matched <span className="font-medium text-foreground">{query}</span>. Try a process
                     name, a correlation id, or an event type.
                   </CommandEmpty>
                 )}
 
-                {isFetching && !hasResults && (
+                {searching && !hasResults && (
                   <div className="flex items-center justify-center gap-2 py-8 text-xs text-muted-foreground">
                     <Loader2 className="size-3.5 animate-spin" />
                     Searching…

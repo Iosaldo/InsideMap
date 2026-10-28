@@ -52,7 +52,16 @@ function json(body: unknown, status = 200) {
 }
 
 describe("allowlist", () => {
-  it.each(["signals", "processes/proc_1", "overview/kpis", "auth/me", "auth/mfa/enroll", "billing", "plans"])(
+  it.each([
+    "signals",
+    "processes/proc_1",
+    "overview/kpis",
+    "auth/me",
+    "auth/mfa/enroll",
+    "auth/verification-link",
+    "billing",
+    "plans",
+  ])(
     "forwards %s",
     async (path) => {
       fetchMock.mockResolvedValue(json({ data: [] }));
@@ -131,6 +140,14 @@ describe("session", () => {
 
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(new Headers(init.headers).get("authorization")).toBe("Bearer access-1");
+  });
+
+  it("marks the response uncacheable", async () => {
+    fetchMock.mockResolvedValue(json({ data: [] }));
+
+    const response = await call(GET, "signals");
+
+    expect(response.headers.get("cache-control")).toBe("no-store");
   });
 
   it("answers 503 rather than throwing when the API is unreachable", async () => {

@@ -1,12 +1,12 @@
 "use client";
 
-import { useState } from "react";
 import { AlertTriangle, Loader2, ShieldCheck } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CopyableCode } from "@/components/common/json-viewer";
 import { authButtonClass, authFieldClass, authLabelClass } from "@/features/auth/auth-shell";
+import { isOtpauthUrl } from "@/lib/safe-url";
 
 interface Failure {
   message: string;
@@ -74,9 +74,11 @@ export function TotpSecret({ secret, otpauthUrl }: { secret: string; otpauthUrl:
       </p>
       <CopyableCode value={secret} className="max-w-full font-mono text-xs tracking-wider" />
       <p className="break-all font-mono text-2xs text-faint-foreground">{grouped}</p>
-      <a href={otpauthUrl} className="text-2xs font-medium text-primary hover:underline">
-        Open in authenticator
-      </a>
+      {isOtpauthUrl(otpauthUrl) && (
+        <a href={otpauthUrl} className="text-2xs font-medium text-primary hover:underline">
+          Open in authenticator
+        </a>
+      )}
     </div>
   );
 }

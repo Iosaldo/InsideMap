@@ -17,6 +17,7 @@ import { IntegrationVendorIcon } from "./integration-icon";
 import { ConnectorSetupSteps } from "./connector-docs-dialog";
 import { PostgresConnectDialog } from "./postgres-connect-dialog";
 import type { Integration } from "@/types/organization";
+import { isSafeHttpUrl } from "@/lib/safe-url";
 
 /**
  * Routes a catalogue card to the right setup flow.
@@ -126,6 +127,10 @@ function OAuthConnectDialog({
                 setFailure(null);
                 try {
                   const start = await authorize.mutateAsync(entry.vendor);
+                  if (!isSafeHttpUrl(start.url)) {
+                    setFailure("The provider returned an unusable authorization URL.");
+                    return;
+                  }
                   window.location.assign(start.url);
                 } catch (caught) {
                   setFailure(

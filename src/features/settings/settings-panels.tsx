@@ -67,6 +67,7 @@ import * as billingApi from "@/lib/api/billing.api";
 import { DATA_REGIONS } from "@/lib/constants";
 import { formatDate, formatNumber, formatPercent, formatRelative } from "@/lib/format";
 import { isExternalHref, PLAN_CATALOGUE, planById, planCtaHref } from "@/lib/plans";
+import { isOtpauthUrl, isSafeHttpUrl } from "@/lib/safe-url";
 import { PlanBadge, SubscriptionStatusBadge, UpgradePrompt, UsageBar } from "@/components/billing/entitlements";
 import { cn } from "@/lib/utils";
 
@@ -579,9 +580,11 @@ function PersonalMfaCard() {
           <div className="space-y-3">
             <p className="break-all font-mono text-2xs tracking-wider">{secret.match(/.{1,4}/g)?.join(" ")}</p>
             <CopyableCode value={secret} />
-            <a href={otpauthUrl} className="block text-2xs font-medium text-primary hover:underline">
-              Open in authenticator
-            </a>
+            {isOtpauthUrl(otpauthUrl) && (
+              <a href={otpauthUrl} className="block text-2xs font-medium text-primary hover:underline">
+                Open in authenticator
+              </a>
+            )}
             <div className="flex flex-wrap items-end gap-2">
               <div className="space-y-1.5">
                 <Label htmlFor="mfa-confirm">Code from the app</Label>
@@ -1097,6 +1100,10 @@ function BillingPanel() {
     try {
       const result = await run();
       if (result && "url" in result && result.url) {
+        if (!isSafeHttpUrl(result.url)) {
+          toast.error("The billing provider returned an unusable URL.");
+          return;
+        }
         window.location.assign(result.url);
         return;
       }
@@ -1280,7 +1287,7 @@ function BillingPanel() {
                     {(invoice.amountPaidCents / 100).toFixed(2)} {invoice.currency.toUpperCase()}
                   </span>
                   <span className="text-2xs text-muted-foreground">{invoice.status}</span>
-                  {invoice.hostedInvoiceUrl && (
+                  {isSafeHttpUrl(invoice.hostedInvoiceUrl) && invoice.hostedInvoiceUrl && (
                     <a className="text-2xs underline-offset-4 hover:underline" href={invoice.hostedInvoiceUrl}>
                       Invoice
                     </a>

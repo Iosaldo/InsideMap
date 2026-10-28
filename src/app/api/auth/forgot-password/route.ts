@@ -59,5 +59,15 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   if (!upstream.ok) return NextResponse.json(UNIFORM, { status: 200 });
 
-  return NextResponse.json(await upstream.json(), { status: 200 });
+  const body = (await upstream.json().catch(() => ({}))) as {
+    data?: { delivered?: boolean };
+  };
+
+  // Pass through `delivered` only. The API's contract is that the token never
+  // appears in HTTP; this hop must not become the place a regression leaks it
+  // to the browser.
+  return NextResponse.json(
+    { data: { delivered: body.data?.delivered === true } },
+    { status: 200 },
+  );
 }
