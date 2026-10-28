@@ -8,7 +8,8 @@ import type { EmailSender, EmailSendResult, OutboundEmail } from "../../ports";
  *
  * Fallback when SMTP is not configured. A deployment points `EMAIL_WEBHOOK_URL`
  * at whatever actually sends — Resend, Postmark, a worker they own — and we
- * hand that endpoint the address, the subject and the body. The token that
+ * hand that endpoint the address, the subject, the body, and HTML when the
+ * message carries it. The token that
  * makes a reset or a verification link work lives in the body, so this adapter
  * is the only process that ever sees it leave the API, and the HTTP response
  * never carries it.
@@ -41,6 +42,7 @@ export class WebhookEmailSender implements EmailSender {
           to: message.to,
           subject: message.subject,
           text: message.body,
+          ...(message.html ? { html: message.html } : {}),
         }),
         signal: AbortSignal.timeout(8_000),
       });

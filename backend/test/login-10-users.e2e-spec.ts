@@ -79,7 +79,7 @@ describe("concurrent logins", () => {
     };
 
     // Machine-readable line the reporter and the write-up both scrape.
-    console.log(`LOGIN_LOAD_REPORT ${JSON.stringify(report)}`);
+    process.stdout.write(`LOGIN_LOAD_REPORT ${JSON.stringify(report)}\n`);
 
     expect(report.failed).toBe(0);
     expect(report.ok).toBe(CONCURRENT);

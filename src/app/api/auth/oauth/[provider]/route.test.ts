@@ -63,6 +63,21 @@ describe("start", () => {
     expect(target.searchParams.get("redirectTo")).toBe("/dashboard");
   });
 
+  it("sends an unconfigured provider back to the public Render host", async () => {
+    process.env.RENDER_EXTERNAL_URL = "https://insidemap.onrender.com";
+    fetchMock.mockResolvedValue(new Response("{}", { status: 503 }));
+
+    const request = new NextRequest("https://localhost:10000/api/auth/oauth/github", {
+      headers: { host: "localhost:10000" },
+    });
+    const response = await GET(request, { params: Promise.resolve({ provider: "github" }) });
+
+    expect(response.headers.get("location")).toBe(
+      "https://insidemap.onrender.com/login?oauth_error=not_configured",
+    );
+    delete process.env.RENDER_EXTERNAL_URL;
+  });
+
   it("sends an unconfigured provider back to sign-in", async () => {
     fetchMock.mockResolvedValue(new Response("{}", { status: 503 }));
 
