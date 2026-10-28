@@ -94,6 +94,29 @@ describe("loadConfiguration", () => {
     expect(config.EVENT_WORKER_RECONCILE_INTERVAL_MS).toBe(300_000);
     expect(config.EVENT_WORKER_STALE_PENDING_MS).toBe(300_000);
     expect(config.EVENT_WORKER_RECONCILE_BATCH).toBe(16);
+    expect(config.AI_DETERMINISTIC_FALLBACK).toBe(false);
+    expect(config.LLM_ENABLED).toBe(false);
+  });
+
+  it("parses AI_DETERMINISTIC_FALLBACK=true", () => {
+    const config = loadConfiguration({
+      NODE_ENV: "test",
+      PERSISTENCE_DRIVER: "memory",
+      STREAM_DRIVER: "memory",
+      AI_DETERMINISTIC_FALLBACK: "true",
+    });
+    expect(config.AI_DETERMINISTIC_FALLBACK).toBe(true);
+  });
+
+  it("refuses AI_DETERMINISTIC_FALLBACK values that are not true or false", () => {
+    expect(() =>
+      loadConfiguration({
+        NODE_ENV: "test",
+        PERSISTENCE_DRIVER: "memory",
+        STREAM_DRIVER: "memory",
+        AI_DETERMINISTIC_FALLBACK: "yes",
+      }),
+    ).toThrow(/AI_DETERMINISTIC_FALLBACK/);
   });
 
   it("parses EMBEDDED_WORKER=true", () => {

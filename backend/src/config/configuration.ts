@@ -295,6 +295,8 @@ export const configurationSchema = z
      * request fail fast with `dependency_unavailable`, so a deployment that
      * ships without an LLM returns an explicit "not configured" instead of a
      * long hanging request that eventually times out against localhost:11434.
+     * `AI_DETERMINISTIC_FALLBACK=true` (off by default) is the opt-in that
+     * replaces that 503 with the no-LLM responder.
      *
      * The URL points at an OpenAI-compatible endpoint — Ollama (`/v1`) in
      * development, vLLM in production — so the same client code switches
@@ -322,6 +324,17 @@ export const configurationSchema = z
     /** How many tool-calling turns the agent is allowed before it must answer. */
     LLM_MAX_TOOL_ITERATIONS: z.coerce.number().int().min(1).max(10).default(4),
     LLM_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.2),
+    /**
+     * When true, `POST /ai/chat` answers through `DeterministicResponder` if
+     * the LLM is disabled or unavailable at the start of a turn (transport
+     * error, timeout, HTTP 5xx or 429). Default false: behaviour is identical
+     * to today — disabled/unreachable LLM remains 503. Never enable in Render
+     * from this change; the flag is an operator opt-in after review.
+     */
+    AI_DETERMINISTIC_FALLBACK: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
 
     /**
      * Local RAG (Phase 2 PoC) — Retrieval-Augmented Generation.

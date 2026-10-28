@@ -24,7 +24,8 @@ eventos) e recusa-se a inventar números.
                       │                 │
                       │  AiService ──── AiToolsService ──┐
                       │                                  │
-                      │  LlmClient (OpenAI-compatible)   ▼
+                      │  LlmClient (OpenAI-compatible)   │
+                      │  DeterministicResponder (opt-in) ▼
                       └────────────────── Repositórios existentes
                                            (eventos, sinais, processos)
 ```
@@ -35,7 +36,8 @@ eventos) e recusa-se a inventar números.
 | --- | --- |
 | `llm.client.ts` | Cliente HTTP agnóstico para `/v1/chat/completions` (streaming SSE e não-streaming, probing, timeouts, tratamento de erros). Usa apenas `fetch` nativo — nada de novas dependências NPM. |
 | `ai.tools.ts` | Catálogo de ferramentas **só de leitura** expostas ao modelo. Cada ferramenta reutiliza um serviço já existente (`OverviewService`, `ProcessesService`, repositórios de eventos/sinais) e valida argumentos com Zod. |
-| `ai.service.ts` | Loop do agente: chat não-streaming → tool-calling → resposta final em streaming. Garante que o `organizationId` vem do contexto autenticado e **nunca** dos argumentos do modelo. |
+| `ai.service.ts` | Loop do agente: chat não-streaming → tool-calling → resposta final em streaming. Garante que o `organizationId` vem do contexto autenticado e **nunca** dos argumentos do modelo. Com `AI_DETERMINISTIC_FALLBACK` liga o *fallback* só no **início** do turno. |
+| `deterministic/deterministic.responder.ts` | Modo sem LLM: classificador de intenção pt-PT, as mesmas ferramentas, modelos de texto. Desligado por omissão. |
 | `ai.controller.ts` | `POST /ai/chat` (SSE) e `GET /ai/health`. Reutiliza o `AuthenticationGuard` global do InsideMap. |
 
 **Nada muda** nos restantes módulos: a IA é aditiva. O deploy sem GPU continua
@@ -64,13 +66,15 @@ configurado e o catálogo de ferramentas registadas.
       "getProcessDetail",
       "getEventVolume",
       "listRecentEvents"
-    ]
+    ],
+    "deterministicFallback": false
   }
 }
 ```
 
 Quando o runtime não está acessível (ou `LLM_ENABLED=false`), `available=false`
-com um `detail` explicativo. **Nunca** devolve 500.
+com um `detail` explicativo. **Nunca** devolve 500. `deterministicFallback`
+indica se o modo sem LLM está armado (`AI_DETERMINISTIC_FALLBACK=true`).
 
 ### `POST /api/v1/ai/chat`
 
@@ -90,14 +94,19 @@ Resposta: **Server-Sent Events** com os seguintes tipos de evento:
 | Evento | Significado |
 | --- | --- |
 | `data: {"type":"status","stage":"thinking"}` | O agente arrancou. |
-| `data: {"type":"tool","name":"listSignals","summary":"3 signal(s)"}` | O modelo invocou uma ferramenta. |
+| `data: {"type":"tool","name":"listSignals","summary":"3 signal(s)"}` | O modelo (ou o modo determinístico) invocou uma ferramenta. |
 | `data: {"type":"status","stage":"answering"}` | O agente parou de chamar ferramentas e vai começar a responder. |
 | `data: {"type":"token","token":"O "}` | Fragmento da resposta final. |
 | `data: {"type":"done","iterations":2}` | Fim de turno. |
 | `data: {"type":"error","code":"...","message":"..."}` | Erro fatal (p.ex. runtime caiu a meio). |
 
+No modo determinístico, os eventos `status` e `done` incluem
+`provider: "deterministic"` e `degraded: true` (transparência, AI Act art. 50).
+A troca **só acontece no início do turno** — nunca a meio do ciclo do agente.
+
 O endpoint responde **503 `dependency_unavailable`** quando `LLM_ENABLED=false`
-ou quando o runtime não está acessível — não um timeout silencioso.
+e `AI_DETERMINISTIC_FALLBACK=false`, ou quando o runtime não está acessível
+sem o *fallback* armado — não um timeout silencioso.
 
 #### Exemplo com `curl`
 
@@ -144,6 +153,7 @@ Variáveis novas (ver `backend/.env.example` para a lista completa):
 | `LLM_REQUEST_TIMEOUT_MS` | `120000` | Teto por pedido (modelos pequenos em CPU demoram muito a arrancar). |
 | `LLM_MAX_TOOL_ITERATIONS` | `4` | Quantas voltas o agente pode dar antes de ter de responder. |
 | `LLM_TEMPERATURE` | `0.2` | Baixa — queremos factos, não criatividade. |
+| `AI_DETERMINISTIC_FALLBACK` | `false` | Opt-in do modo sem LLM. `false` → comportamento actual. `true` → se o LLM estiver desligado ou falhar no início do turno (transporte, timeout, 5xx, 429), a Katta responde com regras + ferramentas. **Não ligar em Render sem aprovação.** |
 
 ---
 
@@ -213,8 +223,13 @@ A arquitetura tolera três cenários de falha, verificados por testes:
 
 1. **IA desligada** (`LLM_ENABLED=false`): endpoints respondem 503 imediato,
    sem tentativas de ligação. O resto da API funciona normalmente.
+   Com `AI_DETERMINISTIC_FALLBACK=true`, `POST /ai/chat` passa a responder
+   pelo `DeterministicResponder` (degradado, identificado no SSE).
 2. **Runtime inacessível**: cada pedido devolve 503 com o erro específico
-   (`ECONNREFUSED`, timeout, HTTP 5xx do runtime).
+   (`ECONNREFUSED`, timeout, HTTP 5xx do runtime), **excepto** se o *fallback*
+   determinístico estiver armado — nesse caso a falha no **início** do turno
+   (transporte, timeout, 5xx, 429) é respondida sem LLM. Um 4xx de validação
+   do pedido **não** dispara o *fallback*.
 3. **Modelo responde mal** (JSON malformado, SSE partido, tool arguments
    inválidos): o loop do agente trata cada caso e devolve um evento
    `error` ou um resultado de ferramenta com a diagnose, para o modelo poder
@@ -240,9 +255,12 @@ Cobertura:
   desligado.
 - `ai.service.spec.ts`: loop do agente, tool-calling, isolamento de tenant
   (o `organizationId` vem sempre do contexto, nunca do modelo), limite de
-  iterações, degradação quando o LLM falha.
+  iterações, degradação quando o LLM falha, *fallback* determinístico
+  (flag desligada por omissão; timeout/5xx vs validação; sem troca a meio do turno).
+- `deterministic/*.spec.ts`: classificador de intenção (golden set pt-PT),
+  «desconhecido não é zero», menu de intenção não reconhecida, isolamento de tenant.
 - `test/ai.e2e-spec.ts`: autenticação, validação do corpo, 503 quando
-  desligado, catálogo de ferramentas registado.
+  desligado, catálogo de ferramentas registado, SSE determinístico com a flag ligada.
 
 ---
 

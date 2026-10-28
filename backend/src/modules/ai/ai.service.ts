@@ -1,10 +1,11 @@
-import { Injectable, Logger } from "@nestjs/common";
+import { Injectable, Logger, Optional } from "@nestjs/common";
 
 import { AppError } from "../../common/errors/app-error";
 import { AppConfigService } from "../../config/config.service";
 import type { TenantContext } from "../auth/tenant-context";
 import { AiToolsService } from "./ai.tools";
-import { LlmClient, type ChatMessage } from "./llm.client";
+import { DeterministicResponder } from "./deterministic/deterministic.responder";
+import { LlmClient, isDeterministicFallbackEligible, type ChatMessage } from "./llm.client";
 
 /**
  * The assistant's orchestration layer.
@@ -65,27 +66,45 @@ export interface AgentTurnInput {
 }
 
 export type AgentStreamEvent =
-  | { type: "status"; stage: "thinking" | "answering"; detail?: string }
+  | {
+      type: "status";
+      stage: "thinking" | "answering";
+      detail?: string;
+      provider?: "deterministic";
+      degraded?: boolean;
+    }
   | { type: "tool"; name: string; summary: string }
   | { type: "token"; token: string }
-  | { type: "done"; iterations: number }
+  | { type: "done"; iterations: number; provider?: "deterministic"; degraded?: boolean }
   | { type: "error"; code: string; message: string };
 
 @Injectable()
 export class AiService {
   private readonly logger = new Logger(AiService.name);
   private readonly maxIterations: number;
+  private readonly deterministicFallbackEnabled: boolean;
 
   constructor(
     private readonly llm: LlmClient,
     private readonly tools: AiToolsService,
     config: AppConfigService,
+    @Optional() private readonly deterministic?: DeterministicResponder,
   ) {
     this.maxIterations = config.get("LLM_MAX_TOOL_ITERATIONS");
+    this.deterministicFallbackEnabled = config.get("AI_DETERMINISTIC_FALLBACK");
   }
 
   isEnabled(): boolean {
     return this.llm.isEnabled();
+  }
+
+  isDeterministicFallbackEnabled(): boolean {
+    return this.deterministicFallbackEnabled && this.deterministic !== undefined;
+  }
+
+  /** Chat can run when the LLM is on, or when the deterministic fallback is armed. */
+  isChatAvailable(): boolean {
+    return this.llm.isEnabled() || this.isDeterministicFallbackEnabled();
   }
 
   async health(): Promise<{
@@ -95,12 +114,14 @@ export class AiService {
     baseUrl: string;
     detail?: string;
     tools: string[];
+    deterministicFallback: boolean;
   }> {
     const probe = await this.llm.probe();
     return {
       enabled: this.llm.isEnabled(),
       ...probe,
       tools: this.tools.definitions().map((tool) => tool.function.name),
+      deterministicFallback: this.isDeterministicFallbackEnabled(),
     };
   }
 
@@ -115,6 +136,10 @@ export class AiService {
    */
   async *runTurn(input: AgentTurnInput): AsyncGenerator<AgentStreamEvent, void, void> {
     if (!this.llm.isEnabled()) {
+      if (this.isDeterministicFallbackEnabled()) {
+        yield* this.runDeterministicTurn(input);
+        return;
+      }
       yield {
         type: "error",
         code: "ai_disabled",
@@ -131,6 +156,7 @@ export class AiService {
 
     const toolDefinitions = this.tools.definitions();
     let iterations = 0;
+    let llmTurnStarted = false;
 
     try {
       yield { type: "status", stage: "thinking" };
@@ -142,6 +168,7 @@ export class AiService {
           temperature: 0.1,
         });
 
+        llmTurnStarted = true;
         iterations += 1;
         const assistantMessage = response.message;
 
@@ -200,10 +227,45 @@ export class AiService {
 
       yield { type: "done", iterations };
     } catch (error) {
+      if (
+        !llmTurnStarted &&
+        this.isDeterministicFallbackEnabled() &&
+        isDeterministicFallbackEligible(error)
+      ) {
+        this.logger.warn(
+          `LLM unavailable at start of turn; answering through DeterministicResponder (${describeError(error).message})`,
+        );
+        yield* this.runDeterministicTurn(input);
+        return;
+      }
       const { code, message } = describeError(error);
       this.logger.warn(`AI turn failed: ${message}`);
       yield { type: "error", code, message };
     }
+  }
+
+  private async *runDeterministicTurn(
+    input: AgentTurnInput,
+  ): AsyncGenerator<AgentStreamEvent, void, void> {
+    const responder = this.deterministic;
+    if (!responder) {
+      yield {
+        type: "error",
+        code: "ai_disabled",
+        message: "Deterministic fallback is not wired.",
+      };
+      return;
+    }
+    yield { type: "status", stage: "thinking", provider: "deterministic", degraded: true };
+    const answer = await responder.answer(input);
+    for (const tool of answer.tools) {
+      yield { type: "tool", name: tool.name, summary: tool.summary };
+    }
+    yield { type: "status", stage: "answering", provider: "deterministic", degraded: true };
+    if (answer.text.length > 0) {
+      yield { type: "token", token: answer.text };
+    }
+    yield { type: "done", iterations: 1, provider: "deterministic", degraded: true };
   }
 }
 
