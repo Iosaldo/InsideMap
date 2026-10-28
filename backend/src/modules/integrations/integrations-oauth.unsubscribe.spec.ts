@@ -35,7 +35,7 @@ const githubRow: IntegrationRecord = {
   organizationId: "org",
   name: "GitHub",
   vendor: "github",
-  category: "code",
+  category: "development",
   state: "connected",
   authType: "oauth",
   description: "",

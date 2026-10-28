@@ -51,10 +51,6 @@
     "tailwind-merge": "^3.0.1",
     "zod": "^3.24.2"
   },
-  "overrides": {
-    "sharp": "^0.35.4",
-    "postcss": "^8.5.26"
-  },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.0.0",
     "@testing-library/jest-dom": "^7.0.1",
@@ -72,5 +68,10 @@
     "tw-animate-css": "^1.2.4",
     "typescript": "^5.7.3",
     "vitest": "^4.1.11"
+  },
+  "overrides": {
+    "sharp": "^0.35.4",
+    "braces": "3.0.3",
+    "postcss": "8.5.31"
   }
 }
