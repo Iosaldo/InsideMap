@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { currentRls, runWithRls } from "./rls-context";
+import { currentRls, runWithOrganizationRls, runWithRls } from "./rls-context";
 
 describe("runWithRls", () => {
   it("matches nothing when no scope was entered", () => {
@@ -32,5 +32,24 @@ describe("runWithRls", () => {
 
     expect(seen.organizationId).toBe("org_2");
     expect(seen.bypass).toBe(false);
+  });
+});
+
+describe("runWithOrganizationRls", () => {
+  it("sets the organization and never rls_bypass, even inside a bypass scope", () => {
+    const seen = runWithRls({ bypass: true, organizationId: "org_other", userId: "usr_1" }, () =>
+      runWithOrganizationRls("org_event", () => currentRls()),
+    );
+
+    expect(seen).toMatchObject({
+      organizationId: "org_event",
+      userId: "",
+      bypass: false,
+      auditUnscoped: false,
+    });
+  });
+
+  it("refuses an empty organization id rather than querying with a closed scope", () => {
+    expect(() => runWithOrganizationRls("", () => currentRls())).toThrow(/organization id/);
   });
 });

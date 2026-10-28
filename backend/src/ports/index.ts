@@ -125,15 +125,18 @@ export interface EventRepository {
   /**
    * Events still pending whose receipt is strictly older than `beforeMs`.
    *
-   * Cross-tenant on purpose: the worker recovery sweep cannot name one
-   * organization. Implementations that enforce RLS must bypass it here, the
-   * same way `AccountRepository.listOrganizationIds` does.
+   * Cross-tenant on purpose: the recovery sweep cannot name one organization
+   * up front. Postgres implementations must not set `rls_bypass` for the event
+   * reads — they list organization ids through the audited SECURITY DEFINER
+   * function, then set `app.organization_id` per tenant. Memory implementations
+   * scan in-process.
    */
   listStalePending(beforeMs: number, limit: number): Promise<StalePendingEvent[]>;
 
   /**
-   * Cheap backlog snapshot for health. Cross-tenant; bypass RLS. Counts and an
-   * oldest timestamp only — never identities.
+   * Cheap backlog snapshot for health. Counts and an oldest timestamp only —
+   * never identities. Postgres uses a SECURITY DEFINER aggregate, not
+   * `rls_bypass`.
    */
   pendingBacklog(): Promise<{ pendingCount: number; oldestReceivedAt: number | null }>;
 

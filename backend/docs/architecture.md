@@ -32,10 +32,14 @@ the two scale on different signals — request rate versus queue depth.
 process (Render Free has no worker plan). The API then starts the same
 `EventWorkerService` loop on bootstrap. Consumer-group names are unique per
 process, `handle` claims `pending` atomically, and a periodic reconciliation
-re-enqueues DB rows that never made it onto the stream. Free web services still
-sleep after 15 minutes idle — processing pauses until the next request, then
-catches up. 512 MB is shared with HTTP, so batch size and concurrency stay
-bounded. Rollback is `EMBEDDED_WORKER=false`.
+re-enqueues DB rows that never made it onto the stream. The loop has no user
+session, so each event is processed under that event's `app.organization_id`
+(`runWithOrganizationRls`, never `rls_bypass`) — required once the database
+role is `insidemap_app` without `BYPASSRLS`. Cross-tenant recovery lists
+organization ids through a SECURITY DEFINER function, then reads events per
+tenant. Free web services still sleep after 15 minutes idle — processing
+pauses until the next request, then catches up. 512 MB is shared with HTTP, so
+batch size and concurrency stay bounded. Rollback is `EMBEDDED_WORKER=false`.
 
 ## The layer that matters
 
@@ -142,6 +146,7 @@ not covered by that suite.
     └─ publish              only if the insert created a row
                               │
   worker ─────────────────────┘
+    ├─ set app.organization_id for this event (never rls_bypass)
     ├─ load the event
     ├─ build a 5-minute window over its scope
     ├─ run detectors against baselines

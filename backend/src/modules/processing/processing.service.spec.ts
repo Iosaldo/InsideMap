@@ -10,6 +10,7 @@ import {
 } from "../../infrastructure/memory/memory.adapters";
 import type { ProcessConfigRepository } from "../../ports";
 import type { SignalDispatcherService } from "./signal-dispatcher.service";
+import { currentRls } from "../../infrastructure/prisma/rls-context";
 import { makeEvent, ORG, T0 } from "../../../test/support/factories";
 
 /**
@@ -101,6 +102,32 @@ describe("ProcessingService.handle idempotency", () => {
     await processing.handle(message, 1);
     expect(evaluate).not.toHaveBeenCalled();
     expect((await events.findById(ORG, "evt_1"))?.processingStatus).toBe("processing");
+  });
+
+  it("sets the event organization on the RLS scope and never rls_bypass", async () => {
+    const { processing, events } = makeProcessing();
+    let seen: ReturnType<typeof currentRls> | undefined;
+    const original = events.findById.bind(events);
+    events.findById = async (organizationId, id) => {
+      seen = currentRls();
+      return original(organizationId, id);
+    };
+
+    await events.insertIfAbsent(
+      makeEvent({
+        id: "evt_1",
+        processingStatus: "pending",
+        timestamp: T0,
+        receivedAt: T0,
+        idempotencyKey: "k-rls",
+      }),
+    );
+
+    await processing.handle(message);
+
+    expect(seen?.organizationId).toBe(ORG);
+    expect(seen?.bypass).toBe(false);
+    expect(seen?.userId).toBe("");
   });
 
   it("reclaims a failed event on redelivery", async () => {

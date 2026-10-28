@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 
 import { DetectionEngine, type ImpactBasis } from "../../domain/detection/engine";
-import { runWithRls } from "../../infrastructure/prisma/rls-context";
+import { runWithOrganizationRls } from "../../infrastructure/prisma/rls-context";
 import { buildDetectionWindow } from "../../domain/detection/window";
 import { scopeLabelFor } from "../../domain/processes/correlation";
 import {
@@ -168,7 +168,10 @@ export class ProcessingService {
    * (retry). Already `processed` / `duplicate` is always a skip.
    */
   async handle(message: EventQueuedMessage, deliveryCount = 1): Promise<ProcessingOutcome> {
-    return runWithRls({ organizationId: message.organizationId }, () =>
+    // The consumer has no user session. Scope every query to this event's
+    // organization via app.organization_id in the same transaction (see
+    // enableRls). Never rls_bypass — insidemap_app has no BYPASSRLS.
+    return runWithOrganizationRls(message.organizationId, () =>
       this.handleInScope(message, deliveryCount),
     );
   }

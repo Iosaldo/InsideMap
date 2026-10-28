@@ -6,8 +6,10 @@ import {
   MemoryEventRepository,
   MemoryEventStream,
 } from "../../infrastructure/memory/memory.adapters";
+import { currentRls } from "../../infrastructure/prisma/rls-context";
 import type { RetentionService } from "../entitlements/retention.service";
 import type { ProcessingService } from "./processing.service";
+import type { EventQueuedMessage } from "../ingestion/ingestion.service";
 import { makeEvent, ORG, T0 } from "../../../test/support/factories";
 
 /**
@@ -18,7 +20,7 @@ import { makeEvent, ORG, T0 } from "../../../test/support/factories";
 const MAX_DELIVERIES = 3;
 
 function makeWorker(
-  handle: (message: { eventId: string }, deliveryCount?: number) => Promise<unknown>,
+  handle: (message: EventQueuedMessage, deliveryCount?: number) => Promise<unknown>,
   options: {
     env?: Record<string, string>;
     stream?: MemoryEventStream;
@@ -118,6 +120,29 @@ describe("EventWorkerService", () => {
     expect(result.claimed).toBe(2);
     expect(result.failed).toBe(2);
   });
+
+  it("sets app.organization_id per event and never rls_bypass", async () => {
+    const seen: Array<{ organizationId: string; bypass: boolean; userId: string }> = [];
+    const { worker, stream } = makeWorker(async () => {
+      const scope = currentRls();
+      seen.push({
+        organizationId: scope.organizationId,
+        bypass: scope.bypass,
+        userId: scope.userId,
+      });
+    });
+
+    await stream.publish({ organizationId: "org_a", eventId: "evt_a", scopeKey: "s" });
+    await stream.publish({ organizationId: "org_b", eventId: "evt_b", scopeKey: "s" });
+
+    const result = await worker.drainOnce(10, 0);
+
+    expect(result.processed).toBe(2);
+    expect(seen).toEqual([
+      { organizationId: "org_a", bypass: false, userId: "" },
+      { organizationId: "org_b", bypass: false, userId: "" },
+    ]);
+  });
 });
 
 describe("EventWorkerService embedded flag", () => {
@@ -180,7 +205,7 @@ describe("EventWorkerService two consumers", () => {
   it("does not double-process when two workers drain the same message", async () => {
     const seen: string[] = [];
     const claimed = new Set<string>();
-    const handle = async (message: { eventId: string }) => {
+    const handle = async (message: EventQueuedMessage) => {
       if (claimed.has(message.eventId)) return;
       claimed.add(message.eventId);
       seen.push(message.eventId);

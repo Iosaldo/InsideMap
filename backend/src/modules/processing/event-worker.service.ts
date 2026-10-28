@@ -16,6 +16,7 @@ import {
   type EventStream,
   type StreamMessage,
 } from "../../ports";
+import { runWithOrganizationRls } from "../../infrastructure/prisma/rls-context";
 import type { EventQueuedMessage } from "../ingestion/ingestion.service";
 
 /**
@@ -100,7 +101,9 @@ export class EventWorkerService implements OnApplicationBootstrap, OnModuleDestr
     maxDeliveries: number,
   ): Promise<void> {
     try {
-      await this.processing.handle(message.payload, message.deliveryCount);
+      await runWithOrganizationRls(message.payload.organizationId, () =>
+        this.processing.handle(message.payload, message.deliveryCount),
+      );
       await this.stream.acknowledge(message.id);
       result.processed += 1;
     } catch (error) {
