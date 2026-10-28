@@ -1,4 +1,6 @@
 /node_modules
+__pycache__/
+*.py[cod]
 /.next/
 /out/
 /build
@@ -12,3 +14,8 @@ yarn-debug.log*
 yarn-error.log*
 .vercel
 .insidemap-mailbox.json
+
+# Dumps da Postgres (claro ou cifrados). Nunca commitar.
+*.dump
+*.dump.age
+/backup-out/
