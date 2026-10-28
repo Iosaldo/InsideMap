@@ -11,6 +11,7 @@ import {
   safeRedirect,
   signInUrl,
 } from "@/lib/auth/session";
+import { publicOrigin } from "@/lib/public-origin";
 import { PUBLIC_INFO_PATHS } from "@/lib/site";
 
 /**
@@ -115,7 +116,7 @@ export function middleware(request: NextRequest): NextResponse {
         path === SIGN_IN_PATH
           ? safeRedirect(request.nextUrl.searchParams.get("next"))
           : DEFAULT_SIGNED_IN_PATH;
-      return withSecurityHeaders(NextResponse.redirect(new URL(destination, request.url)), path);
+      return withSecurityHeaders(NextResponse.redirect(new URL(destination, publicOrigin(request))), path);
     }
     return withSecurityHeaders(NextResponse.next(), path);
   }
@@ -143,7 +144,7 @@ export function middleware(request: NextRequest): NextResponse {
     );
   }
 
-  const destination = new URL(signInUrl(`${path}${search}`), request.url);
+  const destination = new URL(signInUrl(`${path}${search}`), publicOrigin(request));
   if (refreshable) destination.searchParams.set("resume", "1");
 
   return withSecurityHeaders(NextResponse.redirect(destination), path);

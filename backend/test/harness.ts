@@ -1,7 +1,8 @@
 import { Test } from "@nestjs/testing";
 import type { INestApplication } from "@nestjs/common";
 
-import type { EventStream } from "../src/ports";
+import type { Plan } from "../src/domain/accounts/account";
+import type { EventStream, OutboundEmail } from "../src/ports";
 
 /**
  * End-to-end harness.
@@ -142,7 +143,7 @@ export interface Harness {
     organizationId?: string,
   ) => Promise<{ accessToken: string; refreshToken: string }>;
   /** Last captured outbound message; null when nothing was sent. */
-  lastOutboundEmail: () => import("../src/ports").OutboundEmail | null;
+  lastOutboundEmail: () => OutboundEmail | null;
 }
 
 /** Long enough to satisfy the 32-character minimum the config schema enforces. */
@@ -162,7 +163,7 @@ export async function createHarness(
      */
     env?: Record<string, string>;
     /** Commercial plan of the primary tenant. Defaults to Free. */
-    plan?: import("../src/domain/accounts/account").Plan;
+    plan?: Plan;
   } = {},
 ): Promise<Harness> {
   process.env.NODE_ENV = "test";
@@ -584,7 +585,7 @@ export async function createHarness(
       };
     },
     lastOutboundEmail() {
-      const sender = app.get(EMAIL_SENDER) as { lastSent(): import("../src/ports").OutboundEmail | null };
+      const sender = app.get(EMAIL_SENDER) as { lastSent(): OutboundEmail | null };
       return sender.lastSent();
     },
   };

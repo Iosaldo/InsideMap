@@ -109,18 +109,34 @@ export class RedisEventStream implements EventStream, OnModuleInit, OnModuleDest
   }
 
   private async readNew(count: number, blockMs: number): Promise<Array<[string, string[]]>> {
-    const response = (await this.client.xreadgroup(
-      "GROUP",
-      this.group,
-      this.consumerName,
-      "COUNT",
-      count,
-      "BLOCK",
-      blockMs,
-      "STREAMS",
-      this.streamKey,
-      ">",
-    )) as Array<[string, Array<[string, string[]]>]> | null;
+    // Redis `BLOCK 0` waits forever. The port treats 0 as "do not wait" and
+    // returns [] when the stream is empty, which is what drainOnce(…, 0) and
+    // the reclaim tests rely on. Omit BLOCK rather than passing 0.
+    const response = (
+      blockMs > 0
+        ? await this.client.xreadgroup(
+            "GROUP",
+            this.group,
+            this.consumerName,
+            "COUNT",
+            count,
+            "BLOCK",
+            blockMs,
+            "STREAMS",
+            this.streamKey,
+            ">",
+          )
+        : await this.client.xreadgroup(
+            "GROUP",
+            this.group,
+            this.consumerName,
+            "COUNT",
+            count,
+            "STREAMS",
+            this.streamKey,
+            ">",
+          )
+    ) as Array<[string, Array<[string, string[]]>]> | null;
 
     return response?.[0]?.[1] ?? [];
   }
