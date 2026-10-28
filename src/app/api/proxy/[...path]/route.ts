@@ -51,7 +51,14 @@ const ALLOWED_PREFIXES = [
  * handler only reads, and they have their own routes under `/api/auth` that know
  * how to set them.
  */
-const ALLOWED_PATHS = ["auth/me", "auth/mfa/enroll", "auth/mfa/confirm", "auth/mfa/disable"];
+const ALLOWED_PATHS = [
+  "auth/me",
+  "auth/mfa/enroll",
+  "auth/mfa/confirm",
+  "auth/mfa/disable",
+  // Leftover unverified sessions reissue from /verify-email through the proxy.
+  "auth/verification-link",
+];
 
 const PUBLIC_PATHS = new Set(["health", "health/live", "health/ready", "plans"]);
 
@@ -125,6 +132,10 @@ async function handle(request: NextRequest, params: Promise<{ path: string[] }>)
       });
 
   if (rotated) setSessionCookies(response, rotated);
+  // Session-scoped. Caching one tenant's payload and serving it to another is
+  // the failure this hop exists to prevent; the upstream fetch is already
+  // no-store, and the browser must be too.
+  response.headers.set("Cache-Control", "no-store");
   return response;
 }
 
@@ -309,10 +320,12 @@ function unauthenticated(): NextResponse {
   // A status, never a redirect: a `fetch` that follows a 302 to an HTML login
   // page fails as a JSON parse error, which is the least useful possible way to
   // report that a session ended.
-  return NextResponse.json(
+  const response = NextResponse.json(
     { error: { code: "unauthenticated", message: "Sign in to continue." } },
     { status: 401 },
   );
+  response.headers.set("Cache-Control", "no-store");
+  return response;
 }
 
 function expired(): NextResponse {
