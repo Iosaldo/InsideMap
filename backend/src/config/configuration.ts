@@ -84,7 +84,8 @@ export const configurationSchema = z
     CORS_ORIGIN: z.string().default("http://localhost:3000"),
 
     /**
-     * Where the console lives, for the redirect that ends an OAuth round trip.
+     * Where the console lives, for the redirect that ends an OAuth round trip
+     * and for one-time links in verification and password-reset mail.
      *
      * Separate from CORS_ORIGIN, which may list several: a redirect has exactly
      * one destination, and picking the first of a list would silently send
@@ -207,7 +208,7 @@ export const configurationSchema = z
      * an HTTP body is how anyone who can reach the API resets a known address.
      *
      * SMTP is Nodemailer. `EMAIL_WEBHOOK_URL` is a POST endpoint that accepts
-     * `{ from, to, subject, text }` — Resend, Postmark, or a worker you own.
+     * `{ from, to, subject, text, html? }` — Resend, Postmark, or a worker you own.
      */
     EMAIL_FROM: z.string().email().optional(),
     SMTP_HOST: z.string().min(1).optional(),

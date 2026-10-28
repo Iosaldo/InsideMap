@@ -81,6 +81,7 @@ export class NodemailerEmailSender implements EmailSender {
         to: message.to,
         subject: message.subject,
         text: message.body,
+        ...(message.html ? { html: message.html } : {}),
       });
       return { delivered: true };
     } catch (error) {

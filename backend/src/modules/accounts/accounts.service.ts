@@ -5,7 +5,9 @@ import { Inject, Injectable, Logger } from "@nestjs/common";
 import type { CreateAccountRequest } from "./account-request";
 import { ApiKeyService } from "../auth/api-key.service";
 import { PasswordService } from "../auth/password.service";
+import { verificationMail } from "../auth/transactional-mail";
 import { AppError } from "../../common/errors/app-error";
+import { AppConfigService } from "../../config/config.service";
 import type { Organization } from "../../domain/accounts/account";
 import { BillingService } from "../billing/billing.service";
 import {
@@ -101,6 +103,7 @@ export class AccountsService {
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
     @Inject(CLOCK) private readonly clock: Clock,
     private readonly billing: BillingService,
+    private readonly config: AppConfigService,
   ) {}
 
   async create(request: CreateAccountRequest): Promise<CreatedAccount> {
@@ -216,13 +219,12 @@ export class AccountsService {
       consumedAt: null,
     });
 
+    const mail = verificationMail(this.config.get("CONSOLE_URL"), token);
     const delivery = await this.email.send({
       to: email,
       subject: "Verify your InsideMap address",
-      body:
-        `Confirm this address for your InsideMap account.\n\n` +
-        `Use this token within 24 hours: ${token}\n\n` +
-        `If you did not create an account, you can ignore this.`,
+      body: mail.body,
+      html: mail.html,
     });
 
     return { delivered: delivery.delivered, expiresAt };
