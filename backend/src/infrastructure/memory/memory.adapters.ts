@@ -5,7 +5,12 @@ import { DETECTION_WINDOW_EVENT_LIMIT } from "../../ports";
 import { SEVERITY_RANK } from "../../domain/shared/vocabulary";
 import type { Organization, Plan } from "../../domain/accounts/account";
 import type { Baseline, BaselineMetric } from "../../domain/detection/baseline";
-import type { CanonicalEvent, ProcessingStatus } from "../../domain/events/canonical-event";
+import {
+  isFailureOutcome,
+  isProcessingFailure,
+  type CanonicalEvent,
+  type ProcessingStatus,
+} from "../../domain/events/canonical-event";
 import type { Signal, SignalFilters } from "../../domain/signals/signal";
 import type {
   AccountCreation,
@@ -254,7 +259,10 @@ export class MemoryEventRepository implements EventRepository {
     from: number,
     to: number,
   ): Promise<DeliveryStatsBySource[]> {
-    const stats = new Map<string, { total: number; failures: number; lagSumMs: number; lastEventAt: number }>();
+    const stats = new Map<
+      string,
+      { total: number; failures: number; businessFailures: number; lagSumMs: number; lastEventAt: number }
+    >();
 
     for (const event of this.byId.values()) {
       if (event.organizationId !== organizationId) continue;
@@ -263,12 +271,14 @@ export class MemoryEventRepository implements EventRepository {
       const current = stats.get(event.source) ?? {
         total: 0,
         failures: 0,
+        businessFailures: 0,
         lagSumMs: 0,
         lastEventAt: 0,
       };
 
       current.total += 1;
-      if (event.outcome === "failure" || event.outcome === "timeout") current.failures += 1;
+      if (isProcessingFailure(event.processingStatus)) current.failures += 1;
+      if (isFailureOutcome(event.outcome)) current.businessFailures += 1;
       current.lagSumMs += Math.max(0, event.receivedAt - event.timestamp);
       current.lastEventAt = Math.max(current.lastEventAt, event.timestamp);
 
@@ -279,6 +289,7 @@ export class MemoryEventRepository implements EventRepository {
       source,
       total: value.total,
       failures: value.failures,
+      businessFailures: value.businessFailures,
       avgLagMs: value.total === 0 ? 0 : value.lagSumMs / value.total,
       lastEventAt: value.lastEventAt,
     }));

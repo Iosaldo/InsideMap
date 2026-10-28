@@ -399,13 +399,15 @@ export class PrismaEventRepository implements EventRepository {
         source: string;
         total: bigint;
         failures: bigint;
+        businessFailures: bigint;
         avgLagMs: number | null;
         lastEventAt: bigint | null;
       }>
     >`
       SELECT source,
              COUNT(*)                                                       AS total,
-             COUNT(*) FILTER (WHERE outcome IN ('FAILURE', 'TIMEOUT'))      AS failures,
+             COUNT(*) FILTER (WHERE "processingStatus" = 'FAILED')          AS failures,
+             COUNT(*) FILTER (WHERE outcome IN ('FAILURE', 'TIMEOUT'))      AS "businessFailures",
              AVG(GREATEST("receivedAt" - "timestamp", 0))::float8           AS "avgLagMs",
              MAX("timestamp")                                               AS "lastEventAt"
       FROM events
@@ -419,6 +421,7 @@ export class PrismaEventRepository implements EventRepository {
       source: row.source,
       total: Number(row.total),
       failures: Number(row.failures),
+      businessFailures: Number(row.businessFailures),
       avgLagMs: row.avgLagMs ?? 0,
       lastEventAt: row.lastEventAt === null ? 0 : Number(row.lastEventAt),
     }));

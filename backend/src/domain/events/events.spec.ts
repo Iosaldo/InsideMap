@@ -201,6 +201,28 @@ describe("source adapters", () => {
     expect(event.entityId).toBe("pi_1");
   });
 
+  it("normalizes invoice.payment_failed as a business failure and accepts it", () => {
+    // The last dotted segment is `payment_failed`, which detectors must see as
+    // a failure. That must not be confused with the pipeline rejecting the
+    // delivery: the adapter accepts the event.
+    const event = new StripeAdapter().normalize({
+      body: {
+        id: "evt_inv_failed",
+        type: "invoice.payment_failed",
+        created: 1_772_000_000,
+        data: { object: { id: "in_1", object: "invoice", status: "open" } },
+      },
+      headers: {},
+    });
+
+    expect(event.source).toBe("stripe");
+    expect(event.eventType).toBe("invoice.payment_failed");
+    expect(event.outcome).toBe("failure");
+    expect(event.severity).toBe("error");
+    expect(event.entityType).toBe("invoice");
+    expect(event.entityId).toBe("in_1");
+  });
+
   it("rejects a Stripe body missing its envelope", () => {
     expect(() => new StripeAdapter().normalize({ body: { type: "x" }, headers: {} })).toThrow(
       NormalizationError,

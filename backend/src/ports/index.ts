@@ -153,8 +153,21 @@ export interface EventRepository {
 export interface DeliveryStatsBySource {
   source: string;
   total: number;
-  /** Deliveries whose outcome was `failure` or `timeout`. */
+  /**
+   * Deliveries the pipeline itself failed to process.
+   *
+   * `processingStatus = failed`, which is also how dead-lettered events appear
+   * on the record. A business outcome of `failure` is not this: that is a
+   * successful delivery of a failed unit of work.
+   */
   failures: number;
+  /**
+   * Deliveries whose business outcome was `failure` or `timeout`.
+   *
+   * Detectors still reason over those outcomes. They must not inflate the
+   * integration error rate.
+   */
+  businessFailures: number;
   /** Mean ingestion lag in milliseconds, never negative. Zero when unmeasured. */
   avgLagMs: number;
   /** Most recent source-reported timestamp seen in the window. */
