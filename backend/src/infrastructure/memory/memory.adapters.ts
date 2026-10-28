@@ -11,6 +11,7 @@ import {
   type CanonicalEvent,
   type ProcessingStatus,
 } from "../../domain/events/canonical-event";
+import { scopeKeyFor } from "../../domain/processes/correlation";
 import type { Signal, SignalFilters } from "../../domain/signals/signal";
 import type {
   AccountCreation,
@@ -88,6 +89,7 @@ import type {
   EventStream,
   EventWriteResult,
   SignalRepository,
+  StalePendingEvent,
   StreamMessage,
 } from "../../ports";
 
@@ -196,6 +198,43 @@ export class MemoryEventRepository implements EventRepository {
     const event = this.byId.get(id);
     if (!event || event.organizationId !== organizationId) return;
     this.byId.set(id, { ...event, processingStatus: status });
+  }
+
+  async claimForProcessing(
+    organizationId: string,
+    id: string,
+    from: readonly ProcessingStatus[],
+  ): Promise<boolean> {
+    const event = this.byId.get(id);
+    if (!event || event.organizationId !== organizationId) return false;
+    if (!from.includes(event.processingStatus)) return false;
+    this.byId.set(id, { ...event, processingStatus: "processing" });
+    return true;
+  }
+
+  async listStalePending(beforeMs: number, limit: number): Promise<StalePendingEvent[]> {
+    return [...this.byId.values()]
+      .filter((event) => event.processingStatus === "pending" && event.receivedAt < beforeMs)
+      .sort((a, b) => a.receivedAt - b.receivedAt || (a.id < b.id ? -1 : 1))
+      .slice(0, limit)
+      .map((event) => ({
+        organizationId: event.organizationId,
+        eventId: event.id,
+        scopeKey: scopeKeyFor(event),
+      }));
+  }
+
+  async pendingBacklog(): Promise<{ pendingCount: number; oldestReceivedAt: number | null }> {
+    let pendingCount = 0;
+    let oldestReceivedAt: number | null = null;
+    for (const event of this.byId.values()) {
+      if (event.processingStatus !== "pending") continue;
+      pendingCount += 1;
+      if (oldestReceivedAt === null || event.receivedAt < oldestReceivedAt) {
+        oldestReceivedAt = event.receivedAt;
+      }
+    }
+    return { pendingCount, oldestReceivedAt };
   }
 
   async countByOrganization(organizationId: string): Promise<number> {
@@ -478,6 +517,13 @@ interface QueuedMessage {
  * queue double that delivered exactly once would let at-least-once bugs — the
  * ones that make idempotency matter — pass the test suite untouched.
  */
+function eventIdFromPayload(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  if (!("eventId" in payload)) return null;
+  const eventId = (payload as { eventId: unknown }).eventId;
+  return typeof eventId === "string" && eventId.length > 0 ? eventId : null;
+}
+
 @Injectable()
 export class MemoryEventStream implements EventStream {
   private readonly queue: QueuedMessage[] = [];
@@ -560,6 +606,33 @@ export class MemoryEventStream implements EventStream {
 
   async deadLetterDepth(): Promise<number> {
     return this.dead.length;
+  }
+
+  async reclaimStale(count: number): Promise<number> {
+    const now = Date.now();
+    let released = 0;
+    for (const message of this.queue) {
+      if (released >= count) break;
+      if (message.claimedAt === null) continue;
+      if (now - message.claimedAt < this.visibilityTimeoutMs) continue;
+      message.claimedAt = null;
+      released += 1;
+    }
+    return released;
+  }
+
+  async pendingCount(): Promise<number> {
+    return this.queue.filter((message) => message.claimedAt !== null).length;
+  }
+
+  async queuedEventIds(limit: number): Promise<Set<string>> {
+    const ids = new Set<string>();
+    for (const message of this.queue) {
+      if (ids.size >= limit) break;
+      const eventId = eventIdFromPayload(message.payload);
+      if (eventId) ids.add(eventId);
+    }
+    return ids;
   }
 
   /** Test and diagnostic access to what was discarded and why. */

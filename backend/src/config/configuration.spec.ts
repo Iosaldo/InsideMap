@@ -87,5 +87,55 @@ describe("loadConfiguration", () => {
     expect(config.EVENT_STREAM_VISIBILITY_TIMEOUT_MS).toBe(120_000);
     expect(config.OUTBOUND_TIMEOUT_MS).toBe(5_000);
     expect(config.OUTBOUND_MAX_IN_FLIGHT).toBe(4);
+    expect(config.EMBEDDED_WORKER).toBe(false);
+    expect(config.EVENT_STREAM_BATCH_SIZE).toBe(4);
+    expect(config.EVENT_STREAM_CONCURRENCY).toBe(1);
+    expect(config.EVENT_STREAM_BLOCK_MS).toBe(1_000);
+    expect(config.EVENT_WORKER_RECONCILE_INTERVAL_MS).toBe(300_000);
+    expect(config.EVENT_WORKER_STALE_PENDING_MS).toBe(300_000);
+    expect(config.EVENT_WORKER_RECONCILE_BATCH).toBe(16);
+  });
+
+  it("parses EMBEDDED_WORKER=true", () => {
+    const config = loadConfiguration({
+      NODE_ENV: "test",
+      PERSISTENCE_DRIVER: "memory",
+      STREAM_DRIVER: "memory",
+      EMBEDDED_WORKER: "true",
+    });
+    expect(config.EMBEDDED_WORKER).toBe(true);
+  });
+
+  it("refuses EMBEDDED_WORKER values that are not true or false", () => {
+    expect(() =>
+      loadConfiguration({
+        NODE_ENV: "test",
+        PERSISTENCE_DRIVER: "memory",
+        STREAM_DRIVER: "memory",
+        EMBEDDED_WORKER: "yes",
+      }),
+    ).toThrow(/EMBEDDED_WORKER/);
+  });
+
+  it("refuses a batch size above the memory cap", () => {
+    expect(() =>
+      loadConfiguration({
+        NODE_ENV: "test",
+        PERSISTENCE_DRIVER: "memory",
+        STREAM_DRIVER: "memory",
+        EVENT_STREAM_BATCH_SIZE: "64",
+      }),
+    ).toThrow(/EVENT_STREAM_BATCH_SIZE/);
+  });
+
+  it("refuses concurrency above the memory cap", () => {
+    expect(() =>
+      loadConfiguration({
+        NODE_ENV: "test",
+        PERSISTENCE_DRIVER: "memory",
+        STREAM_DRIVER: "memory",
+        EVENT_STREAM_CONCURRENCY: "8",
+      }),
+    ).toThrow(/EVENT_STREAM_CONCURRENCY/);
   });
 });

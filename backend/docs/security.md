@@ -24,12 +24,19 @@ insert whose `organizationId` does not match the scope is rejected. The API sets
 `app.organization_id` inside the same transaction as the query, because a pooled
 connection (PgBouncer transaction mode) does not keep a session setting. A few
 lookups run before a tenant is known — an API key prefix, a refresh token, a
-verified Stripe webhook, a worker listing every organization — and those set
-`app.rls_bypass` for that statement only. `users` and the one-time token tables
-stay without policies, because they are resolved by email or secret hash before
-any organization is chosen. The database role must not be a superuser and must
-not have `BYPASSRLS`; the API logs a warning at startup when it is, because
-those roles ignore policies even when they are forced.
+verified Stripe webhook — and those set `app.rls_bypass` for that statement
+only. The event consumer is not one of them: it has no user session, so each
+queued event is handled under `runWithOrganizationRls`, which puts
+`app.organization_id` on the connection in the same transaction as the query
+and never sets `rls_bypass`. That is what lets the API role (`insidemap_app`,
+no `BYPASSRLS`) see that tenant's rows. Recovery that spans tenants is two
+SECURITY DEFINER functions that return no payloads —
+`app_list_organization_ids()` and `app_pending_event_backlog()` — then event
+rows are read per organization. `users` and the one-time token tables stay
+without policies, because they are resolved by email or secret hash before any
+organization is chosen. The database role must not be a superuser and must not
+have `BYPASSRLS`; the API logs a warning at startup when it is, because those
+roles ignore policies even when they are forced.
 
 ## Credentials
 

@@ -46,6 +46,24 @@ export function runWithRls<T>(patch: Partial<Omit<RlsScope, "depth">>, fn: () =>
   return rlsStorage.run(next, fn);
 }
 
+/**
+ * Tenant scope for a background job that already knows the organization.
+ *
+ * Never sets `rls_bypass`. The event consumer uses this so a database role
+ * without BYPASSRLS (`insidemap_app`) can still see that tenant's rows:
+ * `enableRls` puts `app.organization_id` on the connection in the same
+ * transaction as each query.
+ */
+export function runWithOrganizationRls<T>(organizationId: string, fn: () => T): T {
+  if (!organizationId) {
+    throw new Error("runWithOrganizationRls requires an organization id");
+  }
+  return runWithRls(
+    { organizationId, userId: "", bypass: false, auditUnscoped: false },
+    fn,
+  );
+}
+
 type TxClient = Prisma.TransactionClient;
 
 function configStatements(client: PrismaClient | TxClient, scope: RlsScope) {

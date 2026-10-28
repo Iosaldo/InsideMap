@@ -236,6 +236,51 @@ export const configurationSchema = z
     EVENT_STREAM_VISIBILITY_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
     /** Override the per-process consumer name. Tests use this to run two consumers. */
     EVENT_STREAM_CONSUMER_NAME: z.string().min(1).optional(),
+    /**
+     * When true, the API process runs the same `EventWorkerService` loop on
+     * bootstrap. Default false: processing stays in `worker.ts`.
+     *
+     * Render Free has no worker plan, so production on that tier turns this on
+     * for the API service after approval. A dedicated worker and this flag
+     * together are safe — unique consumer names plus an atomic pending→processing
+     * claim — but one consumer is enough.
+     *
+     * Render Free web services sleep after 15 minutes idle. The loop pauses
+     * with the process; reconciliation catches up on the next request.
+     */
+    EMBEDDED_WORKER: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+    /**
+     * XREADGROUP COUNT. Bounded so a 512 MB free web service cannot load an
+     * unbounded batch into memory alongside HTTP.
+     */
+    EVENT_STREAM_BATCH_SIZE: z.coerce.number().int().min(1).max(32).default(4),
+    /**
+     * How many claimed messages to process at once. Default 1: a detection
+     * window is the heavy allocation, and Render Free shares 512 MB with HTTP.
+     */
+    EVENT_STREAM_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(1),
+    /**
+     * XREADGROUP BLOCK in milliseconds. 0 means do not wait (tests). A short
+     * positive block yields the event loop and keeps SIGTERM shutdown bounded
+     * by this value plus the in-flight item.
+     */
+    EVENT_STREAM_BLOCK_MS: z.coerce.number().int().min(0).max(10_000).default(1_000),
+    /**
+     * How often a running worker (embedded or dedicated) re-enqueues DB rows
+     * that are still pending and missing from the stream. PEL reclaim itself
+     * happens on every drain via XAUTOCLAIM.
+     */
+    EVENT_WORKER_RECONCILE_INTERVAL_MS: z.coerce.number().int().positive().default(5 * 60 * 1000),
+    /**
+     * Age after which a still-pending DB event is treated as missing from the
+     * stream (XADD failed, or Redis restarted without persistence).
+     */
+    EVENT_WORKER_STALE_PENDING_MS: z.coerce.number().int().positive().default(5 * 60 * 1000),
+    /** Max DB rows re-enqueued in one reconciliation pass. */
+    EVENT_WORKER_RECONCILE_BATCH: z.coerce.number().int().min(1).max(100).default(16),
     /** Per outbound POST. A hung Slack URL must not stall the worker loop. */
     OUTBOUND_TIMEOUT_MS: z.coerce.number().int().positive().default(5_000),
     /** Concurrent outbound deliveries per announce() call. */

@@ -7,6 +7,7 @@ import { AppConfigService } from "../../config/config.service";
 import { EventWorkerService } from "../../modules/processing/event-worker.service";
 import type { RetentionService } from "../../modules/entitlements/retention.service";
 import type { ProcessingService } from "../../modules/processing/processing.service";
+import { MemoryEventRepository } from "../memory/memory.adapters";
 import { RedisEventStream } from "./redis-event-stream";
 
 /**
@@ -100,6 +101,7 @@ describe.skipIf(!redisUrl)("RedisEventStream", () => {
       config(streamKey, "worker"),
       stream,
       { sweep: async () => ({ organizations: 0, eventsDeleted: 0, signalsDeleted: 0 }) } as RetentionService,
+      new MemoryEventRepository(),
     );
 
     await stream.publish({ eventId: "evt-poison" });
@@ -120,6 +122,24 @@ describe.skipIf(!redisUrl)("RedisEventStream", () => {
 
     const after = await worker.drainOnce(8, 0);
     expect(after.claimed).toBe(0);
+  });
+
+  it("reports pending count and queued event ids", async () => {
+    const streamKey = newKey();
+    const stream = await streamFor("worker", streamKey);
+
+    expect(await stream.pendingCount()).toBe(0);
+    expect(await stream.queuedEventIds(8)).toEqual(new Set());
+
+    await stream.publish({ eventId: "evt-a" });
+    await stream.publish({ eventId: "evt-b" });
+
+    expect(await stream.depth()).toBe(2);
+    expect(await stream.queuedEventIds(8)).toEqual(new Set(["evt-a", "evt-b"]));
+
+    const claimed = await stream.consume(1, 0);
+    expect(claimed).toHaveLength(1);
+    expect(await stream.pendingCount()).toBe(1);
   });
 });
 

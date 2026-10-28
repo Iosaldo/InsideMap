@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
-import { runWithRls } from "./rls-context";
+import { runWithOrganizationRls, runWithRls } from "./rls-context";
 import { PrismaService } from "./prisma.service";
 import { clampLimit, decodeCursor, encodeCursor } from "../pagination";
 import type { Organization, Plan } from "../../domain/accounts/account";
@@ -13,6 +13,7 @@ import type {
   EventSeverity,
   ProcessingStatus,
 } from "../../domain/events/canonical-event";
+import { scopeKeyFor } from "../../domain/processes/correlation";
 import type {
   Signal,
   SignalCategory,
@@ -111,6 +112,7 @@ import type {
   EventRepository,
   EventWriteResult,
   SignalRepository,
+  StalePendingEvent,
 } from "../../ports";
 
 /**
@@ -213,6 +215,8 @@ function invert<K extends string, V extends string>(source: Record<K, V>): Recor
 
 @Injectable()
 export class PrismaEventRepository implements EventRepository {
+  private readonly logger = new Logger(PrismaEventRepository.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
   async insertIfAbsent(event: CanonicalEvent): Promise<EventWriteResult> {
@@ -321,6 +325,91 @@ export class PrismaEventRepository implements EventRepository {
         processingError: error ?? null,
       },
     });
+  }
+
+  async claimForProcessing(
+    organizationId: string,
+    id: string,
+    from: readonly ProcessingStatus[],
+  ): Promise<boolean> {
+    if (from.length === 0) return false;
+    const result = await this.prisma.event.updateMany({
+      where: {
+        id,
+        organizationId,
+        processingStatus: { in: from.map((status) => PROCESSING_TO_DB[status] as never) },
+      },
+      data: {
+        processingStatus: "PROCESSING",
+        processingError: null,
+      },
+    });
+    return result.count > 0;
+  }
+
+  async listStalePending(beforeMs: number, limit: number): Promise<StalePendingEvent[]> {
+    // Cross-tenant listing of organization ids is the only privileged step
+    // (SECURITY DEFINER, ids only). Each event read then sets
+    // app.organization_id and never rls_bypass, so insidemap_app without
+    // BYPASSRLS can still recover stuck pending rows.
+    const organizations = await this.listOrganizationIdsForRecovery();
+    this.logger.log(
+      { organizations: organizations.length, limit },
+      "event recovery scan (SECURITY DEFINER org list; per-org RLS for events)",
+    );
+
+    const collected: StalePendingEvent[] = [];
+    const before = BigInt(Math.trunc(beforeMs));
+
+    for (const organizationId of organizations) {
+      if (collected.length >= limit) break;
+      const remaining = limit - collected.length;
+      const rows = await runWithOrganizationRls(organizationId, () =>
+        this.prisma.event.findMany({
+          where: {
+            organizationId,
+            processingStatus: "PENDING",
+            receivedAt: { lt: before },
+          },
+          orderBy: [{ receivedAt: "asc" }, { id: "asc" }],
+          take: remaining,
+          select: { id: true, organizationId: true, processId: true, source: true },
+        }),
+      );
+      for (const row of rows) {
+        collected.push({
+          organizationId: row.organizationId,
+          eventId: row.id,
+          scopeKey: scopeKeyFor({ processId: row.processId, source: row.source }),
+        });
+      }
+    }
+
+    return collected;
+  }
+
+  /**
+   * Organization ids for the recovery sweep. Not rls_bypass: a SECURITY DEFINER
+   * function owned by the migration role returns only `id`.
+   */
+  private async listOrganizationIdsForRecovery(): Promise<string[]> {
+    const rows = await this.prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM app_list_organization_ids()
+    `;
+    return rows.map((row) => row.id);
+  }
+
+  async pendingBacklog(): Promise<{ pendingCount: number; oldestReceivedAt: number | null }> {
+    const rows = await this.prisma.$queryRaw<
+      Array<{ pending_count: bigint; oldest_received_at: bigint | null }>
+    >`
+      SELECT pending_count, oldest_received_at FROM app_pending_event_backlog()
+    `;
+    const row = rows[0];
+    return {
+      pendingCount: row ? Number(row.pending_count) : 0,
+      oldestReceivedAt: row?.oldest_received_at == null ? null : Number(row.oldest_received_at),
+    };
   }
 
   async countByOrganization(organizationId: string): Promise<number> {
