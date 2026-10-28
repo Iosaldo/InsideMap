@@ -30,6 +30,19 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: insightos
+          POSTGRES_PASSWORD: insightos
+          POSTGRES_DB: insightos
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U insightos -d insightos"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     steps:
       - uses: actions/checkout@v4
@@ -68,12 +81,23 @@ jobs:
       - name: Lint
         run: npm run lint
 
+      - name: Apply migrations
+        # Owner connection (BYPASSRLS). The RLS suite then opens a second
+        # client as insidemap_app, which this migration creates without a password.
+        run: npx prisma migrate deploy
+        env:
+          DATABASE_URL: postgresql://insightos:insightos@localhost:5432/insightos
+          DIRECT_URL: postgresql://insightos:insightos@localhost:5432/insightos
+
       - name: Test
         # In-memory adapters cover the product. REDIS_URL turns on the Redis
         # stream tests: reclaim of idle PEL entries and poison-message DLQ.
+        # DATABASE_URL turns on rls-tenant-isolation.spec.ts against pgvector.
         run: npm run test
         env:
           REDIS_URL: redis://localhost:6379
+          DATABASE_URL: postgresql://insightos:insightos@localhost:5432/insightos
+          DIRECT_URL: postgresql://insightos:insightos@localhost:5432/insightos
 
       - name: Build
         run: npm run build

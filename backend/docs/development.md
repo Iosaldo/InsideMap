@@ -51,7 +51,7 @@ The console (`npm run dev` in the repository root) reaches the API through
 | `npm run dev`             | API with reload                             |
 | `npm run dev:worker`      | Worker with reload                          |
 | `npm run prisma:migrate`  | Apply migrations                            |
-| `npm test`                | Full suite — 437 tests, needs no services   |
+| `npm test`                | Full suite. Needs no services locally; CI sets `REDIS_URL` and `DATABASE_URL` so Redis stream tests and RLS isolation tests against pgvector run too. |
 | `npm run test:watch`      | Watch mode                                  |
 | `npm run test:coverage`   | Coverage report                             |
 | `npm run typecheck`       | `tsc --noEmit`                              |

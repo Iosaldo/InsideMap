@@ -64,6 +64,10 @@ services:
           name: insidemap-redis
           type: keyvalue
           property: connectionString
+      # DATABASE_URL: runtime role `insidemap_app` (no BYPASSRLS). On Supavisor
+      # the username is `insidemap_app.<project-ref>`. DIRECT_URL stays the
+      # schema owner for `prisma migrate deploy`. See backend/docs/rls-runtime-role.md.
+      # Do not change these from the Blueprint — set them in the Dashboard.
       - key: DATABASE_URL
         sync: false
       - key: DIRECT_URL

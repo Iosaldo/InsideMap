@@ -36,7 +36,13 @@ rows are read per organization. `users` and the one-time token tables stay
 without policies, because they are resolved by email or secret hash before any
 organization is chosen. The database role must not be a superuser and must not
 have `BYPASSRLS`; the API logs a warning at startup when it is, because those
-roles ignore policies even when they are forced.
+roles ignore policies even when they are forced. Production `DATABASE_URL` is
+the dedicated role `insidemap_app` (created by migration
+`20261028161000_insidemap_app_runtime_role`, password out of band). `DIRECT_URL`
+stays the schema owner so `prisma migrate deploy` can still run. Tables added
+after the original RLS migration — `rag_document_sources`, `rag_document_chunks`,
+`ml_predictions` — have the same `FORCE ROW LEVEL SECURITY` / `tenant_isolation`
+contract. Rollout: `docs/rls-runtime-role.md`.
 
 ## Credentials
 

@@ -33,13 +33,16 @@ generator client {
   previewFeatures = ["postgresqlExtensions"]
 }
 
-// `url` is the pooled connection the running application uses. Against a
-// transaction pooler (Supabase's :6543, PgBouncer) it must carry `?pgbouncer=true`,
-// or Prisma's prepared statements collide across reused connections and every
-// query fails with `42P05: prepared statement "s1" already exists`.
+// `url` (`DATABASE_URL`) is the pooled connection the running application uses.
+// It must be a role WITHOUT superuser or BYPASSRLS (`insidemap_app`); otherwise
+// FORCE RLS is a no-op. Against a transaction pooler (Supabase's :6543,
+// PgBouncer) it must carry `?pgbouncer=true`, or Prisma's prepared statements
+// collide across reused connections and every query fails with `42P05`.
+// On Supavisor the username is `insidemap_app.<project-ref>`.
 //
-// `directUrl` is a session connection (:5432) used only by the migration engine,
-// which cannot run through a transaction pooler at all. Without it `prisma migrate`
+// `directUrl` (`DIRECT_URL`) is a session connection (:5432) used only by the
+// migration engine, which cannot run through a transaction pooler at all, and
+// must stay the schema owner (`postgres` on Supabase). Without it `prisma migrate`
 // fails with that same 42P05 and no migration can be applied.
 datasource db {
   provider   = "postgresql"

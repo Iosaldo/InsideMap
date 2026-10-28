@@ -16,9 +16,11 @@ when half of them were speculative; they are not any more.
 - **Tenancy.** Every tenant-owned row carries `organizationId` and is indexed on
   it first. The value always comes from the authenticated credential — never
   from a request body, query string or header. Postgres row-level security
-  (`FORCE ROW LEVEL SECURITY`, migration `20261010200000_row_level_security`)
-  rejects a read or write whose organization does not match
-  `app.organization_id`. See `docs/security.md`.
+  (`FORCE ROW LEVEL SECURITY`, migrations `20261010200000_row_level_security`
+  and `20261028160000_rag_ml_row_level_security`) rejects a read or write whose
+  organization does not match `app.organization_id`. Runtime connects as
+  `insidemap_app` (no `BYPASSRLS`); migrations keep using the schema owner via
+  `DIRECT_URL`. See `docs/security.md` and `docs/rls-runtime-role.md`.
 - **Time.** Domain instants are `BigInt` epoch milliseconds, matching the domain
   model and the frontend; only row lifecycle columns (`createdAt`, `updatedAt`)
   are `DateTime`. Storing an event's timestamp as `timestamptz` and the same
@@ -117,6 +119,12 @@ no query that needs it.
 | `20260822111700_list_query_indexes` | Two covering indexes for list queries: `process_configs(organizationId, archivedAt)` and `simulations(organizationId, createdAt)` |
 | `20260907120000_mfa` | MFA columns and backup codes |
 | `20260907140000_session_grace_refresh` | `sessions.graceRefreshEncrypted` / `graceExpiresAt` for refresh reuse within a short window |
+| `20261010200000_row_level_security` | `FORCE RLS` + `tenant_isolation` on tenant tables |
+| `20261018130000_rag_pgvector` | `rag_document_sources` / `rag_document_chunks` + pgvector |
+| `20261018180000_ml_predictions` | Cached ML snapshots |
+| `20261028140000_event_recovery_security_definer` | Cross-tenant recovery without `rls_bypass` |
+| `20261028160000_rag_ml_row_level_security` | `FORCE RLS` on `rag_*` and `ml_predictions` |
+| `20261028161000_insidemap_app_runtime_role` | Runtime role `insidemap_app` without `BYPASSRLS` |
 
 The second migration adds `slug` and `updatedAt` to a table that may already
 hold rows, so it adds them nullable, backfills the slug from `scopeKey`, breaks
@@ -131,8 +139,9 @@ filters on exactly those two columns, in that order.
 Migrations run through `DIRECT_URL`, not `DATABASE_URL`. The migration engine
 cannot run through a transaction pooler with or without `?pgbouncer=true`, so
 behind Supabase or PgBouncer the two must point at different ports — 5432 for
-migrations, 6543 for the running application. The application never reads
-`DIRECT_URL`.
+migrations, 6543 for the running application. `DIRECT_URL` is the schema owner
+(`postgres` on Supabase). `DATABASE_URL` is the runtime role `insidemap_app`.
+The application never reads `DIRECT_URL`.
 
 ## Signal fingerprints
 

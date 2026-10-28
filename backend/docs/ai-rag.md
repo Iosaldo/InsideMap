@@ -67,6 +67,7 @@ omissão. A API continua a arrancar e a Fase 1 funciona na mesma.
 - `ai.service.ts` — adiciona ao system prompt as regras de citação em pt-PT.
 - `prisma/schema.prisma` — ativa `postgresqlExtensions` + declara `extensions = [vector]` + adiciona `RagDocumentSource` e `RagDocumentChunk` com a coluna `embedding` como `Unsupported("vector(1024)")`.
 - `prisma/migrations/20261018130000_rag_pgvector/migration.sql` — cria a extensão, as tabelas, os índices HNSW/GIN e o trigger que mantém o `tsvector` sincronizado.
+- `prisma/migrations/20261028160000_rag_ml_row_level_security/migration.sql` — `FORCE RLS` + `tenant_isolation` em `rag_*` (e `ml_predictions`). Sem isto, um filtro em falta na aplicação podia devolver documentos de outra organização.
 
 ---
 
