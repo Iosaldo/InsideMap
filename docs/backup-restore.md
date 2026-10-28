@@ -20,7 +20,7 @@ para ensaio.
 | --- | --- | --- |
 | Orquestração | GitHub Actions (`postgres-backup.yml`) | O repositório já é privado; o plano Free inclui minutos suficientes; `workflow_dispatch` permite um ensaio manual. |
 | Horário | `0 3 * * *` (03:00 UTC) | 03:00 Europe/Lisbon no Inverno (WET). No horário de Verão (WEST) corre às 04:00 — «por volta das 03:00». |
-| Cliente `pg_dump` | **PostgreSQL 17**, pinado | O Supabase reporta Postgres 17.x neste projecto. O script confirma o *major* do servidor (`SHOW server_version`) e aborta se divergir. |
+| Cliente `pg_dump` | **PostgreSQL 17**, pinado | O Supabase reporta Postgres 17.x neste projecto. O *runner* Ubuntu pode ter o cliente 18 no PATH; o fluxo instala `postgresql-client-17` e usa `/usr/lib/postgresql/17/bin`. Confirma o *major* do servidor (`SHOW server_version`) e aborta se divergir. |
 | Formato | Custom (`-Fc`), depois `age` | Permite `pg_restore` selectivo. O plain-text gzip seria maior e menos flexível. |
 | Esquemas | `public`, `auth`, `storage` | `public` é o produto. `auth` traz `auth.users` e sessões GoTrue. `storage` traz o *catálogo* dos objectos, **não** os ficheiros dos buckets. |
 | Ligação | Pooler de **sessão** (porta 5432) com `sslmode=require` | Os *runners* do GitHub são IPv4; a ligação directa do Supabase Free é IPv6. `pg_dump` precisa de sessão, não do pooler de transacção (6543). |

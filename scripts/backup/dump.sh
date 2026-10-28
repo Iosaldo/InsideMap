@@ -49,6 +49,12 @@ if [ -n "$PASSPHRASE" ]; then
   echo "::add-mask::${PASSPHRASE}"
 fi
 
+# shellcheck disable=SC1091
+. "$ROOT/scripts/backup/pg-bin.sh"
+if ! use_pg_major "$PG_MAJOR"; then
+  echo "Corra scripts/backup/install-client.sh ${PG_MAJOR}." >&2
+  exit 1
+fi
 if ! command -v pg_dump >/dev/null 2>&1; then
   echo "pg_dump não está no PATH. Corra scripts/backup/install-client.sh ${PG_MAJOR}." >&2
   exit 1
