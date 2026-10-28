@@ -1,0 +1,35 @@
+# Phase 3 — predictive ML micro-service.
+#
+# Pinned to minor versions so a reproducible training run three months from
+# now still produces the same artefact. Patch versions are left floating so
+# security updates land without a dedicated bump; a frozen full-lockfile
+# would stay stale between releases, which is the worse failure mode.
+
+# HTTP surface. starlette comes with fastapi and is pinned transitively.
+fastapi>=0.115,<0.120
+uvicorn[standard]>=0.32,<0.40
+pydantic>=2.9,<3.0
+
+# Data + numeric kernel. pandas 2.x is a hard requirement for the
+# duration-aware groupby we lean on in features.
+numpy>=1.26,<3.0
+pandas>=2.1,<3.0
+
+# ML. scikit-learn is used both for the fallback anomaly detector
+# (IsolationForest) and for its calibration utilities. lightgbm is the
+# plan's recommended tabular model for predictive process monitoring.
+scikit-learn>=1.4,<2.0
+lightgbm>=4.1,<5.0
+
+# Forecasting. statsmodels keeps the install footprint small compared to
+# the heavier StatsForecast; AutoARIMA/ETS live here too.
+statsmodels>=0.14,<0.15
+
+# Serialisation. joblib is what sklearn/lightgbm serialise through, and the
+# only runtime dep for restoring a trained model.
+joblib>=1.3,<2.0
+
+# Test tooling. httpx is required by FastAPI's TestClient; pytest is the
+# runner and tracks coverage separately.
+pytest>=8.0,<9.0
+httpx>=0.27,<1.0

@@ -70,7 +70,15 @@ import { OverviewService } from "./modules/overview/overview.service";
 import { AiController } from "./modules/ai/ai.controller";
 import { AiService } from "./modules/ai/ai.service";
 import { AiToolsService } from "./modules/ai/ai.tools";
+import { McpController } from "./modules/ai/mcp/mcp.controller";
+import { McpService } from "./modules/ai/mcp/mcp.service";
 import { LlmClient } from "./modules/ai/llm.client";
+import { EmbeddingsClient } from "./modules/ai/rag/embeddings.client";
+import { RagController } from "./modules/ai/rag/rag.controller";
+import { RagService } from "./modules/ai/rag/rag.service";
+import { MlClient } from "./modules/ai/ml/ml.client";
+import { MlController } from "./modules/ai/ml/ml.controller";
+import { MlService } from "./modules/ai/ml/ml.service";
 import { EventWorkerService } from "./modules/processing/event-worker.service";
 import { ConnectorLifecycleService } from "./modules/integrations/connector-lifecycle.service";
 import { ProcessingService } from "./modules/processing/processing.service";
@@ -92,115 +100,7 @@ import { ID_GENERATOR, type IdGenerator } from "./ports";
  * ships unguarded: nothing fails, nothing warns, and the omission is invisible
  * in review.
  */
-@Module({
-  imports: [AppConfigModule, InfrastructureModule.forRoot()],
-  controllers: [
-    AuthController,
-    OAuthController,
-    HealthController,
-    AccountsController,
-    IngestionController,
-    EventsController,
-    SignalsController,
-    OverviewController,
-    ProcessesController,
-    RecommendationsController,
-    SimulationsController,
-    IntegrationsController,
-    OrganizationController,
-    NotificationsController,
-    BillingController,
-    BillingWebhookController,
-    PlansController,
-  ],
-  providers: [
-    { provide: APP_GUARD, useClass: AuthenticationGuard },
-    { provide: APP_INTERCEPTOR, useClass: RlsInterceptor },
-    ApiKeyService,
-    ApiKeyAuthenticator,
-    PasswordService,
-    PasswordResetService,
-    MfaService,
-    OAuthService,
-    TokenService,
-    AuthService,
-    WebhookSignatureService,
-    AuthenticationGuard,
-    IpAllowlistService,
-    WebhookGuard,
-    SlackWebhookGuard,
-    ProvisioningGuard,
-    RateLimitGuard,
-    PublicRateLimitGuard,
-    AccountsService,
-    IngestionService,
-    ProcessingService,
-    SignalDispatcherService,
-    EventWorkerService,
-    OverviewService,
-    ProcessesService,
-    RecommendationsService,
-    SimulationsService,
-    IntegrationsService,
-    IntegrationsOAuthService,
-    ConnectorLifecycleService,
-    EntitlementsService,
-    RetentionService,
-    BillingService,
-    {
-      // Same reason as `OAuthProviderRegistry` below: the constructor takes its
-      // list as an argument with a default, which DI would try to resolve.
-      provide: ConnectorRegistry,
-      useFactory: (config: AppConfigService) =>
-        new ConnectorRegistry([
-          new GitHubConnector(),
-          new SlackConnector(),
-          new PostgresConnector({
-            allowPrivate: config.get("POSTGRES_CONNECTOR_ALLOW_PRIVATE") === "true",
-            allowLoopback: config.get("NODE_ENV") !== "production",
-            allowInsecureSsl: config.get("NODE_ENV") !== "production",
-          }),
-        ]),
-      inject: [AppConfigService],
-    },
-    OrganizationService,
-    {
-      // A factory, because the registry takes its provider list as a
-      // constructor argument with a default — which Nest's DI would otherwise
-      // try to resolve as an injectable.
-      provide: OAuthProviderRegistry,
-      useFactory: () => new OAuthProviderRegistry(),
-    },
-    {
-      provide: SourceAdapterRegistry,
-      useFactory: () =>
-        new SourceAdapterRegistry([
-          new GenericWebhookAdapter(),
-          new StripeAdapter(),
-          new GitHubAdapter(),
-          new SlackAdapter(),
-          new PostgresAdapter(),
-        ]),
-    },
-    {
-      provide: DetectionEngine,
-      useFactory: (ids: IdGenerator) =>
-        new DetectionEngine(
-          [
-            new ErrorRateDetector(),
-            new LatencyDetector(),
-            new SlaBreachDetector(),
-            // Calibrated for CI's shape rather than transactional traffic; the
-            // gates the other three use are unreachable at a repository's volume.
-            new CiHealthDetector(),
-          ],
-          ids,
-        ),
-      inject: [ID_GENERATOR],
-    },
-  ],
-  exports: [EventWorkerService, ProcessingService],
-})
+@Module({})
 export class AppModule implements NestModule {
   /**
    * Assembles the graph.
@@ -234,20 +134,30 @@ export class AppModule implements NestModule {
         IntegrationsController,
         OrganizationController,
         NotificationsController,
+        BillingController,
+        BillingWebhookController,
+        PlansController,
         AiController,
+        McpController,
+        RagController,
+        MlController,
       ],
       providers: [
         { provide: APP_GUARD, useClass: AuthenticationGuard },
+        { provide: APP_INTERCEPTOR, useClass: RlsInterceptor },
         ApiKeyService,
         ApiKeyAuthenticator,
         PasswordService,
         PasswordResetService,
+        MfaService,
         OAuthService,
         TokenService,
         AuthService,
         WebhookSignatureService,
         AuthenticationGuard,
+        IpAllowlistService,
         WebhookGuard,
+        SlackWebhookGuard,
         ProvisioningGuard,
         RateLimitGuard,
         PublicRateLimitGuard,
@@ -262,16 +172,35 @@ export class AppModule implements NestModule {
         SimulationsService,
         IntegrationsService,
         IntegrationsOAuthService,
+        ConnectorLifecycleService,
+        EntitlementsService,
+        RetentionService,
+        BillingService,
         {
           // Same reason as `OAuthProviderRegistry` below: the constructor takes its
           // list as an argument with a default, which DI would try to resolve.
           provide: ConnectorRegistry,
-          useFactory: () => new ConnectorRegistry(),
+          useFactory: (config: AppConfigService) =>
+            new ConnectorRegistry([
+              new GitHubConnector(),
+              new SlackConnector(),
+              new PostgresConnector({
+                allowPrivate: config.get("POSTGRES_CONNECTOR_ALLOW_PRIVATE") === "true",
+                allowLoopback: config.get("NODE_ENV") !== "production",
+                allowInsecureSsl: config.get("NODE_ENV") !== "production",
+              }),
+            ]),
+          inject: [AppConfigService],
         },
         OrganizationService,
         LlmClient,
+        EmbeddingsClient,
+        RagService,
+        MlClient,
+        MlService,
         AiToolsService,
         AiService,
+        McpService,
         {
           // A factory, because the registry takes its provider list as a
           // constructor argument with a default — which Nest's DI would otherwise
@@ -287,6 +216,7 @@ export class AppModule implements NestModule {
               new StripeAdapter(),
               new GitHubAdapter(),
               new SlackAdapter(),
+              new PostgresAdapter(),
             ]),
         },
         {
