@@ -74,7 +74,7 @@ const RULES: IntentRule[] = [
   {
     intent: "sinais_criticos",
     patterns: [
-      /\bsinal(is)?\b/,
+      /\bsina(?:l|is)\b/,
       /\balerta(s)?\b/,
       /\bcritico(s)?\b/,
       /\bo que (e que )?est[aá] (mal|errado)/,
