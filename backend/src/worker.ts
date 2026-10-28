@@ -18,6 +18,9 @@ import { ConnectorLifecycleService } from "./modules/integrations/connector-life
  * them means detection work — which is bursty and CPU-bound — cannot delay
  * ingestion, and the two scale on different signals: the API on request rate,
  * the worker on queue depth.
+ *
+ * Render Free has no worker plan. On that tier the API sets `EMBEDDED_WORKER=true`
+ * instead of running this process. This entrypoint remains the paid-plan path.
  */
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.createApplicationContext(AppModule.forRoot(), { bufferLogs: true });

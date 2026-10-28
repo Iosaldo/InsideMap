@@ -4,7 +4,7 @@ import type { Response } from "express";
 
 import { Public } from "../auth/decorators";
 import { AppConfigService } from "../../config/config.service";
-import { EVENT_STREAM, type EventStream } from "../../ports";
+import { EVENT_REPOSITORY, EVENT_STREAM, type EventRepository, type EventStream } from "../../ports";
 import { PrismaService } from "../../infrastructure/prisma/prisma.service";
 
 /**
@@ -26,6 +26,14 @@ interface DependencyStatus {
   detail?: string;
 }
 
+/** Queue lag. Counts and an age only — no event ids, payloads, or tenants. */
+interface QueueHealth {
+  streamDepth: number;
+  streamPending: number;
+  pendingEvents: number;
+  oldestPendingAgeMs: number | null;
+}
+
 @ApiTags("health")
 @Controller("health")
 // Probes must answer before any credential exists — a readiness check that
@@ -38,6 +46,7 @@ export class HealthController {
   constructor(
     private readonly config: AppConfigService,
     @Inject(EVENT_STREAM) private readonly stream: EventStream,
+    @Inject(EVENT_REPOSITORY) private readonly events: EventRepository,
     /**
      * Named concretely, unlike everything else that reaches infrastructure.
      *
@@ -54,13 +63,14 @@ export class HealthController {
   @Get()
   @ApiOperation({ summary: "Overall service health" })
   async health(@Res() response: Response): Promise<void> {
-    const dependencies = await this.probe();
+    const { dependencies, queue } = await this.probe();
     const healthy = dependencies.every((dependency) => dependency.status === "up");
 
     response.status(healthy ? 200 : 503).json({
       status: healthy ? "ok" : "degraded",
       uptimeSeconds: Math.round(process.uptime()),
       dependencies,
+      queue,
     });
   }
 
@@ -73,13 +83,17 @@ export class HealthController {
   @Get("ready")
   @ApiOperation({ summary: "Readiness — can the process serve traffic?" })
   async ready(@Res() response: Response): Promise<void> {
-    const dependencies = await this.probe();
+    const { dependencies, queue } = await this.probe();
     const ready = dependencies.every((dependency) => dependency.status === "up");
 
-    response.status(ready ? 200 : 503).json({ status: ready ? "ready" : "not-ready", dependencies });
+    response.status(ready ? 200 : 503).json({
+      status: ready ? "ready" : "not-ready",
+      dependencies,
+      queue,
+    });
   }
 
-  private async probe(): Promise<DependencyStatus[]> {
+  private async probe(): Promise<{ dependencies: DependencyStatus[]; queue: QueueHealth | undefined }> {
     const checks: DependencyStatus[] = [];
 
     /**
@@ -102,9 +116,44 @@ export class HealthController {
     // A stream that cannot report its depth cannot be consumed from either, so
     // this doubles as a connectivity check.
     const streamName = this.config.get("STREAM_DRIVER") === "redis" ? "redis" : "stream(memory)";
-    checks.push(await this.check(streamName, async () => `depth=${await this.stream.depth()}`));
+    let streamDepth = 0;
+    let streamPending = 0;
+    checks.push(
+      await this.check(streamName, async () => {
+        streamDepth = await this.stream.depth();
+        streamPending = await this.stream.pendingCount();
+        return `depth=${streamDepth} pending=${streamPending}`;
+      }),
+    );
 
-    return checks;
+    const queue = await this.queueHealth(streamDepth, streamPending, checks[checks.length - 1]?.status === "up");
+    return { dependencies: checks, queue };
+  }
+
+  /**
+   * Oldest pending age is diagnostic, not a readiness dependency. A failure
+   * here must not pull the replica out of rotation.
+   */
+  private async queueHealth(
+    streamDepth: number,
+    streamPending: number,
+    streamUp: boolean,
+  ): Promise<QueueHealth | undefined> {
+    if (!streamUp) return undefined;
+    try {
+      const backlog = await this.events.pendingBacklog();
+      const oldestPendingAgeMs =
+        backlog.oldestReceivedAt === null ? null : Math.max(0, Date.now() - backlog.oldestReceivedAt);
+      return {
+        streamDepth,
+        streamPending,
+        pendingEvents: backlog.pendingCount,
+        oldestPendingAgeMs,
+      };
+    } catch (error) {
+      this.logger.error({ error }, "Readiness probe: pending backlog unreadable");
+      return { streamDepth, streamPending, pendingEvents: 0, oldestPendingAgeMs: null };
+    }
   }
 
   /**

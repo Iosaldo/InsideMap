@@ -20,6 +20,7 @@ import {
   type ProcessConfigRepository,
   type SignalRepository,
 } from "../../ports";
+import type { ProcessingStatus } from "../../domain/events/canonical-event";
 import type { EventQueuedMessage } from "../ingestion/ingestion.service";
 import type { Signal } from "../../domain/signals/signal";
 import { SignalDispatcherService } from "./signal-dispatcher.service";
@@ -161,11 +162,21 @@ export class ProcessingService {
     return config;
   }
 
-  async handle(message: EventQueuedMessage): Promise<ProcessingOutcome> {
-    return runWithRls({ organizationId: message.organizationId }, () => this.handleInScope(message));
+  /**
+   * `deliveryCount` is the stream's redelivery counter. First delivery may only
+   * claim `pending`. A redelivery may reclaim `processing` (crash) or `failed`
+   * (retry). Already `processed` / `duplicate` is always a skip.
+   */
+  async handle(message: EventQueuedMessage, deliveryCount = 1): Promise<ProcessingOutcome> {
+    return runWithRls({ organizationId: message.organizationId }, () =>
+      this.handleInScope(message, deliveryCount),
+    );
   }
 
-  private async handleInScope(message: EventQueuedMessage): Promise<ProcessingOutcome> {
+  private async handleInScope(
+    message: EventQueuedMessage,
+    deliveryCount: number,
+  ): Promise<ProcessingOutcome> {
     const event = await this.events.findById(message.organizationId, message.eventId);
 
     if (!event) {
@@ -175,7 +186,23 @@ export class ProcessingService {
       return { evaluated: false, signalsWritten: 0, signalsResolved: 0 };
     }
 
-    await this.events.markProcessingStatus(event.organizationId, event.id, "processing");
+    if (event.processingStatus === "processed" || event.processingStatus === "duplicate") {
+      this.logger.debug({ ...message, status: event.processingStatus }, "Skipping already-handled event");
+      return { evaluated: false, signalsWritten: 0, signalsResolved: 0 };
+    }
+
+    const from: ProcessingStatus[] = ["pending"];
+    if (deliveryCount > 1) {
+      from.push("processing", "failed");
+    }
+
+    const claimed = await this.events.claimForProcessing(event.organizationId, event.id, from);
+    if (!claimed) {
+      // Another consumer won the pending→processing transition, or the status
+      // is not one this delivery is allowed to reclaim.
+      this.logger.debug({ ...message, status: event.processingStatus }, "Skipping event that is no longer claimable");
+      return { evaluated: false, signalsWritten: 0, signalsResolved: 0 };
+    }
 
     try {
       const outcome = await this.evaluateWindow(message.organizationId, message.scopeKey, event.processId);

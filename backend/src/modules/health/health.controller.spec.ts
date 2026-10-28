@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { HealthController } from "./health.controller";
 import type { AppConfigService } from "../../config/config.service";
 import type { PrismaService } from "../../infrastructure/prisma/prisma.service";
-import type { EventStream } from "../../ports";
+import type { EventRepository, EventStream } from "../../ports";
 
 /**
  * Readiness decides whether a replica is handed traffic, so the invariant is
@@ -17,6 +17,8 @@ import type { EventStream } from "../../ports";
 
 function controllerWith(options: {
   streamDepth?: () => Promise<number>;
+  streamPending?: () => Promise<number>;
+  pendingBacklog?: () => Promise<{ pendingCount: number; oldestReceivedAt: number | null }>;
   prisma?: PrismaService | undefined;
   streamDriver?: "redis" | "memory";
 }): HealthController {
@@ -26,9 +28,15 @@ function controllerWith(options: {
 
   const stream = {
     depth: options.streamDepth ?? (async () => 0),
+    pendingCount: options.streamPending ?? (async () => 0),
   } as unknown as EventStream;
 
-  const controller = new HealthController(config, stream, options.prisma);
+  const events = {
+    pendingBacklog:
+      options.pendingBacklog ?? (async () => ({ pendingCount: 0, oldestReceivedAt: null })),
+  } as unknown as EventRepository;
+
+  const controller = new HealthController(config, stream, events, options.prisma);
   // The probe logs the reason it is hiding from the response; tests should not
   // print a stack for a failure they arranged on purpose.
   vi.spyOn(controller["logger"], "error").mockImplementation(() => undefined);
@@ -49,6 +57,12 @@ function responseSpy() {
       return json.mock.calls[0]?.[0] as {
         status: string;
         dependencies: { name: string; status: string; detail?: string }[];
+        queue?: {
+          streamDepth: number;
+          streamPending: number;
+          pendingEvents: number;
+          oldestPendingAgeMs: number | null;
+        };
       };
     },
   };
@@ -70,8 +84,33 @@ describe("readiness", () => {
     expect(spy.body.status).toBe("ready");
     expect(spy.body.dependencies).toEqual([
       { name: "postgres", status: "up", detail: undefined },
-      { name: "stream(memory)", status: "up", detail: "depth=0" },
+      { name: "stream(memory)", status: "up", detail: "depth=0 pending=0" },
     ]);
+    expect(spy.body.queue).toEqual({
+      streamDepth: 0,
+      streamPending: 0,
+      pendingEvents: 0,
+      oldestPendingAgeMs: null,
+    });
+  });
+
+  it("reports oldest pending age and stream pending without leaking identities", async () => {
+    const spy = responseSpy();
+    const receivedAt = Date.now() - 60_000;
+    await controllerWith({
+      prisma: workingPrisma,
+      streamDepth: async () => 76,
+      streamPending: async () => 76,
+      pendingBacklog: async () => ({ pendingCount: 76, oldestReceivedAt: receivedAt }),
+    }).ready(spy.response);
+
+    expect(spy.status).toBe(200);
+    expect(spy.body.queue?.streamDepth).toBe(76);
+    expect(spy.body.queue?.streamPending).toBe(76);
+    expect(spy.body.queue?.pendingEvents).toBe(76);
+    expect(spy.body.queue?.oldestPendingAgeMs).toBeGreaterThanOrEqual(60_000);
+    expect(JSON.stringify(spy.body)).not.toContain("evt_");
+    expect(JSON.stringify(spy.body)).not.toContain("org_");
   });
 
   it("refuses traffic when the database is unreachable", async () => {

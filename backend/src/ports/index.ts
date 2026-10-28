@@ -52,6 +52,13 @@ export interface EventWriteResult {
   created: boolean;
 }
 
+/** A pending event the recovery sweep may re-enqueue. */
+export interface StalePendingEvent {
+  organizationId: string;
+  eventId: string;
+  scopeKey: string;
+}
+
 export interface EventQuery {
   organizationId: string;
   from?: number;
@@ -103,6 +110,32 @@ export interface EventRepository {
     status: ProcessingStatus,
     error?: string,
   ): Promise<void>;
+
+  /**
+   * Atomically moves an event into `processing` if its current status is one of
+   * `from`. Returns true when this caller won the transition — the other loser
+   * must skip, which is what stops two consumers from evaluating one event.
+   */
+  claimForProcessing(
+    organizationId: string,
+    id: string,
+    from: readonly ProcessingStatus[],
+  ): Promise<boolean>;
+
+  /**
+   * Events still pending whose receipt is strictly older than `beforeMs`.
+   *
+   * Cross-tenant on purpose: the worker recovery sweep cannot name one
+   * organization. Implementations that enforce RLS must bypass it here, the
+   * same way `AccountRepository.listOrganizationIds` does.
+   */
+  listStalePending(beforeMs: number, limit: number): Promise<StalePendingEvent[]>;
+
+  /**
+   * Cheap backlog snapshot for health. Cross-tenant; bypass RLS. Counts and an
+   * oldest timestamp only — never identities.
+   */
+  pendingBacklog(): Promise<{ pendingCount: number; oldestReceivedAt: number | null }>;
 
   countByOrganization(organizationId: string): Promise<number>;
 
@@ -423,6 +456,19 @@ export interface EventStream {
   deadLetter(messageId: string, reason: string): Promise<void>;
   depth(): Promise<number>;
   deadLetterDepth(): Promise<number>;
+  /**
+   * Claims idle PEL entries so another consumer can finish what a crashed one
+   * started. Redis: XAUTOCLAIM. Memory: releases claims past the visibility
+   * timeout. Does not hydrate payloads — `consume` both claims and returns them.
+   */
+  reclaimStale(count: number): Promise<number>;
+  /** Consumer-group pending count (PEL). Cheap; used by health. */
+  pendingCount(): Promise<number>;
+  /**
+   * Event ids currently in the stream (including PEL), bounded. Reconciliation
+   * uses this to avoid re-XADD'ing a message that is merely slow.
+   */
+  queuedEventIds(limit: number): Promise<Set<string>>;
 }
 
 /** A stored API credential. The secret itself is never persisted or returned. */

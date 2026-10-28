@@ -14,9 +14,14 @@ import { AppConfigService } from "./config/config.service";
 /**
  * API entrypoint.
  *
- * Serves HTTP only. Event processing runs in a separate worker process
- * (`worker.ts`) so that a burst of detection work cannot starve request
- * handling, and so the two can be scaled independently.
+ * Serves HTTP. Event processing normally runs in a separate worker process
+ * (`worker.ts`). Set `EMBEDDED_WORKER=true` to run the same `EventWorkerService`
+ * loop inside this process — the Render Free option, because that plan has no
+ * worker service. Unique consumer names and an atomic pending claim keep a
+ * dedicated worker from double-processing if both ever run.
+ *
+ * Render Free web services sleep after 15 minutes idle. The loop pauses with
+ * the process; reconciliation catches up on the next request.
  */
 async function bootstrap(): Promise<void> {
   const app = await NestFactory.create(AppModule.forRoot(), { bufferLogs: true });

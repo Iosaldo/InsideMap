@@ -28,6 +28,15 @@ split at runtime because detection is bursty and CPU-bound: running it inside th
 request process would let a spike in event volume add latency to ingestion, and
 the two scale on different signals — request rate versus queue depth.
 
+`EMBEDDED_WORKER=true` is the exception for hosts that cannot run a worker
+process (Render Free has no worker plan). The API then starts the same
+`EventWorkerService` loop on bootstrap. Consumer-group names are unique per
+process, `handle` claims `pending` atomically, and a periodic reconciliation
+re-enqueues DB rows that never made it onto the stream. Free web services still
+sleep after 15 minutes idle — processing pauses until the next request, then
+catches up. 512 MB is shared with HTTP, so batch size and concurrency stay
+bounded. Rollback is `EMBEDDED_WORKER=false`.
+
 ## The layer that matters
 
 ```

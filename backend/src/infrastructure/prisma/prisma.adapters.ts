@@ -13,6 +13,7 @@ import type {
   EventSeverity,
   ProcessingStatus,
 } from "../../domain/events/canonical-event";
+import { scopeKeyFor } from "../../domain/processes/correlation";
 import type {
   Signal,
   SignalCategory,
@@ -111,6 +112,7 @@ import type {
   EventRepository,
   EventWriteResult,
   SignalRepository,
+  StalePendingEvent,
 } from "../../ports";
 
 /**
@@ -321,6 +323,59 @@ export class PrismaEventRepository implements EventRepository {
         processingError: error ?? null,
       },
     });
+  }
+
+  async claimForProcessing(
+    organizationId: string,
+    id: string,
+    from: readonly ProcessingStatus[],
+  ): Promise<boolean> {
+    if (from.length === 0) return false;
+    const result = await this.prisma.event.updateMany({
+      where: {
+        id,
+        organizationId,
+        processingStatus: { in: from.map((status) => PROCESSING_TO_DB[status] as never) },
+      },
+      data: {
+        processingStatus: "PROCESSING",
+        processingError: null,
+      },
+    });
+    return result.count > 0;
+  }
+
+  async listStalePending(beforeMs: number, limit: number): Promise<StalePendingEvent[]> {
+    const rows = await runWithRls({ bypass: true }, () =>
+      this.prisma.event.findMany({
+        where: {
+          processingStatus: "PENDING",
+          receivedAt: { lt: BigInt(Math.trunc(beforeMs)) },
+        },
+        orderBy: [{ receivedAt: "asc" }, { id: "asc" }],
+        take: limit,
+        select: { id: true, organizationId: true, processId: true, source: true },
+      }),
+    );
+    return rows.map((row) => ({
+      organizationId: row.organizationId,
+      eventId: row.id,
+      scopeKey: scopeKeyFor({ processId: row.processId, source: row.source }),
+    }));
+  }
+
+  async pendingBacklog(): Promise<{ pendingCount: number; oldestReceivedAt: number | null }> {
+    const result = await runWithRls({ bypass: true }, () =>
+      this.prisma.event.aggregate({
+        where: { processingStatus: "PENDING" },
+        _count: { _all: true },
+        _min: { receivedAt: true },
+      }),
+    );
+    return {
+      pendingCount: result._count._all,
+      oldestReceivedAt: result._min.receivedAt === null ? null : Number(result._min.receivedAt),
+    };
   }
 
   async countByOrganization(organizationId: string): Promise<number> {
