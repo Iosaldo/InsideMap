@@ -34,9 +34,16 @@ export function ForgotPasswordForm() {
     // Guards against a double submit landing two requests against the rate limit.
     if (state.kind === "submitting") return;
 
+    const address = email.trim();
+    if (!address) {
+      setState({ kind: "failed", message: "Enter the work email for the account." });
+      return;
+    }
+
     setState({ kind: "submitting" });
 
     try {
+      await requestPasswordReset(address);
       setState({ kind: "sent" });
     } catch (error) {
       const failure =

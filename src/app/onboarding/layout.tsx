@@ -1,4 +1,10 @@
+import type { Metadata } from "next";
+
 import { requireSession } from "@/lib/auth/server";
+
+export const metadata: Metadata = {
+  robots: { index: false, follow: false },
+};
 
 /**
  * Post-signup setup sits outside `(app)` so it does not render the console

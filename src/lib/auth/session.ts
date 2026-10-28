@@ -117,6 +117,13 @@ export function isSafeRedirect(path: string): boolean {
   // onward to the console anyway.
   if (pathname === "/" || pathname === SIGN_IN_PATH || pathname === SIGN_UP_PATH) return false;
   if (pathname.startsWith(`${SIGN_IN_PATH}/`) || pathname.startsWith(`${SIGN_UP_PATH}/`)) return false;
+  if (
+    pathname === "/verify-email" ||
+    pathname === "/forgot-password" ||
+    pathname === "/reset-password"
+  ) {
+    return false;
+  }
 
   return true;
 }
