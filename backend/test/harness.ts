@@ -84,6 +84,7 @@ export interface Harness {
     count: number;
     source?: string;
     outcome?: "success" | "failure";
+    processingStatus?: "pending" | "processing" | "processed" | "failed" | "duplicate";
     organizationId?: string;
     /** Milliseconds between the reported instant and receipt. Default 0. */
     lagMs?: number;
@@ -351,6 +352,7 @@ export async function createHarness(
     async seedEvents(input) {
       const source = input.source ?? "stripe";
       const outcome = input.outcome ?? "success";
+      const processingStatus = input.processingStatus ?? "pending";
       const lagMs = input.lagMs ?? 0;
       const spacingMs = input.spacingMs ?? 1;
       const processId = input.processId ?? null;
@@ -378,7 +380,7 @@ export async function createHarness(
           payload: {},
           metadata: {},
           schemaVersion: 1,
-          processingStatus: "pending",
+          processingStatus,
           idempotencyKey: `seed-${source}-${outcome}-${i}-${Math.random()}`,
         });
 

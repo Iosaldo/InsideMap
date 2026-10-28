@@ -47,6 +47,19 @@ export function isFailureOutcome(outcome: EventOutcome): boolean {
 }
 
 /**
+ * Processing statuses that mean InsideMap itself failed to handle the event.
+ *
+ * Distinct from `isFailureOutcome`: a Stripe `invoice.payment_failed` is a
+ * successful delivery of a business failure, and counting it in the integration
+ * error rate made a healthy connector look Critical. Dead-lettered messages are
+ * marked `failed` before they leave the stream, so this is also the dead-letter
+ * count as observed on the event record.
+ */
+export function isProcessingFailure(status: ProcessingStatus): boolean {
+  return status === "failed";
+}
+
+/**
  * An event after normalization but before it belongs to anyone.
  *
  * Tenancy is applied by the pipeline from the authenticated credential — an

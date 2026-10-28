@@ -42,7 +42,19 @@ export interface Integration {
   lastEventAt: number | null;
   /** Null when nothing has ever been delivered — not zero deliveries. */
   eventsProcessed24h: number | null;
+  /**
+   * Share of deliveries the pipeline itself failed to process.
+   *
+   * A business failure (a Stripe invoice that did not pay) is not this.
+   */
   errorRatePct: number | null;
+  /**
+   * Deliveries whose business outcome was failure or timeout in the last 24h.
+   *
+   * Null when nothing has ever been delivered — not zero. Shown as a count,
+   * not as the connector's error rate.
+   */
+  businessFailures24h: number | null;
   ingestLagSeconds: number | null;
   mappedProcesses: string[];
   authType: "oauth" | "github_app" | "api_key" | "connection" | "webhook_handover";
