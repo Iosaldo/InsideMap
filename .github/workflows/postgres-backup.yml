@@ -76,6 +76,16 @@ jobs:
           sudo apt-get install -y -qq age
           chmod +x scripts/backup/install-client.sh
           scripts/backup/install-client.sh 17
+          # O runner traz pg_dump 18 no PATH; o pacote 17 instala-se à parte.
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
+      - name: Confirmar pg_dump 17
+        if: steps.preflight.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          command -v pg_dump
+          pg_dump --version
+          pg_dump --version | grep -E '^pg_dump \(PostgreSQL\) 17\.'
 
       - name: Exportar, cifrar e publicar
         if: steps.preflight.outputs.configured == 'true'
@@ -170,6 +180,15 @@ jobs:
           sudo apt-get install -y -qq age
           chmod +x scripts/backup/*.sh scripts/backup/pg_env.py
           scripts/backup/install-client.sh 17
+          # O runner traz pg_dump 18 no PATH; o pacote 17 instala-se à parte.
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
+      - name: Confirmar pg_dump 17
+        run: |
+          set -euo pipefail
+          command -v pg_dump
+          pg_dump --version
+          pg_dump --version | grep -E '^pg_dump \(PostgreSQL\) 17\.'
 
       - name: Dump, cifra e restauro contra Postgres local
         env:
