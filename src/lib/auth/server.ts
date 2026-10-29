@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import {
   REFRESH_COOKIE,
   SESSION_COOKIE,
+  decodeAccessToken,
   readSession,
   signInUrl,
   type SessionClaims,
@@ -51,9 +52,10 @@ export async function getSession(): Promise<SessionClaims | null> {
  * as well means a route that somehow escapes the matcher still cannot render.
  */
 export async function requireSession(intendedPath?: string): Promise<SessionClaims> {
-  const session = await getSession();
-  if (!session) redirect(signInUrl(intendedPath));
-  return session;
+  const { accessToken } = await readSessionCookies();
+  const session = readSession(accessToken);
+  if (session) return session;
+  redirect(signInUrl(intendedPath, { resume: decodeAccessToken(accessToken ?? "") !== null }));
 }
 
 /**

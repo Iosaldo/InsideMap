@@ -2,7 +2,7 @@ import "server-only";
 
 import type { NextResponse } from "next/server";
 
-import { REFRESH_COOKIE, SESSION_COOKIE } from "@/lib/auth/session";
+import { REFRESH_COOKIE, REFRESH_MAX_AGE_SECONDS, SESSION_COOKIE } from "@/lib/auth/session";
 
 /**
  * Cookie policy, in one place.
@@ -23,9 +23,6 @@ interface TokenPair {
   expiresIn: number;
 }
 
-/** Refresh cookie lifetime. Matches the API's default refresh TTL of 30 days. */
-const REFRESH_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
-
 export function setSessionCookies(response: NextResponse, tokens: TokenPair): void {
   response.cookies.set({
     name: SESSION_COOKIE,
@@ -34,10 +31,16 @@ export function setSessionCookies(response: NextResponse, tokens: TokenPair): vo
     sameSite: "lax",
     secure: isProduction,
     path: "/",
-    // Deliberately outlives the token itself by a little: an expired cookie is
-    // indistinguishable from no session, and the console can do better than
-    // asking for a password when it holds a refresh token that still works.
-    maxAge: tokens.expiresIn + 60,
+    // Kept for the refresh lifetime, not the access-token lifetime.
+    //
+    // `readSession` treats an expired JWT as no session, so this does not
+    // extend access. What it extends is *visibility*: the refresh cookie is
+    // scoped to `/api` and never arrives on a page navigation. Middleware
+    // therefore needs the expired access JWT still sitting on `/` as the
+    // signal that a silent resume is worth trying. `expiresIn + 60` dropped
+    // that signal about a minute after the JWT died, and the person was asked
+    // for a password while a valid refresh token was still stored.
+    maxAge: REFRESH_MAX_AGE_SECONDS,
   });
 
   response.cookies.set({

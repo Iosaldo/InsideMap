@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { MoreHorizontal, ShieldCheck, ShieldX, UserPlus } from "lucide-react";
+import { MoreHorizontal, ShieldCheck, ShieldX } from "lucide-react";
 import { toast } from "sonner";
 
 import { FacetFilter, FilterBar, SearchField } from "@/components/common/filter-bar";
@@ -38,6 +38,7 @@ import {
 } from "@/hooks/use-insight-queries";
 import { Can } from "@/components/common/can";
 import { ConfirmDialog } from "@/components/common/confirm-dialog";
+import { InviteMemberDialog } from "@/features/team/invite-member-dialog";
 import { ApiError } from "@/lib/api/client";
 import { formatDate, formatRelative } from "@/lib/format";
 import type { Role } from "@/types/common";
@@ -99,16 +100,7 @@ export function TeamTable() {
         />
         <FacetFilter label="Role" options={ROLE_OPTIONS} selected={roles} onChange={setRoles} />
         <FacetFilter label="Status" options={STATUS_OPTIONS} selected={statuses} onChange={setStatuses} />
-        <Button
-          size="sm"
-          className="ml-auto"
-          onClick={() =>
-            toast.info("Invite a member", { description: "An invitation dialog would open here." })
-          }
-        >
-          <UserPlus />
-          Invite member
-        </Button>
+        <InviteMemberDialog />
       </FilterBar>
 
       {isLoading && (

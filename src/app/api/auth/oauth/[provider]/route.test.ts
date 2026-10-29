@@ -93,4 +93,35 @@ describe("start", () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(response.headers.get("location")).toContain("oauth_error=invalid_request");
   });
+
+  it("does not forward an API Location that is not the provider", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { location: "https://evil.example/steal" },
+      }),
+    );
+
+    const response = await call("github");
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toContain("oauth_error=invalid_request");
+    expect(response.headers.get("location")).not.toContain("evil.example");
+  });
+
+  it("accepts Google's authorize host", async () => {
+    fetchMock.mockResolvedValue(
+      new Response(null, {
+        status: 302,
+        headers: { location: "https://accounts.google.com/o/oauth2/v2/auth?client_id=x" },
+      }),
+    );
+
+    const response = await call("google");
+
+    expect(response.status).toBe(302);
+    expect(response.headers.get("location")).toBe(
+      "https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
+    );
+  });
 });

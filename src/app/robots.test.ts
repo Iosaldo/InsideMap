@@ -9,7 +9,8 @@ describe("robots.txt", () => {
 
     expect(rules?.allow).toBe("/");
     expect(rules?.disallow).toEqual(
-      expect.arrayContaining(["/login", "/dashboard", "/api/", "/reset-password"]),
+      expect.arrayContaining(["/login", "/dashboard", "/api/", "/reset-password", "/onboarding"]),
     );
+    expect(rules?.disallow).not.toContain("/onboarding/");
   });
 });

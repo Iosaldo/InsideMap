@@ -17,7 +17,7 @@ export default function robots(): MetadataRoute.Robots {
         "/forgot-password",
         "/reset-password",
         "/login/callback",
-        "/onboarding/",
+        "/onboarding",
         "/dashboard",
         "/processes",
         "/process-map",
