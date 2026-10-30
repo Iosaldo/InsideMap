@@ -347,3 +347,22 @@ describe("CiHealthDetector", () => {
     expect(withoutDurations.finding.evidence.some((item) => item.metric === "latency-p95")).toBe(false);
   });
 });
+
+describe("buildDetectionWindow", () => {
+  it("excludes neutral lifecycle events from the error-rate denominator", () => {
+    const operational = makeEvents({ count: 10, failures: 2 });
+    const neutrals = makeEvents({ count: 10, failures: 0 }).map((event, index) => ({
+      ...event,
+      id: `neu_${index}`,
+      outcome: "neutral" as const,
+      eventType: "create.branch",
+    }));
+
+    const window = windowOf([...operational, ...neutrals]);
+
+    expect(window.events).toHaveLength(20);
+    expect(window.observations.eventCount).toBe(10);
+    expect(window.observations.failureCount).toBe(2);
+    expect(window.observations.errorRate).toBeCloseTo(0.2);
+  });
+});

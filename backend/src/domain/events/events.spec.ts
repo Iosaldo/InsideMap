@@ -239,9 +239,10 @@ describe("source adapters", () => {
           run_started_at: "2026-03-01T00:00:00Z",
           updated_at: "2026-03-01T00:05:00Z",
           head_sha: "abc123",
+          head_branch: "main",
           name: "CI",
         },
-        repository: { full_name: "acme/api" },
+        repository: { full_name: "acme/api", default_branch: "main" },
       },
       headers: { "x-github-event": "workflow_run", "x-github-delivery": "d-1" },
     });
@@ -253,6 +254,105 @@ describe("source adapters", () => {
     expect(event.entityId).toBe("42");
     expect(event.durationMs).toBe(5 * 60_000);
     expect(event.metadata.timestampSource).toBe("payload");
+    expect(event.metadata.ref).toBe("main");
+    expect(event.metadata.refType).toBe("branch");
+    expect(event.metadata.defaultBranch).toBe("main");
+  });
+
+  it("records a push ref without the refs/heads/ prefix", () => {
+    const event = new GitHubAdapter().normalize({
+      body: {
+        ref: "refs/heads/feature-x",
+        after: "abc",
+        head_commit: { message: "wip", timestamp: "2026-03-01T00:00:00Z" },
+        repository: { full_name: "acme/api", default_branch: "main" },
+      },
+      headers: { "x-github-event": "push", "x-github-delivery": "d-push" },
+    });
+
+    expect(event.metadata.ref).toBe("feature-x");
+    expect(event.metadata.refType).toBe("branch");
+    expect(event.outcome).toBe("success");
+  });
+
+  it("records a tag push as refType tag", () => {
+    const event = new GitHubAdapter().normalize({
+      body: {
+        ref: "refs/tags/v1.2.0",
+        repository: { full_name: "acme/api" },
+      },
+      headers: { "x-github-event": "push", "x-github-delivery": "d-tag" },
+    });
+
+    expect(event.metadata.ref).toBe("v1.2.0");
+    expect(event.metadata.refType).toBe("tag");
+  });
+
+  it("records pull request head and base refs", () => {
+    const event = new GitHubAdapter().normalize({
+      body: {
+        action: "opened",
+        pull_request: { head: { ref: "feature-x" }, base: { ref: "main" } },
+        repository: { full_name: "acme/api" },
+      },
+      headers: { "x-github-event": "pull_request", "x-github-delivery": "d-pr" },
+    });
+
+    expect(event.metadata.ref).toBe("feature-x");
+    expect(event.metadata.baseRef).toBe("main");
+    expect(event.metadata.refType).toBe("branch");
+  });
+
+  it("records check_run and deployment_status head refs", () => {
+    const check = new GitHubAdapter().normalize({
+      body: {
+        action: "completed",
+        check_run: { id: 9, conclusion: "success", check_suite: { head_branch: "release" } },
+        repository: { full_name: "acme/api" },
+      },
+      headers: { "x-github-event": "check_run", "x-github-delivery": "d-check" },
+    });
+    expect(check.metadata.ref).toBe("release");
+
+    const deploy = new GitHubAdapter().normalize({
+      body: {
+        deployment_status: { state: "success" },
+        deployment: { ref: "refs/heads/main" },
+        repository: { full_name: "acme/api" },
+      },
+      headers: { "x-github-event": "deployment_status", "x-github-delivery": "d-deploy" },
+    });
+    expect(deploy.metadata.ref).toBe("main");
+    expect(deploy.outcome).toBe("success");
+  });
+
+  it("normalizes create and delete as neutral lifecycle events", () => {
+    const created = new GitHubAdapter().normalize({
+      body: {
+        ref: "feature-x",
+        ref_type: "branch",
+        repository: { full_name: "acme/api", default_branch: "main" },
+      },
+      headers: { "x-github-event": "create", "x-github-delivery": "d-create" },
+    });
+
+    expect(created.eventType).toBe("create.branch");
+    expect(created.entityType).toBe("branch");
+    expect(created.entityId).toBe("feature-x");
+    expect(created.outcome).toBe("neutral");
+    expect(created.severity).toBe("info");
+    expect(created.metadata.ref).toBe("feature-x");
+    expect(created.message).toBe("Branch feature-x created");
+
+    const deleted = new GitHubAdapter().normalize({
+      body: { ref: "v1.0.0", ref_type: "tag", repository: { full_name: "acme/api" } },
+      headers: { "x-github-event": "delete", "x-github-delivery": "d-delete" },
+    });
+
+    expect(deleted.eventType).toBe("delete.tag");
+    expect(deleted.entityType).toBe("tag");
+    expect(deleted.outcome).toBe("neutral");
+    expect(deleted.message).toBe("Tag v1.0.0 deleted");
   });
 
   it("records when a GitHub timestamp had to be substituted", () => {

@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Database,
+  GitBranch,
   Workflow,
 } from "lucide-react";
 
@@ -21,6 +22,7 @@ import {
   RowSkeleton,
 } from "@/components/common/states";
 import { EVENT_STATUS_VARIANT, EventDrawer } from "@/features/events/event-drawer";
+import { GitHubRefBadge } from "@/features/events/github-ref-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -33,12 +35,13 @@ import type { EventSource, EventStatus, OperationalEvent } from "@/types/event";
 const PAGE_SIZE = 60;
 const ROW_HEIGHT = 40;
 
-const STATUS_OPTIONS: Array<{ value: EventStatus; label: string; tone: "ok" | "warn" | "critical" }> = [
+const STATUS_OPTIONS: Array<{ value: EventStatus; label: string; tone: "ok" | "warn" | "critical" | "info" }> = [
   { value: "success", label: "Success", tone: "ok" },
   { value: "degraded", label: "Degraded", tone: "warn" },
   { value: "retry", label: "Retry", tone: "warn" },
   { value: "timeout", label: "Timeout", tone: "critical" },
   { value: "failure", label: "Failure", tone: "critical" },
+  { value: "neutral", label: "Neutral", tone: "info" },
 ];
 
 export function EventTimeline() {
@@ -49,6 +52,7 @@ export function EventTimeline() {
   const [statuses, setStatuses] = useState<EventStatus[]>([]);
   const [sources, setSources] = useState<EventSource[]>([]);
   const [types, setTypes] = useState<string[]>([]);
+  const [refs, setRefs] = useState<string[]>([]);
   const [processIds, setProcessIds] = useState<string[]>(() => {
     const fromUrl = searchParams.get("process");
     return fromUrl ? [fromUrl] : [];
@@ -67,13 +71,14 @@ export function EventTimeline() {
       statuses,
       sources,
       types,
+      refs,
       processIds,
       from: timeWindow.from,
       to: timeWindow.to,
       page,
       pageSize: PAGE_SIZE,
     }),
-    [effectiveSearch, statuses, sources, types, processIds, timeWindow, page],
+    [effectiveSearch, statuses, sources, types, refs, processIds, timeWindow, page],
   );
 
   const { data: envelope, isLoading, isFetching, error, refetch } = useEvents(query);
@@ -84,7 +89,7 @@ export function EventTimeline() {
   // Any filter change invalidates the current page number.
   useEffect(() => {
     setPage(1);
-  }, [effectiveSearch, statuses, sources, types, processIds]);
+  }, [effectiveSearch, statuses, sources, types, refs, processIds]);
 
   const events = envelope?.data.items ?? [];
   const total = envelope?.data.total ?? 0;
@@ -95,6 +100,7 @@ export function EventTimeline() {
     statuses.length > 0 ||
     sources.length > 0 ||
     types.length > 0 ||
+    refs.length > 0 ||
     processIds.length > 0;
 
   const reset = () => {
@@ -102,6 +108,7 @@ export function EventTimeline() {
     setStatuses([]);
     setSources([]);
     setTypes([]);
+    setRefs([]);
     setProcessIds([]);
   };
 
@@ -145,6 +152,15 @@ export function EventTimeline() {
           selected={types}
           onChange={setTypes}
         />
+        {(facets?.refs?.length ?? 0) > 0 && (
+          <FacetFilter
+            label="Branch"
+            icon={GitBranch}
+            options={(facets?.refs ?? []).map((ref) => ({ value: ref, label: ref }))}
+            selected={refs}
+            onChange={setRefs}
+          />
+        )}
         <FacetFilter
           label="Process"
           icon={Workflow}
@@ -265,6 +281,7 @@ function VirtualEventList({
       <div className="flex items-center gap-3 border-b border-border bg-surface-sunken px-3 py-1.5 text-2xs font-semibold uppercase tracking-wider text-faint-foreground">
         <span className="w-24 shrink-0">Time</span>
         <span className="w-44 shrink-0">Event type</span>
+        <span className="hidden w-32 shrink-0 xl:block">Branch</span>
         <span className="hidden w-28 shrink-0 lg:block">Source</span>
         <span className="hidden min-w-0 flex-1 md:block">Process</span>
         <span className="w-20 shrink-0 text-right">Status</span>
@@ -343,6 +360,14 @@ function EventRow({
 
       <span className={cn("w-44 shrink-0 truncate font-mono", failed && "text-critical")}>
         {event.type}
+      </span>
+
+      <span className="hidden w-32 shrink-0 xl:block">
+        {event.ref ? (
+          <GitHubRefBadge refName={event.ref} refType={event.refType} eventType={event.type} />
+        ) : (
+          <span className="text-faint-foreground">—</span>
+        )}
       </span>
 
       <span className="hidden w-28 shrink-0 truncate text-muted-foreground lg:block">{event.source}</span>

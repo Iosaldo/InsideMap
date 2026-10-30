@@ -95,6 +95,7 @@ enum EventOutcome {
   RETRY
   TIMEOUT
   DEGRADED
+  NEUTRAL
 }
 
 enum EventSeverity {

@@ -144,6 +144,7 @@ const OUTCOME_TO_DB = {
   retry: "RETRY",
   timeout: "TIMEOUT",
   degraded: "DEGRADED",
+  neutral: "NEUTRAL",
 } as const satisfies Record<EventOutcome, string>;
 
 const OUTCOME_FROM_DB: Record<string, EventOutcome> = invert(OUTCOME_TO_DB);
@@ -284,12 +285,31 @@ export class PrismaEventRepository implements EventRepository {
           : {}),
         ...(query.processId !== undefined ? { processId: query.processId } : {}),
         ...(query.sources?.length ? { source: { in: query.sources } } : {}),
-        // Keyset predicate: strictly older, or same instant with a lower id.
-        ...(cursor
+        ...(query.refs?.length || cursor
           ? {
-              OR: [
-                { timestamp: { lt: BigInt(cursor.timestamp) } },
-                { timestamp: BigInt(cursor.timestamp), id: { lt: cursor.id } },
+              AND: [
+                ...(query.refs?.length
+                  ? [
+                      query.refs.length === 1
+                        ? { metadata: { path: ["ref"], equals: query.refs[0] } }
+                        : {
+                            OR: query.refs.map((ref) => ({
+                              metadata: { path: ["ref"], equals: ref },
+                            })),
+                          },
+                    ]
+                  : []),
+                // Keyset predicate: strictly older, or same instant with a lower id.
+                ...(cursor
+                  ? [
+                      {
+                        OR: [
+                          { timestamp: { lt: BigInt(cursor.timestamp) } },
+                          { timestamp: BigInt(cursor.timestamp), id: { lt: cursor.id } },
+                        ],
+                      },
+                    ]
+                  : []),
               ],
             }
           : {}),

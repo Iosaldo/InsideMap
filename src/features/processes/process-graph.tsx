@@ -15,13 +15,14 @@ import {
   type Node,
   type NodeMouseHandler,
 } from "@xyflow/react";
-import { Maximize2, Minimize2 } from "lucide-react";
+import { GitBranch, Maximize2, Minimize2 } from "lucide-react";
 
 import "@xyflow/react/dist/style.css";
 
 import { ProcessGraphNode } from "@/features/processes/process-node";
 import { Button } from "@/components/ui/button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/primitives";
+import { FacetFilter } from "@/components/common/filter-bar";
 import { InfoTooltip } from "@/components/ui/overlays";
 import { STATUS_STYLE } from "@/lib/constants";
 import { cn } from "@/lib/utils";
@@ -75,12 +76,20 @@ function Canvas({
   isFullscreen,
 }: ProcessGraphCanvasProps) {
   const [filter, setFilter] = useState<GraphFilter>("all");
+  const [branches, setBranches] = useState<string[]>([]);
   const { fitView } = useReactFlow();
+  const availableBranches = graph.branches ?? [];
 
   const nodes = useMemo<Node[]>(
     () =>
       graph.nodes.map((node) => {
-        const dimmed = !matchesFilter(node.data.status, filter);
+        const healthDimmed = !matchesFilter(node.data.status, filter);
+        const branchDimmed =
+          branches.length > 0 &&
+          typeof node.data.ref === "string" &&
+          node.data.ref.length > 0 &&
+          !branches.includes(node.data.ref);
+        const dimmed = healthDimmed || branchDimmed;
         return {
           id: node.id,
           type: node.type,
@@ -95,7 +104,7 @@ function Canvas({
           draggable: false,
         };
       }),
-    [graph.nodes, filter, selectedNodeId],
+    [graph.nodes, filter, branches, selectedNodeId],
   );
 
   const edges = useMemo<Edge[]>(
@@ -165,18 +174,29 @@ function Canvas({
   return (
     <div className={cn("relative size-full", className)}>
       <div className="pointer-events-none absolute inset-x-0 top-0 z-10 flex items-start justify-between gap-2 p-2.5">
-        <ToggleGroup
-          type="single"
-          value={filter}
-          onValueChange={(value) => value && setFilter(value as GraphFilter)}
-          className="pointer-events-auto bg-surface/90 backdrop-blur-sm"
-        >
-          {FILTERS.map((option) => (
-            <ToggleGroupItem key={option.value} value={option.value}>
-              {option.label}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
+        <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
+          <ToggleGroup
+            type="single"
+            value={filter}
+            onValueChange={(value) => value && setFilter(value as GraphFilter)}
+            className="bg-surface/90 backdrop-blur-sm"
+          >
+            {FILTERS.map((option) => (
+              <ToggleGroupItem key={option.value} value={option.value}>
+                {option.label}
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+          {availableBranches.length > 0 && (
+            <FacetFilter
+              label="Branch"
+              icon={GitBranch}
+              options={availableBranches.map((ref) => ({ value: ref, label: ref }))}
+              selected={branches}
+              onChange={setBranches}
+            />
+          )}
+        </div>
 
         <div className="pointer-events-auto flex items-center gap-1.5">
           <GraphLegend />

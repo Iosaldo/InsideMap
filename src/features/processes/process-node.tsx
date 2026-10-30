@@ -2,7 +2,7 @@
 
 import { memo } from "react";
 import { Handle, Position, type NodeProps } from "@xyflow/react";
-import { ExternalLink, TriangleAlert } from "lucide-react";
+import { ExternalLink, GitBranch, GitBranchPlus, GitPullRequestClosed, TriangleAlert } from "lucide-react";
 
 import { STATUS_LABEL, STATUS_STYLE } from "@/lib/constants";
 import { formatDuration, formatNumber, formatPercent } from "@/lib/format";
@@ -44,6 +44,16 @@ export const ProcessGraphNode = memo(function ProcessGraphNode({
           <span className="min-w-0 flex-1 truncate text-[0.6875rem] font-semibold leading-4">
             {data.label}
           </span>
+          {data.refEvent === "create" && (
+            <span className="shrink-0 rounded border border-ok-border bg-ok-bg px-1 text-[0.5rem] uppercase tracking-wider text-ok">
+              created
+            </span>
+          )}
+          {data.refEvent === "delete" && (
+            <span className="shrink-0 rounded border border-warn-border bg-warn-bg px-1 text-[0.5rem] uppercase tracking-wider text-warn">
+              deleted
+            </span>
+          )}
           {data.external && (
             <ExternalLink className="mt-px size-2.5 shrink-0 text-faint-foreground" aria-label="External system" />
           )}
@@ -63,7 +73,16 @@ export const ProcessGraphNode = memo(function ProcessGraphNode({
           <span className="text-[0.5625rem] uppercase tracking-wider text-faint-foreground">
             {STATUS_LABEL[data.status]}
           </span>
-          {!unknown && (
+          {data.ref && (
+            <span
+              className="ml-auto flex min-w-0 max-w-[7rem] items-center gap-0.5 truncate font-mono text-[0.5625rem] text-muted-foreground"
+              title={githubRefTitle(data)}
+            >
+              <GitHubNodeIcon event={data.refEvent} />
+              <span className="truncate">{data.ref}</span>
+            </span>
+          )}
+          {!unknown && !data.ref && (
             <span data-numeric className={cn("ml-auto text-[0.625rem] font-semibold tabular-nums", style.text)}>
               {data.healthScore}
             </span>
@@ -90,6 +109,17 @@ export const ProcessGraphNode = memo(function ProcessGraphNode({
     </div>
   );
 });
+
+function GitHubNodeIcon({ event }: { event?: "create" | "delete" }) {
+  const Icon = event === "create" ? GitBranchPlus : event === "delete" ? GitPullRequestClosed : GitBranch;
+  return <Icon className="size-2.5 shrink-0" aria-hidden />;
+}
+
+function githubRefTitle(data: ProcessNodeData): string {
+  if (data.refEvent === "create") return `GitHub branch created: ${data.ref}`;
+  if (data.refEvent === "delete") return `GitHub branch deleted: ${data.ref}`;
+  return `GitHub ${data.refType ?? "branch"}: ${data.ref}`;
+}
 
 function Metric({
   label,

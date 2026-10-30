@@ -65,6 +65,12 @@ export interface EventQuery {
   to?: number;
   processId?: string;
   sources?: string[];
+  /**
+   * GitHub branch/tag names stored on `metadata.ref`. Matched exactly.
+   * Filtered in-query against JSON — no extra index; the existing org+time
+   * keyset still bounds the scan.
+   */
+  refs?: string[];
   /** Opaque cursor; see `encodeCursor`. Cursor pagination only — no offsets. */
   cursor?: string;
   limit?: number;

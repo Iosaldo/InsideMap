@@ -43,6 +43,16 @@ export function deriveProcessId(
 const GITHUB_OUTCOME_EVENTS = new Set(["workflow_run", "check_run", "deployment_status"]);
 
 /**
+ * GitHub event names that belong on the repository's CI process.
+ *
+ * Outcome events are the ones detectors judge. `create` and `delete` join the
+ * same process so the map can show branch lifecycle, but they arrive with a
+ * `neutral` outcome and are excluded from error-rate observations — they must
+ * not dilute the failure rate the CI detector reads.
+ */
+const GITHUB_PROCESS_EVENTS = new Set([...GITHUB_OUTCOME_EVENTS, "create", "delete"]);
+
+/**
  * The process a delivery belongs to, when it arrived through an integration.
  *
  * `deriveProcessId` splits on the dotted prefix, which for GitHub shatters one
@@ -54,7 +64,9 @@ const GITHUB_OUTCOME_EVENTS = new Set(["workflow_run", "check_run", "deployment_
  * Deliberately narrow. Pushes and pull requests keep the derived prefix rather
  * than joining the CI scope: they are always `success` and carry no duration, so
  * folding them in would dilute exactly the failure rate the CI detector reads.
- * Returning null defers to the caller's existing derivation.
+ * Branch create/delete are the exception: they are `neutral`, so they can share
+ * the process for the map without entering the rate. Returning null defers to
+ * the caller's existing derivation.
  */
 export function processIdForDelivery(
   integration: { vendor: string; externalId: string | null },
@@ -69,7 +81,7 @@ export function processIdForDelivery(
   if (integration.externalId === null) return null;
 
   const [name] = event.eventType.split(".");
-  if (!name || !GITHUB_OUTCOME_EVENTS.has(name)) return null;
+  if (!name || !GITHUB_PROCESS_EVENTS.has(name)) return null;
 
   return processIdForResource(integration.vendor, integration.externalId);
 }

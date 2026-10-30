@@ -120,6 +120,7 @@ export function severityForOutcome(outcome: EventOutcome): EventSeverity {
     case "retry":
       return "notice";
     case "success":
+    case "neutral":
       return "info";
   }
 }

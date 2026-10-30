@@ -148,11 +148,11 @@ export const CATALOGUE: readonly CatalogueEntry[] = [
         "InsideMap registers the webhook on that repository. Events arrive as GitHub delivers them.",
       ],
       events:
-        "Pull requests, pushes, deployments, workflow runs and check runs. Identity is the `X-GitHub-Delivery` header, so a redelivery is the same event.",
+        "Pull requests, pushes, deployments, workflow runs, check runs, and branch or tag create/delete. Identity is the `X-GitHub-Delivery` header, so a redelivery is the same event. The branch or tag is stored as its own field (`metadata.ref`).",
       stores:
-        "Delivery id, event name, action, conclusions and repository identity. Payload fields marked sensitive are redacted. InsideMap does not push code or change repository settings.",
+        "Delivery id, event name, action, conclusions, repository identity, and the branch or tag (`metadata.ref`, prefixes stripped). Payload fields marked sensitive are redacted. InsideMap does not push code or change repository settings.",
       limits:
-        "The stored token has the full grant until you revoke it at GitHub. Disconnecting stops deliveries immediately; the secret stays valid so reconnecting needs no change at GitHub.",
+        "The stored token has the full grant until you revoke it at GitHub. Disconnecting stops deliveries immediately; the secret stays valid so reconnecting needs no change at GitHub. Reconnect PATCHes the existing webhook's event list so older connections start receiving branch create/delete without a second hook.",
     },
   },
   {
