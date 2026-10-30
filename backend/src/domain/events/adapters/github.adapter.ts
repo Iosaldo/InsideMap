@@ -1,4 +1,11 @@
-import { coerceTimestamp, readIdentifier, readPath, readString, redactSensitive } from "../payload";
+import {
+  asRecord,
+  coerceTimestamp,
+  readIdentifier,
+  readPath,
+  readString,
+  redactSensitive,
+} from "../payload";
 import {
   isGitHubLifecycleEvent,
   readGitHubRef,
@@ -11,6 +18,7 @@ import {
   type SourceAdapter,
 } from "./source-adapter";
 import type { NormalizedEvent } from "../canonical-event";
+import { classifyGithubActor, readFlag } from "./github.ai-actor";
 
 /**
  * GitHub.
@@ -58,6 +66,8 @@ export class GitHubAdapter implements SourceAdapter {
 
     const startedAt = coerceTimestamp(readPath(body, "workflow_run", "run_started_at"));
     const completedAt = coerceTimestamp(readPath(body, "workflow_run", "updated_at"));
+    const actor = classifyGithubActor(body);
+    const repository = readString(body, "repository", "full_name");
 
     const eventType = lifecycle && githubRef
       ? `${eventName}.${githubRef.refType}`
@@ -68,14 +78,17 @@ export class GitHubAdapter implements SourceAdapter {
     const entityType = lifecycle && githubRef ? githubRef.refType : eventName;
     const entityId = lifecycle && githubRef
       ? githubRef.ref
-      : (readIdentifier(body, "workflow_run", "id") ??
+      : (readIdentifier(body, "pull_request", "id") ??
+        readIdentifier(body, "workflow_run", "id") ??
         readIdentifier(body, "check_run", "id") ??
-        readString(body, "repository", "full_name"));
+        readIdentifier(body, "deployment", "id") ??
+        repository);
 
     const message = lifecycle && githubRef
       ? `${githubRef.refType === "tag" ? "Tag" : "Branch"} ${githubRef.ref} ${eventName === "delete" ? "deleted" : "created"}`
       : (readString(body, "workflow_run", "name") ??
         readString(body, "head_commit", "message") ??
+        readString(body, "pull_request", "title") ??
         `${eventName}${action ? `.${action}` : ""}`);
 
     return buildNormalizedEvent({
@@ -87,7 +100,11 @@ export class GitHubAdapter implements SourceAdapter {
       // GitHub sends numeric ids; `readIdentifier` accepts either representation.
       entityId,
       correlationId:
-        readString(body, "workflow_run", "head_sha") ?? readString(body, "after"),
+        readString(body, "pull_request", "merge_commit_sha") ??
+        readString(body, "pull_request", "head", "sha") ??
+        readString(body, "deployment", "sha") ??
+        readString(body, "workflow_run", "head_sha") ??
+        readString(body, "after"),
       // Create and delete are lifecycle, not a job that passed. Inferring from
       // the event name would match `created` as success, which they are not.
       outcome: lifecycle ? "neutral" : inferOutcome([conclusion, action], "success"),
@@ -97,8 +114,11 @@ export class GitHubAdapter implements SourceAdapter {
           : null,
       message,
       payload: redactSensitive(body) as Record<string, unknown>,
+      actorType: actor.actorType,
+      actorLogin: actor.actorLogin,
+      ai: actor.ai,
       metadata: {
-        repository: readString(body, "repository", "full_name") ?? undefined,
+        repository: repository ?? undefined,
         hookId: headers["x-github-hook-id"] ?? undefined,
         timestampSource: reportedTimestamp === null ? "delivery-time" : "payload",
         ...(githubRef
@@ -109,7 +129,53 @@ export class GitHubAdapter implements SourceAdapter {
             }
           : {}),
         ...(defaultBranch ? { defaultBranch } : {}),
+        actor: actor.actorLogin
+          ? { login: actor.actorLogin, type: actor.actorKind }
+          : undefined,
+        pr: pullRequestMetadata(body),
+        review: reviewMetadata(body),
+        ai: actor.ai
+          ? {
+              detection_rules: actor.ai.detectionRules,
+              agent_vendor: actor.ai.agentVendor,
+              agent_session_id: actor.ai.agentSessionId,
+              actor_is_agent: actor.ai.actorIsAgent,
+            }
+          : undefined,
       },
     });
   }
+}
+
+function pullRequestMetadata(body: unknown): Record<string, unknown> | undefined {
+  const pr = asRecord(readPath(body, "pull_request"));
+  if (pr === null) return undefined;
+  const number = readIdentifier(pr, "number");
+  if (number === null) return undefined;
+  return {
+    number: Number(number),
+    merged: readFlag(pr, "merged"),
+    mergedBy: readString(pr, "merged_by", "login"),
+    base: readString(pr, "base", "ref"),
+    headSha: readString(pr, "head", "sha"),
+    mergeCommitSha: readString(pr, "merge_commit_sha"),
+    title: readString(pr, "title"),
+    htmlUrl: readString(pr, "html_url"),
+    additions: typeof pr.additions === "number" ? pr.additions : null,
+    deletions: typeof pr.deletions === "number" ? pr.deletions : null,
+    changedFiles: typeof pr.changed_files === "number" ? pr.changed_files : null,
+    defaultBranch: readString(body, "repository", "default_branch"),
+  };
+}
+
+function reviewMetadata(body: unknown): Record<string, unknown> | undefined {
+  const review = asRecord(readPath(body, "review"));
+  if (review === null) return undefined;
+  return {
+    state: readString(review, "state"),
+    user: {
+      login: readString(review, "user", "login"),
+      type: readString(review, "user", "type"),
+    },
+  };
 }

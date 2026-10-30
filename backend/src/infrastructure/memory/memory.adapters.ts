@@ -88,10 +88,13 @@ import type {
   EventRepository,
   EventStream,
   EventWriteResult,
+  AiChangeQuery,
+  AiChangeRepository,
   SignalRepository,
   StalePendingEvent,
   StreamMessage,
 } from "../../ports";
+import type { AiChangeRecord } from "../../domain/ai-changes/ai-change";
 
 /**
  * In-memory adapters.
@@ -382,6 +385,14 @@ export class MemorySignalRepository implements SignalRepository {
         signal.state !== "resolved" &&
         signal.fingerprint.endsWith(`:${scopeKey}`),
     );
+  }
+
+  async findOpenByFingerprint(organizationId: string, fingerprint: string): Promise<Signal | null> {
+    const id = this.byFingerprint.get(`${organizationId}|${fingerprint}`);
+    if (!id) return null;
+    const signal = this.byId.get(id);
+    if (!signal || signal.organizationId !== organizationId || signal.state === "resolved") return null;
+    return signal;
   }
 
   async list(
@@ -2638,5 +2649,70 @@ export class MemoryMlPredictionRepository {
       })
       .sort((a, b) => b.computedAt - a.computedAt)
       .slice(0, query.limit);
+  }
+}
+
+@Injectable()
+export class MemoryAiChangeRepository implements AiChangeRepository {
+  private readonly byId = new Map<string, AiChangeRecord>();
+
+  async upsert(record: AiChangeRecord): Promise<AiChangeRecord> {
+    this.byId.set(record.id, { ...record });
+    return { ...record };
+  }
+
+  async findByPr(
+    organizationId: string,
+    source: string,
+    repository: string,
+    prNumber: number,
+  ): Promise<AiChangeRecord | null> {
+    return (
+      [...this.byId.values()].find(
+        (row) =>
+          row.organizationId === organizationId &&
+          row.source === source &&
+          row.repository === repository &&
+          row.prNumber === prNumber,
+      ) ?? null
+    );
+  }
+
+  async findBySha(organizationId: string, sha: string): Promise<AiChangeRecord | null> {
+    return (
+      [...this.byId.values()].find(
+        (row) => row.organizationId === organizationId && row.mergeCommitSha === sha,
+      ) ?? null
+    );
+  }
+
+  async findById(organizationId: string, id: string): Promise<AiChangeRecord | null> {
+    const row = this.byId.get(id);
+    if (!row || row.organizationId !== organizationId) return null;
+    return row;
+  }
+
+  async list(query: AiChangeQuery): Promise<AiChangeRecord[]> {
+    return [...this.byId.values()]
+      .filter((row) => {
+        if (row.organizationId !== query.organizationId) return false;
+        if (query.processId && row.processId !== query.processId) return false;
+        if (query.repository && row.repository !== query.repository) return false;
+        if (query.actorType && row.actorType !== query.actorType) return false;
+        if (query.from !== undefined && (row.openedAt === null || row.openedAt < query.from)) {
+          return false;
+        }
+        if (query.to !== undefined && (row.openedAt === null || row.openedAt > query.to)) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => (b.openedAt ?? 0) - (a.openedAt ?? 0))
+      .slice(0, query.limit ?? 100);
+  }
+
+  async delete(organizationId: string, id: string): Promise<void> {
+    const row = this.byId.get(id);
+    if (row && row.organizationId === organizationId) this.byId.delete(id);
   }
 }

@@ -98,6 +98,9 @@ interface CanonicalEvent {
   message: string;
   payload: Record<string, unknown>;
   metadata?: Record<string, unknown>;
+  actorType?: OperationalEvent["actorType"];
+  actorLogin?: string | null;
+  ai?: OperationalEvent["ai"];
 }
 
 export function refFromMetadata(
@@ -129,6 +132,10 @@ function toOperationalEvent(event: CanonicalEvent): OperationalEvent {
     severity: event.severity,
     durationMs: event.durationMs ?? 0,
     correlationId: event.correlationId ?? "",
+    actor: event.actorLogin ?? undefined,
+    actorType: event.actorType ?? "unknown",
+    actorLogin: event.actorLogin ?? null,
+    ai: event.ai ?? null,
     message: event.message,
     payload: event.payload,
     ...refFromMetadata(event.metadata),

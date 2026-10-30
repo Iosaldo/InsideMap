@@ -1,4 +1,4 @@
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 
 import { DetectionEngine, type ImpactBasis } from "../../domain/detection/engine";
 import { runWithOrganizationRls } from "../../infrastructure/prisma/rls-context";
@@ -24,6 +24,7 @@ import type { ProcessingStatus } from "../../domain/events/canonical-event";
 import type { EventQueuedMessage } from "../ingestion/ingestion.service";
 import type { Signal } from "../../domain/signals/signal";
 import { SignalDispatcherService } from "./signal-dispatcher.service";
+import { AiChangeCorrelatorService } from "../ai-changes/ai-change-correlator.service";
 
 /**
  * Turns a queued event into signals.
@@ -109,6 +110,7 @@ export class ProcessingService {
     @Inject(PROCESS_CONFIG_REPOSITORY) private readonly processConfigs: ProcessConfigRepository,
     @Inject(CLOCK) private readonly clock: Clock,
     private readonly dispatcher: SignalDispatcherService,
+    @Optional() private readonly aiChanges?: AiChangeCorrelatorService,
   ) {}
 
   /** Overrides what the repository would return. Used by tests and seeds. */
@@ -208,6 +210,9 @@ export class ProcessingService {
     }
 
     try {
+      // Correlation is tenant-scoped by the caller (`runWithOrganizationRls`).
+      // It must not be able to fail the statistical detectors.
+      await this.aiChanges?.observe(event);
       const outcome = await this.evaluateWindow(message.organizationId, message.scopeKey, event.processId);
       await this.events.markProcessingStatus(event.organizationId, event.id, "processed");
       return outcome;

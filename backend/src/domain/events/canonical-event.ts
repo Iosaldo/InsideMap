@@ -1,3 +1,5 @@
+import type { ActorType, AiActorMetadata } from "./actor";
+
 /**
  * The canonical internal event model.
  *
@@ -9,6 +11,8 @@
  * The model is deliberately infrastructure-free: no ORM types, no framework
  * decorators. It is the vocabulary of the system, not a table definition.
  */
+
+export type { ActorType, AiActorMetadata } from "./actor";
 
 /** How an operation concluded. Detectors reason over this, not over raw payloads. */
 export type EventOutcome = "success" | "failure" | "retry" | "timeout" | "degraded" | "neutral";
@@ -28,7 +32,7 @@ export type ProcessingStatus =
   | "duplicate";
 
 /** Bumped when the canonical shape changes, so stored events stay interpretable. */
-export const CANONICAL_SCHEMA_VERSION = 1;
+export const CANONICAL_SCHEMA_VERSION = 2;
 
 /**
  * Outcomes that represent a failed unit of work.
@@ -86,6 +90,13 @@ export interface NormalizedEvent {
   payload: Record<string, unknown>;
   /** Adapter-level provenance: which rules fired, what was inferred. */
   metadata: Record<string, unknown>;
+  /**
+   * Who performed the action. Absent (or `unknown`) when the source did not
+   * name an actor or the event predates classification. Never inferred as human.
+   */
+  actorType?: ActorType;
+  actorLogin?: string | null;
+  ai?: AiActorMetadata | null;
 }
 
 /** A normalized event that has been assigned an owner and an identity. */

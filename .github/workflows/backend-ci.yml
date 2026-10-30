@@ -97,7 +97,7 @@ jobs:
         # owner EXECUTE, PUBLIC/anon denial, health, and recovery.
         run: |
           npx prisma migrate deploy
-          npm run test -- src/infrastructure/prisma/event-recovery.grants.integration.spec.ts
+          npm run test -- src/infrastructure/prisma/event-recovery.grants.integration.spec.ts src/infrastructure/prisma/ai-change-records.rls.integration.spec.ts
         env:
           DATABASE_URL: postgresql://insightos:insightos@localhost:5432/insightos
           DIRECT_URL: postgresql://insightos:insightos@localhost:5432/insightos

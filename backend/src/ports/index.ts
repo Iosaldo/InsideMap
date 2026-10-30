@@ -1,6 +1,8 @@
 import type { Organization, Plan } from "../domain/accounts/account";
 import type { Baseline, BaselineMetric } from "../domain/detection/baseline";
+import type { ActorType } from "../domain/events/actor";
 import type { CanonicalEvent, ProcessingStatus } from "../domain/events/canonical-event";
+import type { AiChangeRecord } from "../domain/ai-changes/ai-change";
 import type { CurrencyCode } from "../domain/shared/vocabulary";
 import type { Signal, SignalFilters } from "../domain/signals/signal";
 
@@ -220,6 +222,7 @@ export interface SignalRepository {
   upsertByFingerprint(signal: Signal): Promise<Signal>;
   findById(organizationId: string, id: string): Promise<Signal | null>;
   findOpenByScope(organizationId: string, scopeKey: string): Promise<Signal[]>;
+  findOpenByFingerprint(organizationId: string, fingerprint: string): Promise<Signal | null>;
   list(organizationId: string, filters: SignalFilters, limit: number): Promise<Signal[]>;
   /** Trailing-30-day occurrence count for a fingerprint, for `recurrence`. */
   countRecurrence(organizationId: string, fingerprint: string, since: number): Promise<number>;
@@ -1241,6 +1244,32 @@ export interface SimulationRepository {
 
   /** Stored runs whose `createdAt` falls in `[fromMs, toMs)`. */
   countCreatedBetween(organizationId: string, fromMs: number, toMs: number): Promise<number>;
+}
+
+export const AI_CHANGE_REPOSITORY = Symbol("AiChangeRepository");
+
+export interface AiChangeQuery {
+  organizationId: string;
+  processId?: string;
+  repository?: string;
+  actorType?: ActorType;
+  from?: number;
+  to?: number;
+  limit?: number;
+}
+
+export interface AiChangeRepository {
+  upsert(record: AiChangeRecord): Promise<AiChangeRecord>;
+  findByPr(
+    organizationId: string,
+    source: string,
+    repository: string,
+    prNumber: number,
+  ): Promise<AiChangeRecord | null>;
+  findBySha(organizationId: string, sha: string): Promise<AiChangeRecord | null>;
+  findById(organizationId: string, id: string): Promise<AiChangeRecord | null>;
+  list(query: AiChangeQuery): Promise<AiChangeRecord[]>;
+  delete(organizationId: string, id: string): Promise<void>;
 }
 
 export const INTEGRATION_REPOSITORY = Symbol("IntegrationRepository");

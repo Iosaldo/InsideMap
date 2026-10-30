@@ -85,6 +85,10 @@ export interface ProcessNodeData extends Record<string, unknown> {
   /** Distinct icon/label for branch lifecycle events. */
   refEvent?: "create" | "delete";
   repository?: string | null;
+  /** True when this step has AI-authored changes in the current window. */
+  ai?: boolean;
+  /** True when an AI PR reached this step without a human approval. */
+  aiUnreviewed?: boolean;
 }
 
 export interface ProcessEdgeData extends Record<string, unknown> {
@@ -93,6 +97,8 @@ export interface ProcessEdgeData extends Record<string, unknown> {
   status?: HealthStatus;
   /** Fraction of items that take this branch, for conditional splits. */
   branchShare?: number | null;
+  /** True when this edge is an AI PR that merged without human review. */
+  aiUnreviewed?: boolean;
 }
 
 export interface ProcessGraph {
