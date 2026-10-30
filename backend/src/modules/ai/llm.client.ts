@@ -264,8 +264,11 @@ export class LlmClient {
 
   private ensureEnabled(): void {
     if (!this.enabled) {
-      throw AppError.dependencyUnavailable(
-        "Local AI is disabled. Set LLM_ENABLED=true and point LLM_BASE_URL at a running Ollama/vLLM.",
+      throw decorateLlmError(
+        AppError.dependencyUnavailable(
+          "Local AI is disabled. Set LLM_ENABLED=true and point LLM_BASE_URL at a running Ollama/vLLM.",
+        ),
+        { kind: "disabled" },
       );
     }
   }
@@ -289,8 +292,11 @@ export class LlmClient {
 
     if (!response.ok) {
       const text = await safeText(response);
-      throw AppError.dependencyUnavailable(
-        `LLM runtime returned HTTP ${response.status}: ${truncate(text, 300)}`,
+      throw decorateLlmError(
+        AppError.dependencyUnavailable(
+          `LLM runtime returned HTTP ${response.status}: ${truncate(text, 300)}`,
+        ),
+        { kind: "http", httpStatus: response.status },
       );
     }
 
@@ -316,12 +322,18 @@ export class LlmClient {
       return await fetch(url, { ...init, signal });
     } catch (error) {
       if (controller.signal.aborted) {
-        throw AppError.dependencyUnavailable(
-          `LLM runtime did not respond within ${timeoutMs} ms (${url})`,
+        throw decorateLlmError(
+          AppError.dependencyUnavailable(
+            `LLM runtime did not respond within ${timeoutMs} ms (${url})`,
+          ),
+          { kind: "timeout" },
         );
       }
-      throw AppError.dependencyUnavailable(
-        `LLM runtime unreachable at ${url}: ${errorMessage(error)}`,
+      throw decorateLlmError(
+        AppError.dependencyUnavailable(
+          `LLM runtime unreachable at ${url}: ${errorMessage(error)}`,
+        ),
+        { kind: "transport" },
       );
     } finally {
       clearTimeout(timer);
@@ -377,4 +389,54 @@ function truncate(value: string, max: number): string {
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   return String(error);
+}
+
+/**
+ * Classification of an LLM-client failure for the start-of-turn fallback.
+ *
+ * Transport, timeout, HTTP 5xx and 429 may switch to the deterministic
+ * responder. A request validation error (other 4xx) must not — the payload
+ * is wrong, not the runtime.
+ */
+export type LlmFailureKind = "disabled" | "timeout" | "transport" | "http";
+
+export interface LlmFailureDecoration {
+  kind: LlmFailureKind;
+  httpStatus?: number;
+}
+
+const LLM_FAILURE = "llmFailure";
+
+function decorateLlmError(error: AppError, decoration: LlmFailureDecoration): AppError {
+  Object.assign(error, { [LLM_FAILURE]: decoration });
+  return error;
+}
+
+function readLlmFailure(error: unknown): LlmFailureDecoration | null {
+  if (!(error instanceof AppError)) return null;
+  const tagged = (error as AppError & { [LLM_FAILURE]?: LlmFailureDecoration })[LLM_FAILURE];
+  if (tagged) return tagged;
+
+  const detail = `${error.detail ?? ""} ${error.message}`;
+  if (/Local AI is disabled|LLM_ENABLED is false/.test(detail)) return { kind: "disabled" };
+  if (/did not respond within/.test(detail)) return { kind: "timeout" };
+  if (/LLM runtime unreachable/.test(detail)) return { kind: "transport" };
+  const http = detail.match(/LLM runtime returned HTTP (\d{3})/);
+  if (http) return { kind: "http", httpStatus: Number(http[1]) };
+  return null;
+}
+
+export function isDeterministicFallbackEligible(error: unknown): boolean {
+  if (!(error instanceof AppError) || error.code !== "dependency_unavailable") {
+    return false;
+  }
+  const failure = readLlmFailure(error);
+  if (!failure) return false;
+  if (failure.kind === "timeout" || failure.kind === "transport" || failure.kind === "disabled") {
+    return true;
+  }
+  if (failure.kind === "http" && failure.httpStatus !== undefined) {
+    return failure.httpStatus === 429 || failure.httpStatus >= 500;
+  }
+  return false;
 }

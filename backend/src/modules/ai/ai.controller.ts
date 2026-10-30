@@ -43,9 +43,10 @@ export class AiController {
     summary: "Local AI assistant status",
     description:
       "Reports whether the local LLM runtime is reachable, which model is " +
-      "configured, and which tools the assistant can call. Never 500s on a " +
-      "dead runtime — it reports `available: false` with a reason, so the " +
-      "console can render a clear disabled state.",
+      "configured, which tools the assistant can call, and whether the " +
+      "deterministic no-LLM fallback (`AI_DETERMINISTIC_FALLBACK`) is armed. " +
+      "Never 500s on a dead runtime — it reports `available: false` with a " +
+      "reason, so the console can render a clear disabled state.",
   })
   async health(
     @Tenant() _tenant: TenantContext,
@@ -67,7 +68,10 @@ export class AiController {
       "and may call read-only tools to look up signals, processes and events " +
       "before composing its reply. All tool calls run inside the caller's " +
       "tenant scope — no argument can override it. Returns a 503 with " +
-      "`code: dependency_unavailable` when the local LLM is not reachable.",
+      "`code: dependency_unavailable` when the local LLM is not reachable " +
+      "and `AI_DETERMINISTIC_FALLBACK` is off. With the flag on, the stream " +
+      "answers through the deterministic responder (`provider: deterministic`, " +
+      "`degraded: true`) instead of failing.",
   })
   @ApiResponse({ status: 200, description: "SSE stream of status/tool/token/done events." })
   @ApiResponse({ status: 503, description: "Local LLM runtime unreachable or disabled." })
@@ -85,10 +89,11 @@ export class AiController {
       );
     }
 
-    // Short-circuit when disabled so the operator gets a conventional JSON
-    // error (handled by `AllExceptionsFilter`) instead of an SSE stream that
-    // only carries one error event — easier to spot in logs and in test runs.
-    if (!this.ai.isEnabled()) {
+    // Short-circuit when neither the LLM nor the deterministic fallback can
+    // answer, so the operator gets a conventional JSON error (handled by
+    // `AllExceptionsFilter`) instead of an SSE stream that only carries one
+    // error event — easier to spot in logs and in test runs.
+    if (!this.ai.isChatAvailable()) {
       throw AppError.dependencyUnavailable(
         "Local AI is disabled. Set LLM_ENABLED=true and configure LLM_BASE_URL/LLM_MODEL.",
       );

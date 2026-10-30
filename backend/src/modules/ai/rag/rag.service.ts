@@ -237,7 +237,7 @@ export class RagService {
   async search(
     organizationId: string,
     text: string,
-    options: { topK?: number } = {},
+    options: { topK?: number; lexicalOnly?: boolean } = {},
   ): Promise<SearchOutcome> {
     this.ensureEnabled();
 
@@ -247,6 +247,10 @@ export class RagService {
     }
 
     const topK = Math.max(1, Math.min(20, options.topK ?? this.topKDefault));
+    if (options.lexicalOnly) {
+      return this.searchLexical(organizationId, trimmed, topK);
+    }
+
     const result = await this.embeddings.embed({ inputs: [trimmed] });
     const vector = result.vectors[0];
     if (!vector) {
@@ -263,6 +267,32 @@ export class RagService {
     });
 
     return { model: result.model, hits, queryEcho: trimmed };
+  }
+
+  /**
+   * Lexical-only retrieval used when the embedding runtime is down.
+   *
+   * Vector weight is 0; a dummy embedding of `EMBEDDING_DIM` satisfies the
+   * repository contract without contacting the model. Chunks are still
+   * filtered by the configured embedding model so we do not mix spaces.
+   */
+  private async searchLexical(
+    organizationId: string,
+    text: string,
+    topK: number,
+  ): Promise<SearchOutcome> {
+    const model = this.config.get("EMBEDDING_MODEL");
+    const dim = this.config.get("EMBEDDING_DIM");
+    const dummy = new Array<number>(dim).fill(0);
+    const hits = await this.repository.search({
+      organizationId,
+      embedding: dummy,
+      text,
+      embeddingModel: model,
+      topK,
+      vectorWeight: 0,
+    });
+    return { model, hits, queryEcho: text };
   }
 
   private ensureEnabled(): void {
