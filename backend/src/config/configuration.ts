@@ -390,14 +390,14 @@ export const configurationSchema = z
     // so the dependency is expressed here rather than as a blanket `.optional()`.
     if (env.PERSISTENCE_DRIVER === "postgres" && !env.DATABASE_URL) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["DATABASE_URL"],
         message: "DATABASE_URL is required when PERSISTENCE_DRIVER=postgres",
       });
     }
     if (env.STREAM_DRIVER === "redis" && !env.REDIS_URL) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["REDIS_URL"],
         message: "REDIS_URL is required when STREAM_DRIVER=redis",
       });
@@ -407,14 +407,14 @@ export const configurationSchema = z
     // the worst possible time to discover it.
     if (env.ENCRYPTION_KEY !== undefined && decodedKeyLength(env.ENCRYPTION_KEY) !== 32) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["ENCRYPTION_KEY"],
         message: "must be 32 bytes, base64-encoded (generate with: openssl rand -base64 32)",
       });
     }
     if (env.SMTP_USER && !env.SMTP_PASS) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["SMTP_PASS"],
         message: "SMTP_PASS is required when SMTP_USER is set",
       });
@@ -426,42 +426,42 @@ export const configurationSchema = z
       // plaintext. It refuses.
       if (!env.ENCRYPTION_KEY) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["ENCRYPTION_KEY"],
           message: "ENCRYPTION_KEY is required in production to encrypt stored credentials",
         });
       }
       if (!env.JWT_SECRET || !env.JWT_REFRESH_SECRET) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["JWT_SECRET"],
           message: "JWT_SECRET and JWT_REFRESH_SECRET are required in production",
         });
       }
       if (env.JWT_SECRET && env.JWT_SECRET === env.JWT_REFRESH_SECRET) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["JWT_REFRESH_SECRET"],
           message: "refresh secret must differ from the access secret",
         });
       }
       if (env.DEV_RETURN_EMAIL_LINKS === "true") {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["DEV_RETURN_EMAIL_LINKS"],
           message: "DEV_RETURN_EMAIL_LINKS is refused in production",
         });
       }
       if (!env.EMAIL_FROM) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["EMAIL_FROM"],
           message: "EMAIL_FROM is required in production so reset and verification mail can be sent",
         });
       }
       if (!env.SMTP_HOST && !env.EMAIL_WEBHOOK_URL) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["SMTP_HOST"],
           message:
             "SMTP_HOST or EMAIL_WEBHOOK_URL is required in production; the API never returns one-time tokens in HTTP",
