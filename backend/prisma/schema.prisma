@@ -408,7 +408,7 @@ model AiChangeRecord {
   deployOutcome        String?
   revertedAt           BigInt?
   revertOfId           String?
-  linkedSignalIds      String[]
+  linkedSignalIds      String[]  @default([])
   additions            Int?
   deletions            Int?
   changedFiles         Int?
