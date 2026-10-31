@@ -77,6 +77,14 @@ export interface ProcessNodeData extends Record<string, unknown> {
   /** Nodes that hand off to a system outside the org boundary. */
   external?: boolean;
   signalCount: number;
+  /** Vendor slug when this node was derived from a source, e.g. "github". */
+  source?: string;
+  /** GitHub branch or tag this node is about. */
+  ref?: string | null;
+  refType?: string | null;
+  /** Distinct icon/label for branch lifecycle events. */
+  refEvent?: "create" | "delete";
+  repository?: string | null;
 }
 
 export interface ProcessEdgeData extends Record<string, unknown> {
@@ -89,6 +97,8 @@ export interface ProcessEdgeData extends Record<string, unknown> {
 
 export interface ProcessGraph {
   processId: string;
+  /** Distinct GitHub branch/tag names observed on this process. */
+  branches?: string[];
   nodes: Array<{
     id: string;
     position: { x: number; y: number };

@@ -19,6 +19,9 @@ export function buildDetectionWindow(params: {
   windowEndMs: number;
 }): DetectionWindow {
   const events = [...params.events].sort((a, b) => a.timestamp - b.timestamp);
+  // Lifecycle events (GitHub branch create/delete) are stored on the process so
+  // the map can show them, but they are not a run that passed or failed.
+  const operational = events.filter((event) => event.outcome !== "neutral");
 
   return {
     organizationId: params.organizationId,
@@ -29,7 +32,7 @@ export function buildDetectionWindow(params: {
     windowStartMs: params.windowStartMs,
     windowEndMs: params.windowEndMs,
     observations: computeObservations(
-      events,
+      operational,
       params.windowStartMs,
       params.windowEndMs,
       (event) => isFailureOutcome(event.outcome),

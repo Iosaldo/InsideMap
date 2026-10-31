@@ -645,6 +645,38 @@ export class IntegrationsOAuthService {
         : null;
     if (!resourceId) return;
 
+    const subscriptionId =
+      typeof integration.settings["subscriptionId"] === "string"
+        ? integration.settings["subscriptionId"]
+        : null;
+
+    // Prefer updating the live hook's event list. Creating a second hook on
+    // reconnect would leave the old one delivering, and rotating the secret
+    // here would break signatures on a webhook we are otherwise leaving alone.
+    if (subscriptionId && connector.syncSubscription) {
+      const key = connectorCircuitKey(organizationId, connector.vendor);
+      const now = this.clock.now();
+      if (this.circuits.isOpen(key, now)) {
+        throw AppError.dependencyUnavailable(
+          `${connector.label} is cooling down after repeated failures. Try again shortly.`,
+        );
+      }
+      try {
+        await connector.syncSubscription({
+          accessToken: credential.accessToken,
+          resourceId,
+          subscriptionId,
+        });
+        this.circuits.recordSuccess(key);
+        return;
+      } catch (error) {
+        if (!(error instanceof ConnectorError && error.status === 404)) {
+          await this.noteProviderFailure(organizationId, id, key, now, error);
+          throw this.asAppError(error, connector);
+        }
+      }
+    }
+
     const subscription = await this.subscribe(
       connector,
       credential.accessToken,

@@ -15,6 +15,7 @@ import {
 } from "../../ports";
 import type { CanonicalEvent } from "../../domain/events/canonical-event";
 import type { Signal } from "../../domain/signals/signal";
+import { decorateAuthoredGraph, synthesizeGitHubGraph } from "./github-process-graph";
 
 /**
  * Processes, as the console reads them.
@@ -94,6 +95,8 @@ export interface ProcessDetail extends ProcessSummary {
 
 export interface ProcessGraphView {
   processId: string;
+  /** Distinct GitHub branch/tag names observed on this process, for the map filter. */
+  branches: string[];
   nodes: Array<{
     id: string;
     position: { x: number; y: number };
@@ -107,6 +110,11 @@ export interface ProcessGraphView {
       status: HealthStatus;
       external: boolean;
       signalCount: number;
+      source?: string;
+      ref?: string | null;
+      refType?: string | null;
+      refEvent?: "create" | "delete";
+      repository?: string | null;
     };
   }>;
   edges: Array<{
@@ -245,50 +253,68 @@ export class ProcessesService {
 
   async graph(organizationId: string, idOrSlug: string): Promise<ProcessGraphView> {
     const process = await this.requireProcess(organizationId, idOrSlug);
+    const processId = processIdOf(process);
 
-    const [{ nodes, edges }, signals] = await Promise.all([
+    const [{ nodes, edges }, signals, eventPage] = await Promise.all([
       this.processes.graph(organizationId, process.id),
-      this.signals.list(organizationId, { processIds: [processIdOf(process)], states: ["active"] }, 200),
+      this.signals.list(organizationId, { processIds: [processId], states: ["active"] }, 200),
+      this.events.list({
+        organizationId,
+        processId,
+        limit: SAMPLE_LIMIT,
+      }),
     ]);
+
+    const authoredNodes = nodes.map((node) => ({
+      id: node.nodeKey,
+      position: { x: node.positionX, y: node.positionY },
+      width: node.width,
+      height: node.height,
+      type: "processNode" as const,
+      data: {
+        nodeId: node.nodeKey,
+        label: node.label,
+        stage: node.stage,
+        // A node's own health needs per-node telemetry, which requires the
+        // node to be mapped to a scope key and events to carry it. Until an
+        // unmapped node has a series of its own, it is unknown rather than
+        // inheriting the process's status — inheriting would make every node
+        // on a healthy map look individually verified.
+        status: "unknown" as const,
+        external: node.external,
+        // A node counts only the signals raised against the scope it is
+        // actually mapped to. An unmapped node reports zero rather than
+        // borrowing the process's signals, because attributing a
+        // process-level deviation to an arbitrary step on the map would point
+        // an operator at the wrong place.
+        signalCount:
+          node.scopeKey === null
+            ? 0
+            : signals.filter((signal) => signal.processId === processIdOfScopeKey(node.scopeKey!))
+                .length,
+      },
+    }));
+    const authoredEdges = edges.map((edge) => ({
+      id: edge.edgeKey,
+      source: edge.sourceNodeKey,
+      target: edge.targetNodeKey,
+      ...(edge.label === null ? {} : { label: edge.label }),
+      data: { branchShare: edge.branchShare },
+    }));
+
+    const hasGitHub = eventPage.items.some((event) => event.source === "github");
+    const overlay =
+      authoredNodes.length === 0
+        ? hasGitHub
+          ? synthesizeGitHubGraph(eventPage.items)
+          : { branches: [] as string[], nodes: authoredNodes, edges: authoredEdges }
+        : decorateAuthoredGraph({ nodes: authoredNodes, edges: authoredEdges }, eventPage.items);
 
     return {
       processId: process.id,
-      nodes: nodes.map((node) => ({
-        id: node.nodeKey,
-        position: { x: node.positionX, y: node.positionY },
-        width: node.width,
-        height: node.height,
-        type: "processNode" as const,
-        data: {
-          nodeId: node.nodeKey,
-          label: node.label,
-          stage: node.stage,
-          // A node's own health needs per-node telemetry, which requires the
-          // node to be mapped to a scope key and events to carry it. Until an
-          // unmapped node has a series of its own, it is unknown rather than
-          // inheriting the process's status — inheriting would make every node
-          // on a healthy map look individually verified.
-          status: "unknown" as const,
-          external: node.external,
-          // A node counts only the signals raised against the scope it is
-          // actually mapped to. An unmapped node reports zero rather than
-          // borrowing the process's signals, because attributing a
-          // process-level deviation to an arbitrary step on the map would point
-          // an operator at the wrong place.
-          signalCount:
-            node.scopeKey === null
-              ? 0
-              : signals.filter((signal) => signal.processId === processIdOfScopeKey(node.scopeKey!))
-                  .length,
-        },
-      })),
-      edges: edges.map((edge) => ({
-        id: edge.edgeKey,
-        source: edge.sourceNodeKey,
-        target: edge.targetNodeKey,
-        ...(edge.label === null ? {} : { label: edge.label }),
-        data: { branchShare: edge.branchShare },
-      })),
+      branches: overlay.branches,
+      nodes: overlay.nodes,
+      edges: overlay.edges,
     };
   }
 

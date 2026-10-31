@@ -11,7 +11,7 @@
  */
 
 /** How an operation concluded. Detectors reason over this, not over raw payloads. */
-export type EventOutcome = "success" | "failure" | "retry" | "timeout" | "degraded";
+export type EventOutcome = "success" | "failure" | "retry" | "timeout" | "degraded" | "neutral";
 
 export type EventSeverity = "info" | "notice" | "warning" | "error";
 

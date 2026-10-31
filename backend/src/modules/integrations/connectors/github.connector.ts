@@ -12,27 +12,35 @@ import {
 /**
  * GitHub, as a source of events.
  *
- * The events subscribed to are exactly the five `GitHubAdapter` reads something
- * from — outcome, duration or correlation. Subscribing to more would bank
- * deliveries the normalizer discards, which costs the operator rate limit and
- * tells them nothing.
+ * The events subscribed to are exactly those `GitHubAdapter` normalizes —
+ * outcome, duration, correlation, or a branch/tag lifecycle. Subscribing to
+ * more would bank deliveries the normalizer discards, which costs the operator
+ * rate limit and tells them nothing.
  *
  * Note on PKCE: GitHub's OAuth Apps ignore `code_challenge`. It is sent anyway
  * because it costs nothing and the parameter is harmless where unsupported, but
  * the defence against a forged callback here is the authenticated encryption on
  * `state`, not PKCE.
+ *
+ * Existing webhooks keep the event list they were created with. Reconnect
+ * PATCHes `/repos/{repo}/hooks/{id}` so a live integration picks up `create`
+ * and `delete` without minting a second hook. Disconnect then reconnect also
+ * works: unsubscribe deletes the hook, subscribe POSTs a new one with the
+ * current list.
  */
 
 const API = "https://api.github.com";
 const REQUEST_TIMEOUT_MS = 10_000;
 
 /** See the class comment: these mirror what `GitHubAdapter` normalizes. */
-const SUBSCRIBED_EVENTS = [
+export const GITHUB_SUBSCRIBED_EVENTS = [
   "push",
   "pull_request",
   "workflow_run",
   "check_run",
   "deployment_status",
+  "create",
+  "delete",
 ] as const;
 
 /**
@@ -222,7 +230,7 @@ export class GitHubConnector implements ConnectorProvider {
       body: JSON.stringify({
         name: "web",
         active: true,
-        events: SUBSCRIBED_EVENTS,
+        events: GITHUB_SUBSCRIBED_EVENTS,
         config: {
           url: input.deliveryUrl,
           content_type: "json",
@@ -233,9 +241,16 @@ export class GitHubConnector implements ConnectorProvider {
     });
 
     if (!response.ok) {
-      // No guess at what 422 meant: it covers both "hook already exists" and
-      // "that delivery URL is not one we will post to", and telling an operator
-      // the first when it was the second costs an afternoon.
+      // 422 covers both "hook already exists" and "that delivery URL is not one
+      // we will post to". If a hook with this URL is already there, PATCH its
+      // event list rather than claiming the first when it was the second.
+      if (response.status === 422) {
+        const existing = await findHookByUrl(input.accessToken, input.resourceId, input.deliveryUrl);
+        if (existing) {
+          await patchHookEvents(input.accessToken, input.resourceId, existing.id);
+          return { subscriptionId: String(existing.id) };
+        }
+      }
       throw new ConnectorError(
         `GitHub would not create the webhook for ${input.resourceId}: ${await reason(response)}`,
         response.status,
@@ -248,6 +263,21 @@ export class GitHubConnector implements ConnectorProvider {
     }
 
     return { subscriptionId: String(hook.id) };
+  }
+
+  /**
+   * Updates the event list on a webhook that already exists.
+   *
+   * Called on reconnect so operators who connected before `create`/`delete`
+   * were subscribed start receiving them without disconnecting. Secret and
+   * delivery URL are left alone — rotating those is a different operation.
+   */
+  async syncSubscription(input: {
+    accessToken: string;
+    resourceId: string;
+    subscriptionId: string;
+  }): Promise<void> {
+    await patchHookEvents(input.accessToken, input.resourceId, input.subscriptionId);
   }
 
   async unsubscribe(input: {
@@ -269,4 +299,43 @@ export class GitHubConnector implements ConnectorProvider {
       );
     }
   }
+}
+
+interface GitHubHook {
+  id: number;
+  config?: { url?: string };
+}
+
+async function patchHookEvents(
+  accessToken: string,
+  resourceId: string,
+  subscriptionId: string | number,
+): Promise<void> {
+  const response = await githubFetch(`${API}/repos/${resourceId}/hooks/${subscriptionId}`, {
+    method: "PATCH",
+    headers: { ...headers(accessToken), "Content-Type": "application/json" },
+    body: JSON.stringify({ events: GITHUB_SUBSCRIBED_EVENTS, active: true }),
+  });
+
+  if (!response.ok) {
+    throw new ConnectorError(
+      `GitHub would not update the webhook for ${resourceId}: ${await reason(response)}`,
+      response.status,
+    );
+  }
+}
+
+async function findHookByUrl(
+  accessToken: string,
+  resourceId: string,
+  deliveryUrl: string,
+): Promise<GitHubHook | null> {
+  const response = await githubFetch(`${API}/repos/${resourceId}/hooks?per_page=100`, {
+    headers: headers(accessToken),
+  });
+
+  if (!response.ok) return null;
+
+  const hooks = (await response.json()) as GitHubHook[];
+  return hooks.find((hook) => hook.config?.url === deliveryUrl && typeof hook.id === "number") ?? null;
 }

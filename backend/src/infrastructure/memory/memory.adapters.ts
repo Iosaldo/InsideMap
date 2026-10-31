@@ -164,6 +164,10 @@ export class MemoryEventRepository implements EventRepository {
         if (query.to !== undefined && event.timestamp > query.to) return false;
         if (query.processId !== undefined && event.processId !== query.processId) return false;
         if (query.sources?.length && !query.sources.includes(event.source)) return false;
+        if (query.refs?.length) {
+          const ref = event.metadata["ref"];
+          if (typeof ref !== "string" || !query.refs.includes(ref)) return false;
+        }
         return true;
       })
       // Newest first, with id as a deterministic tiebreak so events sharing a

@@ -1,4 +1,4 @@
-export type EventStatus = "success" | "failure" | "retry" | "timeout" | "degraded";
+export type EventStatus = "success" | "failure" | "retry" | "timeout" | "degraded" | "neutral";
 
 export type EventSeverity = "info" | "notice" | "warning" | "error";
 
@@ -29,6 +29,12 @@ export interface OperationalEvent {
   actor?: string;
   message: string;
   payload: Record<string, unknown>;
+  /** GitHub branch or tag name, when the source recorded one. */
+  ref?: string;
+  refType?: "branch" | "tag";
+  /** Pull-request base branch. */
+  baseRef?: string;
+  defaultBranch?: string;
   /** Ids of events sharing the correlation id, ordered by time. */
   relatedEventIds: string[];
   signalIds: string[];
@@ -42,6 +48,7 @@ export interface EventFilters {
   types?: string[];
   statuses?: EventStatus[];
   severities?: EventSeverity[];
+  refs?: string[];
 }
 
 export interface EventBucket {
