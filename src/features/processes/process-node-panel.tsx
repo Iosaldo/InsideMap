@@ -66,6 +66,8 @@ export function ProcessNodePanel({
             <SheetTitle className="mt-0.5 truncate">{node.label}</SheetTitle>
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
               <StatusBadge status={node.status} />
+              {node.ai && <Badge variant="primary">IA</Badge>}
+              {node.aiUnreviewed && <Badge variant="critical">Unreviewed AI merge</Badge>}
               {node.external && <Badge variant="outline">External system</Badge>}
               {node.ref && (
                 <GitHubRefBadge

@@ -28,24 +28,19 @@ import { STATUS_STYLE } from "@/lib/constants";
 import { cn } from "@/lib/utils";
 import type { HealthStatus } from "@/types/common";
 import type { ProcessGraph as ProcessGraphModel, ProcessNodeData } from "@/types/process";
+import { matchesFilter, type GraphFilter } from "./process-graph-filter";
 
 const nodeTypes = { processNode: ProcessGraphNode };
 
-export type GraphFilter = "all" | "healthy" | "at-risk" | "critical";
+export type { GraphFilter };
 
 const FILTERS: Array<{ value: GraphFilter; label: string }> = [
   { value: "all", label: "All" },
   { value: "healthy", label: "Healthy" },
   { value: "at-risk", label: "At risk" },
   { value: "critical", label: "Critical" },
+  { value: "ai", label: "AI" },
 ];
-
-function matchesFilter(status: HealthStatus, filter: GraphFilter) {
-  if (filter === "all") return true;
-  if (filter === "healthy") return status === "normal";
-  if (filter === "at-risk") return status === "warning" || status === "critical";
-  return status === "critical";
-}
 
 export function ProcessGraphCanvas(props: ProcessGraphCanvasProps) {
   // React Flow needs its provider above any component calling useReactFlow.
@@ -83,7 +78,7 @@ function Canvas({
   const nodes = useMemo<Node[]>(
     () =>
       graph.nodes.map((node) => {
-        const healthDimmed = !matchesFilter(node.data.status, filter);
+        const healthDimmed = !matchesFilter(node.data, filter);
         const branchDimmed =
           branches.length > 0 &&
           typeof node.data.ref === "string" &&
@@ -131,6 +126,7 @@ function Canvas({
           style: {
             stroke: emphasised ? STATUS_STYLE[status].chart : "var(--border-strong)",
             strokeWidth: emphasised ? 1.75 : 1.25,
+            strokeDasharray: edge.data.aiUnreviewed ? "4 3" : undefined,
           },
         };
       }),

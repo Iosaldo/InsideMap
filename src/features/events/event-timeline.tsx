@@ -21,6 +21,7 @@ import {
   PartialDataNotice,
   RowSkeleton,
 } from "@/components/common/states";
+import { ActorBadge } from "@/components/common/actor-badge";
 import { EVENT_STATUS_VARIANT, EventDrawer } from "@/features/events/event-drawer";
 import { GitHubRefBadge } from "@/features/events/github-ref-badge";
 import { Badge } from "@/components/ui/badge";
@@ -284,6 +285,7 @@ function VirtualEventList({
         <span className="hidden w-32 shrink-0 xl:block">Branch</span>
         <span className="hidden w-28 shrink-0 lg:block">Source</span>
         <span className="hidden min-w-0 flex-1 md:block">Process</span>
+        <span className="hidden w-24 shrink-0 xl:block">Actor</span>
         <span className="w-20 shrink-0 text-right">Status</span>
         <span className="w-16 shrink-0 text-right">Duration</span>
         <span className="hidden w-40 shrink-0 xl:block">Correlation</span>
@@ -374,6 +376,10 @@ function EventRow({
 
       <span className="hidden min-w-0 flex-1 truncate text-muted-foreground md:block">
         {event.processName}
+      </span>
+
+      <span className="hidden w-24 shrink-0 xl:block">
+        <ActorBadge actorType={event.actorType} rules={event.ai?.detectionRules} />
       </span>
 
       <span className="w-20 shrink-0 text-right">

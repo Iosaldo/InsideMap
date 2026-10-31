@@ -13,9 +13,11 @@ import {
  * GitHub, as a source of events.
  *
  * The events subscribed to are exactly those `GitHubAdapter` normalizes —
- * outcome, duration, correlation, or a branch/tag lifecycle. Subscribing to
- * more would bank deliveries the normalizer discards, which costs the operator
- * rate limit and tells them nothing.
+ * outcome, duration, correlation, a branch/tag lifecycle, or a pull-request
+ * review. `pull_request_review` is required so an AI PR merged with no human
+ * approval can be distinguished from a hook that never saw reviews.
+ * Subscribing to more would bank deliveries the normalizer discards, which
+ * costs the operator rate limit and tells them nothing.
  *
  * Note on PKCE: GitHub's OAuth Apps ignore `code_challenge`. It is sent anyway
  * because it costs nothing and the parameter is harmless where unsupported, but
@@ -23,10 +25,10 @@ import {
  * `state`, not PKCE.
  *
  * Existing webhooks keep the event list they were created with. Reconnect
- * PATCHes `/repos/{repo}/hooks/{id}` so a live integration picks up `create`
- * and `delete` without minting a second hook. Disconnect then reconnect also
- * works: unsubscribe deletes the hook, subscribe POSTs a new one with the
- * current list.
+ * PATCHes `/repos/{repo}/hooks/{id}` so a live integration picks up `create`,
+ * `delete` and `pull_request_review` without minting a second hook. Disconnect
+ * then reconnect also works: unsubscribe deletes the hook, subscribe POSTs a
+ * new one with the current list.
  */
 
 const API = "https://api.github.com";
@@ -36,6 +38,7 @@ const REQUEST_TIMEOUT_MS = 10_000;
 export const GITHUB_SUBSCRIBED_EVENTS = [
   "push",
   "pull_request",
+  "pull_request_review",
   "workflow_run",
   "check_run",
   "deployment_status",
@@ -243,7 +246,9 @@ export class GitHubConnector implements ConnectorProvider {
     if (!response.ok) {
       // 422 covers both "hook already exists" and "that delivery URL is not one
       // we will post to". If a hook with this URL is already there, PATCH its
-      // event list rather than claiming the first when it was the second.
+      // event list rather than claiming the first when it was the second, so a
+      // previously connected repo starts receiving pull_request_review, create
+      // and delete without asking the operator to disconnect.
       if (response.status === 422) {
         const existing = await findHookByUrl(input.accessToken, input.resourceId, input.deliveryUrl);
         if (existing) {
@@ -269,8 +274,9 @@ export class GitHubConnector implements ConnectorProvider {
    * Updates the event list on a webhook that already exists.
    *
    * Called on reconnect so operators who connected before `create`/`delete`
-   * were subscribed start receiving them without disconnecting. Secret and
-   * delivery URL are left alone — rotating those is a different operation.
+   * or `pull_request_review` were subscribed start receiving them without
+   * disconnecting. Secret and delivery URL are left alone — rotating those
+   * is a different operation.
    */
   async syncSubscription(input: {
     accessToken: string;

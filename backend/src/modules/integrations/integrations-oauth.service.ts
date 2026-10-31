@@ -4,6 +4,7 @@ import { Inject, Injectable, Logger } from "@nestjs/common";
 
 import { runWithRls } from "../../infrastructure/prisma/rls-context";
 import { ConnectorRegistry } from "./connectors/connector.registry";
+import { GITHUB_SUBSCRIBED_EVENTS } from "./connectors/github.connector";
 import {
   ConnectorError,
   connectorCanAuthorize,
@@ -687,7 +688,13 @@ export class IntegrationsOAuthService {
     );
 
     await this.integrations.update(organizationId, id, {
-      settings: { ...integration.settings, subscriptionId: subscription.subscriptionId },
+      settings: {
+        ...integration.settings,
+        subscriptionId: subscription.subscriptionId,
+        ...(connector.vendor === "github"
+          ? { subscribedEvents: [...GITHUB_SUBSCRIBED_EVENTS] }
+          : {}),
+      },
     });
   }
 

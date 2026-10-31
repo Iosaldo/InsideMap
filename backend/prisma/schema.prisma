@@ -129,6 +129,15 @@ enum SignalCategory {
   BEHAVIOR_CHANGE
 }
 
+/// Who performed an ingested event. Null on rows ingested before classification
+/// (schema v1) means unknown — never treated as human.
+enum ActorType {
+  HUMAN
+  AI_AGENT
+  AUTOMATION
+  UNKNOWN
+}
+
 enum BaselineMetric {
   ERROR_RATE
   LATENCY_P95
@@ -165,6 +174,7 @@ model Organization {
   settings        OrganizationSettings?
   ragDocuments    RagDocumentSource[]
   mlPredictions   MlPrediction[]
+  aiChangeRecords AiChangeRecord[]
 
   @@map("organizations")
 }
@@ -345,6 +355,11 @@ model Event {
   /// SHA-256 over (organizationId, source, sourceEventId) or a content digest.
   idempotencyKey   String
   createdAt        DateTime         @default(now())
+  /// Null on pre-classification rows. Application code treats null as unknown.
+  actorType        ActorType?
+  actorLogin       String?
+  aiAgentVendor    String?
+  aiAgentSessionId String?
 
   organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
 
@@ -360,7 +375,63 @@ model Event {
   @@index([organizationId, processingStatus], map: "events_org_status")
   /// Correlation lookups: "what else happened in this unit of work?"
   @@index([organizationId, correlationId], map: "events_org_correlation")
+  /// AI vs human breakdowns: events of one actor type over a range.
+  @@index([organizationId, actorType, timestamp], map: "events_org_actor_time")
   @@map("events")
+}
+
+/// One GitHub pull request as a change, correlated across review, merge and deploy.
+///
+/// Upserted by the worker on each related webhook. Existing rows are unknown
+/// until a PR event arrives — there is no backfill.
+model AiChangeRecord {
+  id                   String    @id
+  organizationId       String
+  source               String    @default("github")
+  repository           String
+  /// GitHub PR number. Negative placeholders are SHA-only stubs (deploy before merge).
+  prNumber             Int
+  actorType            ActorType @default(UNKNOWN)
+  actorLogin           String?
+  aiAgentVendor        String?
+  aiAgentSessionId     String?
+  baseRef              String?
+  headSha              String?
+  mergeCommitSha       String?
+  openedAt             BigInt?
+  firstReviewAt        BigInt?
+  firstHumanApprovalAt BigInt?
+  humanReviewCount     Int       @default(0)
+  mergedAt             BigInt?
+  mergedBy             String?
+  deployedAt           BigInt?
+  deployOutcome        String?
+  revertedAt           BigInt?
+  revertOfId           String?
+  linkedSignalIds      String[]  @default([])
+  additions            Int?
+  deletions            Int?
+  changedFiles         Int?
+  changedFilePaths     String[]  @default([])
+  /// `{ at: number, sha: string }` follow-up commits on overlapping files.
+  followUpFixes        Json      @default("[]")
+  processId            String?
+  /// False until the GitHub integration is known to subscribe to pull_request_review.
+  reviewEventsSubscribed Boolean @default(false)
+  title                String?
+  htmlUrl              String?
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  organization Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  revertOf     AiChangeRecord? @relation("AiChangeRevert", fields: [revertOfId], references: [id], onDelete: SetNull)
+  reverts      AiChangeRecord[] @relation("AiChangeRevert")
+
+  @@unique([organizationId, source, repository, prNumber], map: "ai_changes_org_pr")
+  @@index([organizationId, mergedAt], map: "ai_changes_org_merged")
+  @@index([organizationId, mergeCommitSha], map: "ai_changes_org_sha")
+  @@index([organizationId, processId, openedAt], map: "ai_changes_org_process")
+  @@map("ai_change_records")
 }
 
 model Signal {

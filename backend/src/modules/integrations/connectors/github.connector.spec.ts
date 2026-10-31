@@ -1,11 +1,54 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { GitHubConnector, GITHUB_SUBSCRIBED_EVENTS } from "./github.connector";
+import { GITHUB_SUBSCRIBED_EVENTS, GitHubConnector } from "./github.connector";
 import { ConnectorError } from "./connector";
+
+describe("GITHUB_SUBSCRIBED_EVENTS", () => {
+  it("includes pull_request_review so human approvals can be observed", () => {
+    expect(GITHUB_SUBSCRIBED_EVENTS).toContain("pull_request_review");
+    expect(GITHUB_SUBSCRIBED_EVENTS).toEqual(
+      expect.arrayContaining(["push", "pull_request", "workflow_run", "check_run", "deployment_status"]),
+    );
+  });
+
+  it("includes create and delete so branch lifecycle can be observed", () => {
+    expect(GITHUB_SUBSCRIBED_EVENTS).toContain("create");
+    expect(GITHUB_SUBSCRIBED_EVENTS).toContain("delete");
+  });
+});
 
 describe("GitHubConnector", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("patches an existing hook's events when GitHub reports 422", async () => {
+    const fetchMock = vi.fn(async (_url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      if (method === "POST") return new Response("already exists", { status: 422 });
+      if (method === "GET") {
+        return new Response(
+          JSON.stringify([{ id: 99, config: { url: "https://example.test/hook" } }]),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "PATCH") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as { events?: string[] };
+        expect(body.events).toContain("pull_request_review");
+        return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response("no", { status: 500 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const connector = new GitHubConnector();
+    const result = await connector.subscribe({
+      accessToken: "gho_test",
+      resourceId: "acme/api",
+      deliveryUrl: "https://example.test/hook",
+      secret: "s",
+    });
+    expect(result.subscriptionId).toBe("99");
   });
 
   it("throws ConnectorError with Retry-After on 429", async () => {
@@ -55,6 +98,7 @@ describe("GitHubConnector", () => {
       events: [
         "push",
         "pull_request",
+        "pull_request_review",
         "workflow_run",
         "check_run",
         "deployment_status",

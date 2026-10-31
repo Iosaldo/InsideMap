@@ -57,6 +57,11 @@ export const ProcessGraphNode = memo(function ProcessGraphNode({
           {data.external && (
             <ExternalLink className="mt-px size-2.5 shrink-0 text-faint-foreground" aria-label="External system" />
           )}
+          {data.ai && (
+            <span className="rounded border border-primary/40 bg-primary-muted px-1 text-[0.5rem] font-semibold uppercase tracking-wider text-primary">
+              IA
+            </span>
+          )}
           {data.signalCount > 0 && (
             <span
               className={cn("flex shrink-0 items-center gap-0.5 text-[0.5625rem] font-medium", style.text)}

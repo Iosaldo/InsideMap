@@ -11,7 +11,7 @@ import {
 } from "./adapters/source-adapter";
 import { deriveIdempotencyKey, stableStringify } from "./idempotency";
 import { coerceTimestamp, redactSensitive } from "./payload";
-import type { NormalizedEvent } from "./canonical-event";
+import { CANONICAL_SCHEMA_VERSION, type NormalizedEvent } from "./canonical-event";
 
 describe("coerceTimestamp", () => {
   it("distinguishes epoch seconds from epoch milliseconds", () => {
@@ -368,6 +368,69 @@ describe("source adapters", () => {
     expect(() => new GitHubAdapter().normalize({ body: {}, headers: {} })).toThrow(
       NormalizationError,
     );
+  });
+
+  it("uses canonical schema v2 so actor classification is a first-class field", () => {
+    expect(CANONICAL_SCHEMA_VERSION).toBe(2);
+  });
+
+  it("classifies a Copilot pull request and extracts PR metadata", () => {
+    const event = new GitHubAdapter().normalize({
+      body: {
+        action: "opened",
+        sender: { login: "copilot-swe-agent[bot]", type: "Bot" },
+        pull_request: {
+          id: 99,
+          number: 7,
+          title: "Add login",
+          merged: false,
+          html_url: "https://github.com/acme/api/pull/7",
+          user: { login: "copilot-swe-agent[bot]", type: "Bot" },
+          base: { ref: "main" },
+          head: { sha: "abc123" },
+          merge_commit_sha: null,
+        },
+        repository: { full_name: "acme/api" },
+      },
+      headers: { "x-github-event": "pull_request", "x-github-delivery": "d-pr-1" },
+    });
+
+    expect(event.eventType).toBe("pull_request.opened");
+    expect(event.actorType).toBe("ai_agent");
+    expect(event.ai?.actorIsAgent).toBe(true);
+    expect(event.correlationId).toBe("abc123");
+    expect(event.metadata.pr).toMatchObject({ number: 7, base: "main", headSha: "abc123" });
+  });
+
+  it("extracts a human review", () => {
+    const event = new GitHubAdapter().normalize({
+      body: {
+        action: "submitted",
+        sender: { login: "ada", type: "User" },
+        review: { state: "approved", user: { login: "ada", type: "User" } },
+        pull_request: { id: 99, number: 7, user: { login: "copilot-swe-agent[bot]", type: "Bot" } },
+        repository: { full_name: "acme/api" },
+      },
+      headers: { "x-github-event": "pull_request_review", "x-github-delivery": "d-rev-1" },
+    });
+
+    expect(event.eventType).toBe("pull_request_review.submitted");
+    expect(event.actorType).toBe("human");
+    expect(event.metadata.review).toMatchObject({ state: "approved", user: { login: "ada" } });
+  });
+
+  it("correlates deployment_status by sha", () => {
+    const event = new GitHubAdapter().normalize({
+      body: {
+        deployment: { id: 1, sha: "deadbeef" },
+        deployment_status: { state: "success" },
+        repository: { full_name: "acme/api" },
+      },
+      headers: { "x-github-event": "deployment_status", "x-github-delivery": "d-dep-1" },
+    });
+
+    expect(event.correlationId).toBe("deadbeef");
+    expect(event.actorType).toBe("unknown");
   });
 
   it("normalizes a Slack event and rejects the handshake", () => {

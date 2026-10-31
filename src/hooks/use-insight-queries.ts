@@ -7,6 +7,7 @@ import {
   type UseQueryOptions,
 } from "@tanstack/react-query";
 
+import * as aiChangesApi from "@/lib/api/ai-changes.api";
 import * as billingApi from "@/lib/api/billing.api";
 import * as eventsApi from "@/lib/api/events.api";
 import * as integrationsApi from "@/lib/api/integrations.api";
@@ -110,6 +111,38 @@ export function useProcessDomains() {
     queryKey: queryKeys.processes.domains(),
     queryFn: () => processesApi.listProcessDomains(),
     staleTime: 5 * 60_000,
+  });
+}
+
+/* ------------------------------------------------------------ AI changes -- */
+
+export function useAiChanges(
+  query: Parameters<typeof aiChangesApi.listAiChanges>[0] = {},
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: queryKeys.ai.changes(query),
+    queryFn: () => aiChangesApi.listAiChanges(query),
+    enabled,
+  });
+}
+
+export function useAiChangeChain(id: string | null) {
+  return useQuery({
+    queryKey: queryKeys.ai.chain(id ?? ""),
+    queryFn: () => aiChangesApi.getAiChangeChain(id!),
+    enabled: Boolean(id),
+  });
+}
+
+export function useAiImpact(
+  query: Parameters<typeof aiChangesApi.getAiImpact>[0] = {},
+  enabled = true,
+) {
+  return useQuery({
+    queryKey: queryKeys.ai.impact(query),
+    queryFn: () => aiChangesApi.getAiImpact(query),
+    enabled,
   });
 }
 

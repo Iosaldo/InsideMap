@@ -29,6 +29,14 @@ export const queryKeys = {
     domains: () => [...queryKeys.processes.all, "domains"] as const,
     options: () => [...queryKeys.processes.all, "options"] as const,
   },
+  ai: {
+    all: ["ai"] as const,
+    changes: (query?: { processId?: string; from?: number; to?: number }) =>
+      [...queryKeys.ai.all, "changes", query ?? {}] as const,
+    chain: (id: string) => [...queryKeys.ai.all, "chain", id] as const,
+    impact: (query?: { processId?: string; from?: number; to?: number; reworkWindowDays?: number }) =>
+      [...queryKeys.ai.all, "impact", query ?? {}] as const,
+  },
   events: {
     all: ["events"] as const,
     list: (query?: EventQuery) => [...queryKeys.events.all, "list", query ?? {}] as const,
