@@ -40,7 +40,7 @@ services:
     envVars:
       - fromGroup: insidemap-backend-secrets
       - key: NODE_VERSION
-        value: "22"
+        value: "22.23.4"
       - key: NODE_ENV
         value: production
       - key: API_BASE_PATH
@@ -104,7 +104,7 @@ services:
   #   envVars:
   #     - fromGroup: insidemap-backend-secrets
   #     - key: NODE_VERSION
-  #       value: "22"
+  #       value: "22.23.4"
   #     - key: NODE_ENV
   #       value: production
   #     - key: LOG_LEVEL

@@ -6,7 +6,7 @@
 # dependencies drift.
 
 # ── dependencies ────────────────────────────────────────────────────────────
-FROM node:22-alpine AS deps
+FROM node:22.23.4-alpine AS deps
 WORKDIR /app
 
 # Copied alone so this layer is only invalidated when the dependency set
@@ -16,7 +16,7 @@ COPY prisma ./prisma
 RUN npm ci
 
 # ── build ───────────────────────────────────────────────────────────────────
-FROM node:22-alpine AS build
+FROM node:22.23.4-alpine AS build
 WORKDIR /app
 
 COPY --from=deps /app/node_modules ./node_modules
@@ -28,7 +28,7 @@ RUN npx prisma generate && npm run build
 RUN npm prune --omit=dev
 
 # ── runtime ─────────────────────────────────────────────────────────────────
-FROM node:22-alpine AS runtime
+FROM node:22.23.4-alpine AS runtime
 WORKDIR /app
 
 ENV NODE_ENV=production
