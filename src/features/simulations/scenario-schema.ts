@@ -28,13 +28,13 @@ export const scenarioSchema = z
     name: z
       .string()
       .trim()
-      .min(3, "Give the scenario a name you will recognise in the results list.")
-      .max(80, "Keep the name under 80 characters."),
-    processId: z.string().min(1, "Choose the process to model."),
+      .min(3, { error: "Give the scenario a name you will recognise in the results list." })
+      .max(80, { error: "Keep the name under 80 characters." }),
+    processId: z.string().min(1, { error: "Choose the process to model." }),
     levers: z.array(leverSchema),
   })
   .refine((scenario) => scenario.levers.some((lever) => lever.enabled), {
-    message: "Enable at least one lever — an unchanged scenario has nothing to predict.",
+    error: "Enable at least one lever — an unchanged scenario has nothing to predict.",
     path: ["levers"],
   })
   .refine(
@@ -47,7 +47,7 @@ export const scenarioSchema = z
             : true,
         ),
     {
-      message: "Structural levers need a target — pick the dependency or step to model without.",
+      error: "Structural levers need a target — pick the dependency or step to model without.",
       path: ["levers"],
     },
   );
