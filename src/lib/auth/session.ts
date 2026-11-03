@@ -25,6 +25,16 @@ export const MIN_PASSWORD_LENGTH = 12;
 export const SESSION_COOKIE = "insightos_session";
 export const REFRESH_COOKIE = "insightos_refresh";
 
+/**
+ * Matches the API's default refresh TTL of 30 days.
+ *
+ * The access JWT itself expires in minutes. The cookie that *holds* it is kept
+ * for this long so middleware can still see an expired token on a page
+ * navigation — the refresh cookie is scoped to `/api` and is not sent there —
+ * and send the person through a silent resume instead of the password form.
+ */
+export const REFRESH_MAX_AGE_SECONDS = 60 * 60 * 24 * 30;
+
 /** Where to send someone after signing in, when they did not ask for a page. */
 export const DEFAULT_SIGNED_IN_PATH = "/dashboard";
 export const SIGN_IN_PATH = "/login";
@@ -99,9 +109,14 @@ export function readSession(token: string | undefined, now: number = Date.now())
  * a phishing primitive: sign in here, get bounced somewhere else that asks
  * again.
  */
-export function signInUrl(intendedPath?: string): string {
-  if (!intendedPath || !isSafeRedirect(intendedPath)) return SIGN_IN_PATH;
-  return `${SIGN_IN_PATH}?next=${encodeURIComponent(intendedPath)}`;
+export function signInUrl(intendedPath?: string, options?: { resume?: boolean }): string {
+  const params = new URLSearchParams();
+  if (intendedPath && isSafeRedirect(intendedPath)) {
+    params.set("next", intendedPath);
+  }
+  if (options?.resume) params.set("resume", "1");
+  const query = params.toString();
+  return query ? `${SIGN_IN_PATH}?${query}` : SIGN_IN_PATH;
 }
 
 export function isSafeRedirect(path: string): boolean {
@@ -130,6 +145,16 @@ export function isSafeRedirect(path: string): boolean {
 
 export function safeRedirect(path: string | null | undefined): string {
   return path && isSafeRedirect(path) ? path : DEFAULT_SIGNED_IN_PATH;
+}
+
+/**
+ * Console path a notification (or similar API-supplied link) may send the
+ * browser to. Absolute URLs, `javascript:`, and auth screens are dropped so a
+ * compromised or buggy payload cannot navigate the console off-origin.
+ */
+export function safeNotificationHref(href: string | null | undefined): string | null {
+  if (!href) return null;
+  return isSafeRedirect(href) ? href : null;
 }
 
 function base64UrlDecode(value: string): string {

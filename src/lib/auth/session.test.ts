@@ -5,6 +5,7 @@ import {
   decodeAccessToken,
   isSafeRedirect,
   readSession,
+  safeNotificationHref,
   safeRedirect,
   signInUrl,
 } from "./session";
@@ -33,6 +34,7 @@ describe("isSafeRedirect", () => {
     expect(isSafeRedirect("//evil.example/steal")).toBe(false);
     expect(isSafeRedirect("/\\evil.example")).toBe(false);
     expect(isSafeRedirect("dashboard")).toBe(false);
+    expect(isSafeRedirect("javascript:alert(1)")).toBe(false);
   });
 
   it("rejects auth screens that would loop after sign-in", () => {
@@ -55,6 +57,21 @@ describe("safeRedirect / signInUrl", () => {
   it("carries a safe path on the sign-in URL", () => {
     expect(signInUrl("/processes/proc_1")).toBe("/login?next=%2Fprocesses%2Fproc_1");
     expect(signInUrl("https://evil.example")).toBe("/login");
+  });
+
+  it("asks the login page to resume a session without looping the next path", () => {
+    expect(signInUrl("/dashboard", { resume: true })).toBe("/login?next=%2Fdashboard&resume=1");
+    expect(signInUrl(undefined, { resume: true })).toBe("/login?resume=1");
+  });
+});
+
+describe("safeNotificationHref", () => {
+  it("keeps console paths and drops anything that would leave the origin", () => {
+    expect(safeNotificationHref("/signals/sig_1")).toBe("/signals/sig_1");
+    expect(safeNotificationHref("javascript:alert(1)")).toBeNull();
+    expect(safeNotificationHref("https://evil.example/steal")).toBeNull();
+    expect(safeNotificationHref("//evil.example")).toBeNull();
+    expect(safeNotificationHref("/login")).toBeNull();
   });
 });
 

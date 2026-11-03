@@ -712,6 +712,16 @@ export function useNotifications() {
   });
 }
 
+export function useMarkNotificationRead() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (id: string) => organizationApi.markNotificationRead(id),
+    onSuccess: (notifications) => {
+      client.setQueryData(queryKeys.organization.notifications(), notifications);
+    },
+  });
+}
+
 export function useMarkAllNotificationsRead() {
   const client = useQueryClient();
   return useMutation({
