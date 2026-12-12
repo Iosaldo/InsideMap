@@ -195,7 +195,11 @@ export class BillingWebhookController {
   @Public()
   @UseGuards(PublicRateLimitGuard)
   @HttpCode(200)
-  @ApiOperation({ summary: "Stripe billing webhooks" })
+  @ApiOperation({
+    summary: "Stripe billing webhooks",
+    description:
+      "The Stripe Dashboard endpoint must be created with API version 2024-06-20 (same as the provider). Events: checkout.session.*, customer.subscription.*, invoice.paid, invoice.payment_failed, invoice.payment_action_required.",
+  })
   async stripe(
     @Req() request: AuthenticatedRequest,
     @Headers("stripe-signature") signature: string | undefined,

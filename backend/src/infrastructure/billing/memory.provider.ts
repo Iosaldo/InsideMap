@@ -18,6 +18,24 @@ import type {
 @Injectable()
 export class MemoryBillingProvider implements BillingProvider {
   readonly configured = true;
+  private readonly customers = new Map<string, string>();
+
+  async ensureCustomer(input: {
+    organizationId: string;
+    email: string;
+    name: string;
+    existingCustomerId: string | null;
+  }): Promise<string> {
+    if (input.existingCustomerId) {
+      this.customers.set(input.organizationId, input.existingCustomerId);
+      return input.existingCustomerId;
+    }
+    const existing = this.customers.get(input.organizationId);
+    if (existing) return existing;
+    const id = `cus_mem_${input.organizationId}`;
+    this.customers.set(input.organizationId, id);
+    return id;
+  }
 
   async createCheckoutSession(
     input: CheckoutSessionInput,

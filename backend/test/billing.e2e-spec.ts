@@ -306,6 +306,30 @@ describe("enterprise overrides", () => {
   });
 });
 
+describe("checkout customer", () => {
+  it("stores one Stripe customer per organization across checkouts", async () => {
+    const owner = await ownerSession();
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/billing/checkout`)
+      .set("Authorization", `Bearer ${owner.accessToken}`)
+      .send({ plan: "starter", interval: "month" })
+      .expect(200);
+
+    const store = harness.app.get(BILLING_STORE);
+    const first = await store.findSubscription(harness.organizationId);
+    expect(first?.externalCustomerId).toMatch(/^cus_mem_/);
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/billing/checkout`)
+      .set("Authorization", `Bearer ${owner.accessToken}`)
+      .send({ plan: "growth", interval: "month" })
+      .expect(200);
+
+    const second = await store.findSubscription(harness.organizationId);
+    expect(second?.externalCustomerId).toBe(first?.externalCustomerId);
+  });
+});
+
 describe("checkout interval", () => {
   it("rejects annual billing until yearly prices exist", async () => {
     const owner = await ownerSession();

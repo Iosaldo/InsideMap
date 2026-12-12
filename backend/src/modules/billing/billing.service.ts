@@ -201,6 +201,19 @@ export class BillingService {
       return { url: input.successUrl };
     }
     const trialDays = this.config.get("BILLING_TRIAL_DAYS");
+    const customerId = await this.provider.ensureCustomer({
+      organizationId: actor.organizationId,
+      email,
+      name: organization.name,
+      existingCustomerId: existing.externalCustomerId,
+    });
+    if (customerId !== existing.externalCustomerId) {
+      await this.store.upsertSubscription({
+        ...existing,
+        externalCustomerId: customerId,
+        updatedAt: this.clock.now(),
+      });
+    }
 
     const session = await this.provider.createCheckoutSession({
       organizationId: actor.organizationId,
@@ -208,10 +221,10 @@ export class BillingService {
       email,
       plan: input.plan,
       interval: input.interval,
-      trialDays: existing.billingProvider === "stripe" ? null : trialDays,
+      trialDays: trialDays > 0 ? trialDays : null,
       successUrl: input.successUrl,
       cancelUrl: input.cancelUrl,
-      customerId: existing.externalCustomerId,
+      customerId,
     });
 
     await this.recordAudit(actor, "billing.checkout_started", {
