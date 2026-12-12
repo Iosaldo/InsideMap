@@ -4,6 +4,7 @@ import { Injectable } from "@nestjs/common";
 
 import { AppError } from "../../common/errors/app-error";
 import { AppConfigService } from "../../config/config.service";
+import { ENV_PRICE_KEYS, lookupKeyFor } from "../../domain/accounts/price-map";
 import type {
   BillingInvoice,
   BillingProvider,
@@ -27,7 +28,7 @@ export class StripeBillingProvider implements BillingProvider {
     input: CheckoutSessionInput,
   ): Promise<{ url: string; sessionId: string }> {
     this.requireConfigured();
-    const price = priceId(this.config, input.plan, input.interval);
+    const price = await resolvePriceId(this.config, input.plan, input.interval);
     const params: Record<string, string> = {
       mode: "subscription",
       success_url: input.successUrl,
@@ -84,7 +85,7 @@ export class StripeBillingProvider implements BillingProvider {
   ): Promise<void> {
     this.requireConfigured();
     const key = this.config.get("STRIPE_SECRET_KEY")!;
-    const price = priceId(this.config, plan, interval);
+    const price = await resolvePriceId(this.config, plan, interval);
     const current = await stripeForm<{ items?: { data?: Array<{ id?: string }> } }>(
       key,
       "GET",
@@ -185,22 +186,33 @@ export class StripeBillingProvider implements BillingProvider {
   }
 }
 
-function priceId(
+async function resolvePriceId(
   config: AppConfigService,
   plan: "starter" | "growth" | "business",
   interval: "month" | "year",
-): string {
-  const keys = {
-    starter: { month: "STRIPE_PRICE_STARTER_MONTH", year: "STRIPE_PRICE_STARTER_YEAR" },
-    growth: { month: "STRIPE_PRICE_GROWTH_MONTH", year: "STRIPE_PRICE_GROWTH_YEAR" },
-    business: { month: "STRIPE_PRICE_BUSINESS_MONTH", year: "STRIPE_PRICE_BUSINESS_YEAR" },
-  } as const;
-  const key = keys[plan][interval];
-  const value = config.get(key);
-  if (!value) {
-    throw AppError.dependencyUnavailable(`Stripe price ${key} is not configured.`);
+): Promise<string> {
+  const envKey = ENV_PRICE_KEYS[plan][interval];
+  const fromEnv = config.get(envKey);
+  if (fromEnv) return fromEnv;
+  if (interval === "year") {
+    throw AppError.validation("Annual billing is not available yet.");
   }
-  return value;
+
+  const lookupKey = lookupKeyFor(plan, interval);
+  const secret = config.get("STRIPE_SECRET_KEY")!;
+  const payload = await stripeForm<{ data?: Array<{ id?: string }> }>(
+    secret,
+    "GET",
+    `/prices?lookup_keys[0]=${encodeURIComponent(lookupKey)}&active=true`,
+    {},
+  );
+  const id = payload.data?.[0]?.id;
+  if (!id) {
+    throw AppError.dependencyUnavailable(
+      `Stripe price ${lookupKey} is not configured (set ${envKey} or create the Price with that lookup_key).`,
+    );
+  }
+  return id;
 }
 
 async function stripeForm<T>(

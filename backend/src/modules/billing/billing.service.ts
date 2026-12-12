@@ -31,6 +31,7 @@ import {
   PLAN_PRICES,
   type EntitlementKey,
 } from "../entitlements/plan-limits";
+import { planIntervalFromPrice } from "../../domain/accounts/price-map";
 
 const HANDLED_EVENTS = new Set([
   "checkout.session.completed",
@@ -177,6 +178,9 @@ export class BillingService {
     const user = actor.userId ? await this.users.findById(actor.userId) : null;
     const email = user?.email;
     if (!email) throw AppError.validation("Checkout requires a signed-in owner.");
+    if (input.interval === "year") {
+      throw AppError.validation("Annual billing is not available yet.");
+    }
 
     const existing = await this.ensureDefaultSubscription(actor.organizationId, organization.plan);
     if (existing.billingProvider === "stripe" && existing.externalSubscriptionId) {
@@ -431,12 +435,20 @@ export class BillingService {
         return;
       }
       const status = mapStripeStatus(stringField(data, "status"));
+      const fromPrice = planIntervalFromPrice({
+        priceId: stringNested(data, ["items", "data", "0", "price", "id"]),
+        lookupKey: stringNested(data, ["items", "data", "0", "price", "lookup_key"]),
+        readEnv: (key) => envString(this.config.all, key),
+      });
+      // Price (lookup_key / id) wins over checkout metadata: the Customer
+      // Portal changes the Price and leaves metadata.plan stale.
       const plan =
+        fromPrice?.plan ??
         parsePlan(stringMeta(data, "plan")) ??
-        planFromPrice(stringNested(data, ["items", "data", "0", "price", "id"])) ??
         existing?.plan ??
         "starter";
       const interval =
+        fromPrice?.interval ??
         parseInterval(stringMeta(data, "interval")) ??
         parseInterval(stringNested(data, ["items", "data", "0", "price", "recurring", "interval"])) ??
         existing?.interval ??
@@ -780,8 +792,9 @@ function mapStripeStatus(value: string | null): SubscriptionStatus {
   }
 }
 
-function planFromPrice(_priceId: string | null): Plan | null {
-  return null;
+function envString(config: Record<string, unknown>, key: string): string | undefined {
+  const value = config[key];
+  return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
 function rank(plan: Plan): number {
