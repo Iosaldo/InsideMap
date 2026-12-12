@@ -12,6 +12,8 @@ import {
   onboardingSelectClass,
 } from "@/features/onboarding/onboarding-shell";
 import { useCurrentUser } from "@/hooks/use-insight-queries";
+import { planBillingPath, type PaidSelfServePlan } from "@/lib/billing/plan-intent";
+import { planById } from "@/lib/plans";
 
 const DEPARTMENTS = [
   "Operations",
@@ -48,7 +50,11 @@ const OPERATIONAL_AREAS = [
  * it stops being necessary the moment the settings endpoint accepts these
  * fields.
  */
-export function OrganizationSetupForm() {
+export function OrganizationSetupForm({
+  selectedPlan = null,
+}: {
+  selectedPlan?: PaidSelfServePlan | null;
+}) {
   const router = useRouter();
   const { data: user, isLoading } = useCurrentUser();
 
@@ -61,9 +67,10 @@ export function OrganizationSetupForm() {
     event.preventDefault();
     setPending(true);
 
-    // Nothing is persisted, and nothing claims to be. The console goes to the
-    // dashboard, which is where this person was heading anyway.
-    router.push("/dashboard");
+    // Nothing is persisted, and nothing claims to be. A paid `?plan=` continues
+    // to Billing, which starts the monthly Checkout session. Otherwise the
+    // console opens on the dashboard.
+    router.push(selectedPlan ? planBillingPath(selectedPlan) : "/dashboard");
   }
 
   return (
@@ -114,9 +121,20 @@ export function OrganizationSetupForm() {
         organisation settings accept them.
       </p>
 
+      {selectedPlan && (
+        <p className="rounded-md border border-border px-3 py-2.5 text-2xs leading-relaxed text-muted-foreground">
+          Next: monthly {planById(selectedPlan).name} checkout ({planById(selectedPlan).monthlyLabel}
+          /month). Prices exclude applicable taxes.
+        </p>
+      )}
+
       <Button type="submit" size="lg" className="h-11 w-full text-sm" disabled={pending || isLoading}>
         {pending ? <Loader2 className="animate-spin" /> : null}
-        {pending ? "Opening…" : "Continue to the console"}
+        {pending
+          ? "Opening…"
+          : selectedPlan
+            ? `Continue to ${planById(selectedPlan).name}`
+            : "Continue to the console"}
         {!pending && <ArrowRight />}
       </Button>
     </form>

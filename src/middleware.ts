@@ -11,6 +11,7 @@ import {
   safeRedirect,
   signInUrl,
 } from "@/lib/auth/session";
+import { parsePaidPlan, planBillingPath } from "@/lib/billing/plan-intent";
 import { publicOrigin } from "@/lib/public-origin";
 import { PUBLIC_INFO_PATHS } from "@/lib/site";
 
@@ -112,10 +113,13 @@ export function middleware(request: NextRequest): NextResponse {
     // client-side precisely so that it never re-renders through here and loses
     // them.
     if (session && (path === SIGN_IN_PATH || path === SIGN_UP_PATH)) {
+      const chosenPlan = parsePaidPlan(request.nextUrl.searchParams.get("plan"));
       const destination =
         path === SIGN_IN_PATH
           ? safeRedirect(request.nextUrl.searchParams.get("next"))
-          : DEFAULT_SIGNED_IN_PATH;
+          : chosenPlan
+            ? planBillingPath(chosenPlan)
+            : DEFAULT_SIGNED_IN_PATH;
       return withSecurityHeaders(NextResponse.redirect(new URL(destination, publicOrigin(request))), path);
     }
     return withSecurityHeaders(NextResponse.next(), path);

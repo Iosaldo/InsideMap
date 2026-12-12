@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { PLAN_CATALOGUE, planById } from "./plans";
+import { PLAN_CATALOGUE, PRICE_TAX_NOTE, planById, planCtaHref } from "./plans";
 
 describe("plan catalogue", () => {
   it("highlights Growth as recommended", () => {
@@ -12,13 +12,28 @@ describe("plan catalogue", () => {
     expect(planById("business").id).toBe("business");
   });
 
-  it("publishes the commercial price list", () => {
+  it("publishes monthly prices and no annual figures", () => {
     expect(PLAN_CATALOGUE.map((plan) => [plan.id, plan.monthlyLabel, plan.yearlyLabel])).toEqual([
-      ["free", "€0", "€0"],
-      ["starter", "€19", "€190/year"],
-      ["growth", "€49", "€490/year"],
-      ["business", "€149", "€1,490/year"],
-      ["enterprise", "From €500", "Custom"],
+      ["free", "€0", null],
+      ["starter", "€19", null],
+      ["growth", "€49", null],
+      ["business", "€149", null],
+      ["enterprise", "From €500", null],
     ]);
+  });
+
+  it("carries the paid plan on signup CTAs", () => {
+    expect(planCtaHref("free")).toBe("/signup");
+    expect(planCtaHref("starter")).toBe("/signup?plan=starter");
+    expect(planCtaHref("growth")).toBe("/signup?plan=growth");
+    expect(planCtaHref("business")).toBe("/signup?plan=business");
+  });
+
+  it("states that listed prices exclude applicable taxes, without promising Stripe Tax", () => {
+    expect(PRICE_TAX_NOTE).toMatch(/exclude applicable taxes/i);
+    expect(PRICE_TAX_NOTE).toMatch(/Impostos aplicáveis podem ser adicionados no checkout/);
+    expect(PRICE_TAX_NOTE).not.toMatch(/23%/);
+    expect(PRICE_TAX_NOTE).not.toMatch(/Stripe Tax/i);
+    expect(PRICE_TAX_NOTE).not.toMatch(/IVA is calculated/i);
   });
 });

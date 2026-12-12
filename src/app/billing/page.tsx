@@ -3,7 +3,7 @@ import Link from "next/link";
 
 import { MarketingFrame } from "@/components/marketing/marketing-frame";
 import { PlaceholderText } from "@/components/legal/placeholder-text";
-import { PLAN_CATALOGUE } from "@/lib/plans";
+import { PLAN_CATALOGUE, PRICE_TAX_NOTE } from "@/lib/plans";
 import { SITE } from "@/lib/site";
 
 export const metadata: Metadata = {
@@ -53,20 +53,24 @@ export default function BillingInfoPage() {
             {PLAN_CATALOGUE.map((plan) => (
               <li key={plan.id} className="flex items-baseline justify-between gap-4 px-4 py-3">
                 <span className="font-medium text-foreground">{plan.name}</span>
-                <span>{plan.monthlyLabel}</span>
+                <span>
+                  {plan.monthlyLabel}
+                  {plan.id !== "free" && plan.id !== "enterprise" ? " / month" : ""}
+                </span>
               </li>
             ))}
           </ul>
           <p className="mt-3">
             Full limits are on <Link href="/pricing" className="text-foreground underline-offset-4 hover:underline">pricing</Link>.
-            Paid plans are Starter, Growth, and Business. Enterprise is a contract, not a self-serve price.
+            Paid plans are Starter, Growth, and Business, billed monthly. Enterprise is a contract, not a self-serve price.
           </p>
+          <p className="mt-3">{PRICE_TAX_NOTE}</p>
         </section>
 
         <section>
           <h2 className="text-lg font-semibold text-foreground">Monthly billing</h2>
           <p className="mt-3">
-            Self-serve checkout is monthly. Annual prices are not offered yet. TODO: annual billing when yearly prices exist.
+            Self-serve checkout is monthly. Annual prices are not offered.
           </p>
         </section>
 
@@ -113,9 +117,9 @@ export default function BillingInfoPage() {
         </section>
 
         <section>
-          <h2 className="text-lg font-semibold text-foreground">Trials</h2>
+          <h2 className="text-lg font-semibold text-foreground">Trying the product</h2>
           <p className="mt-3">
-            There is no paid trial. Organisations evaluate on the Free plan.{" "}
+            There is no paid-plan trial. Organizations that want to try InsideMap use the Free plan.{" "}
             <PlaceholderText text={SITE.legal.trialLength} />
           </p>
         </section>

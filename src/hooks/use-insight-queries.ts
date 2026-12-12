@@ -623,10 +623,11 @@ export function useSettings() {
   });
 }
 
-export function useBilling() {
+export function useBilling(options?: QueryOpts<Awaited<ReturnType<typeof billingApi.getBilling>>>) {
   return useQuery({
     queryKey: queryKeys.organization.billing(),
     queryFn: () => billingApi.getBilling(),
+    ...options,
   });
 }
 

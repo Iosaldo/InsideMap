@@ -320,9 +320,9 @@ export const TERMS: LegalDocument = {
     },
     {
       id: "trials",
-      title: "Trials",
+      title: "Trying the product",
       paragraphs: [
-        "No paid trial is offered. Organisations evaluate the product on the Free plan.",
+        "There is no paid-plan trial. Organizations that want to try the product use the Free plan listed on the pricing page.",
         `Public trial statement: ${SITE.legal.trialLength}.`,
       ],
     },
@@ -330,15 +330,15 @@ export const TERMS: LegalDocument = {
       id: "payments",
       title: "Payments",
       paragraphs: [
-        `Paid plans are billed in euros through Stripe. Payment methods: ${SITE.legal.paymentMethods}.`,
-        "List prices are exclusive of tax. Stripe Tax is not enabled until VAT is registered. TODO: published VAT statement after registration.",
+        `Paid plans are billed monthly in euros through Stripe. Payment methods: ${SITE.legal.paymentMethods}.`,
+        "List prices are exclusive of tax. Taxes may be added at checkout. This page does not quote a tax rate. Stripe Tax is not enabled until VAT is registered. TODO: published VAT statement after registration.",
       ],
     },
     {
       id: "renewal",
       title: "Automatic renewal",
       paragraphs: [
-        "A paid subscription renews at the end of the monthly billing period until it is canceled. Annual billing is not offered yet. The renewal uses the payment method stored by Stripe.",
+        "A paid subscription renews at the end of the monthly billing period until it is canceled. Annual billing is not offered. The renewal uses the payment method stored by Stripe.",
       ],
     },
     {
