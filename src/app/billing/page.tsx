@@ -21,15 +21,39 @@ export default function BillingInfoPage() {
     >
       <div className="max-w-3xl space-y-10 text-sm leading-relaxed text-muted-foreground">
         <section>
+          <h2 className="text-lg font-semibold text-foreground">Legal entity</h2>
+          <p className="mt-3">
+            The values below are marked placeholders. They are not a published legal name, NIF, or refund policy.
+          </p>
+          <dl className="mt-4 space-y-3 rounded-lg border border-border px-4 py-3">
+            <div>
+              <dt className="text-xs font-medium uppercase tracking-wide text-foreground">Legal name</dt>
+              <dd className="mt-1">
+                <PlaceholderText text={SITE.company.legalName} />
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium uppercase tracking-wide text-foreground">NIF / VAT</dt>
+              <dd className="mt-1">
+                <PlaceholderText text={SITE.company.vatId} />
+              </dd>
+            </div>
+            <div>
+              <dt className="text-xs font-medium uppercase tracking-wide text-foreground">Refund policy</dt>
+              <dd className="mt-1">
+                <PlaceholderText text={SITE.legal.refundPolicy} />
+              </dd>
+            </div>
+          </dl>
+        </section>
+
+        <section>
           <h2 className="text-lg font-semibold text-foreground">Plans and prices</h2>
           <ul className="mt-4 divide-y divide-border rounded-lg border border-border">
             {PLAN_CATALOGUE.map((plan) => (
               <li key={plan.id} className="flex items-baseline justify-between gap-4 px-4 py-3">
                 <span className="font-medium text-foreground">{plan.name}</span>
-                <span>
-                  {plan.monthlyLabel}
-                  {plan.yearlyLabel ? ` · ${plan.yearlyLabel}` : ""}
-                </span>
+                <span>{plan.monthlyLabel}</span>
               </li>
             ))}
           </ul>
@@ -40,9 +64,9 @@ export default function BillingInfoPage() {
         </section>
 
         <section>
-          <h2 className="text-lg font-semibold text-foreground">Monthly and yearly billing</h2>
+          <h2 className="text-lg font-semibold text-foreground">Monthly billing</h2>
           <p className="mt-3">
-            Checkout asks for a month or a year. The yearly amount shown on each paid plan is the figure in the catalogue, not a second price list.
+            Self-serve checkout is monthly. Annual prices are not offered yet. TODO: annual billing when yearly prices exist.
           </p>
         </section>
 
@@ -91,7 +115,8 @@ export default function BillingInfoPage() {
         <section>
           <h2 className="text-lg font-semibold text-foreground">Trials</h2>
           <p className="mt-3">
-            <PlaceholderText text={SITE.legal.trialLength} /> A trial is only offered when that deployment is configured for one.
+            There is no paid trial. Organisations evaluate on the Free plan.{" "}
+            <PlaceholderText text={SITE.legal.trialLength} />
           </p>
         </section>
       </div>
