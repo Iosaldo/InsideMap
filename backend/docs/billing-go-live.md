@@ -81,12 +81,45 @@ Não há ainda registo de IVA no Stripe Tax. Por isso:
 | `false` (predefinição) | Checkout e updates de subscription **não** enviam `automatic_tax`. `tax_id_collection` e `billing_address_collection` continuam. |
 | `true` | Envia `automatic_tax[enabled]=true`. Só depois do IVA estar registado no Dashboard Stripe Tax (test-mode primeiro). |
 
-Não ligar a flag em produção neste ciclo. Não há go-live de produção.
+Não ligar a flag até o passo 2 da secção seguinte estar cumprido. Este
+repositório não faz go-live de produção.
+
+## Depois de abrir atividade nas Finanças
+
+Checklist para o Iyosaldo **depois** do início de atividade. Este PR não
+executa nenhum destes passos. Não inventar NIF, nome legal, política de
+reembolso nem chaves. Não colar secrets aqui.
+
+- [ ] **Registar IVA de Portugal no Stripe Tax.** Dashboard → Tax →
+      Registrations → Portugal (PT). Confirmar o endereço de origem e as
+      definições de imposto na conta. Só avançar quando o registo estiver
+      **activo**.
+- [ ] **`BILLING_AUTOMATIC_TAX=true` no env da API** (Render, só o Iyosaldo),
+      **depois** do registo Stripe Tax estar activo. Até lá a flag fica
+      `false` (predefinição). Não alterar produção a partir deste PR.
+- [ ] **Preencher nome legal, NIF e política de reembolso** em
+      `src/lib/site.ts`, substituindo os placeholders `TODO:` introduzidos
+      no PR #54. Não inventar valores; só copiar o que a Finanças / a
+      entidade já tiverem publicado.
+- [ ] **Chaves live no Render, nunca no git.** `render.yaml` continua
+      `sync: false`. O Iyosaldo define-as via secret-request no Dashboard:
+      chave secreta **restrita** (`sk_live_…`, não a chave secreta padrão),
+      `STRIPE_WEBHOOK_SECRET` de um endpoint **live** criado com
+      `api_version` **2024-06-20**, e IDs de Price live (`STRIPE_PRICE_*_MONTH`)
+      **ou** `lookup_key` `starter_month` / `growth_month` / `business_month`.
+      `STRIPE_PRICE_*_YEAR` continua vazio. Sem `sk_live_` / `whsec_` /
+      `price_` neste repositório.
+- [ ] **Smoke test live** de um checkout + portal + entrega do webhook,
+      antes de anunciar. Confirmar que o evento chega a
+      `/api/v1/billing/webhooks/stripe` e que o handler responde 2xx só
+      depois de persistir. Sem anúncio até este passo passar.
 
 ## O que não fazer
 
-- Não chamar a conta live nem copiar `sk_live_` / `pk_live_`.
+- Não chamar a conta live nem copiar `sk_live_` / `pk_live_` **neste ciclo de código**.
+  Live só pelo Iyosaldo, no Dashboard Render, depois da checklist acima.
 - Não criar Prices anuais. O checkout rejeita `interval=year`.
 - Não ligar trial (`BILLING_TRIAL_DAYS` fica 0; quem quer experimentar usa o Free).
 - Não alterar os Prices mensais live já existentes (só mapa).
 - Não escrever valores de secrets no `render.yaml` (estão `sync: false`).
+- Não inventar nome legal, NIF ou política de reembolso.
