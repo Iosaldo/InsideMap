@@ -87,6 +87,164 @@ describe("webhooks", () => {
       .expect(401);
   });
 
+  it("releases the event id when processing fails so Stripe can retry", async () => {
+    const store = harness.app.get(BILLING_STORE);
+    const original = store.upsertSubscription.bind(store);
+    let failOnce = true;
+    store.upsertSubscription = async (record: Parameters<typeof original>[0]) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error("simulated processor failure");
+      }
+      return original(record);
+    };
+
+    const payload = {
+      id: "evt_retry_1",
+      type: "customer.subscription.updated",
+      created: 1_700_000_100,
+      data: {
+        id: "sub_retry_1",
+        customer: "cus_retry",
+        status: "active",
+        metadata: { organizationId: harness.organizationId, plan: "starter", interval: "month" },
+      },
+    };
+
+    try {
+      await request(harness.app.getHttpServer())
+        .post(`${BASE}/billing/webhooks/stripe`)
+        .set("stripe-signature", "whsec_test")
+        .send(payload)
+        .expect(500);
+
+      const mid = await store.findSubscription(harness.organizationId);
+      expect(mid?.externalSubscriptionId).not.toBe("sub_retry_1");
+
+      await request(harness.app.getHttpServer())
+        .post(`${BASE}/billing/webhooks/stripe`)
+        .set("stripe-signature", "whsec_test")
+        .send(payload)
+        .expect(200);
+
+      const row = await store.findSubscription(harness.organizationId);
+      expect(row?.plan).toBe("starter");
+      expect(row?.externalSubscriptionId).toBe("sub_retry_1");
+      expect(row?.lastStripeEventCreated).toBe(1_700_000_100);
+    } finally {
+      store.upsertSubscription = original;
+    }
+  });
+
+  it("ignores an older Stripe event so out-of-order deliveries cannot rewind state", async () => {
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/billing/webhooks/stripe`)
+      .set("stripe-signature", "whsec_test")
+      .send({
+        id: "evt_newer",
+        type: "customer.subscription.updated",
+        created: 2_000,
+        data: {
+          id: "sub_order_1",
+          customer: "cus_order",
+          status: "active",
+          metadata: { organizationId: harness.organizationId, plan: "growth", interval: "month" },
+        },
+      })
+      .expect(200);
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/billing/webhooks/stripe`)
+      .set("stripe-signature", "whsec_test")
+      .send({
+        id: "evt_older",
+        type: "customer.subscription.updated",
+        created: 1_000,
+        data: {
+          id: "sub_order_1",
+          customer: "cus_order",
+          status: "canceled",
+          metadata: { organizationId: harness.organizationId, plan: "starter", interval: "month" },
+        },
+      })
+      .expect(200);
+
+    const store = harness.app.get(BILLING_STORE);
+    const row = await store.findSubscription(harness.organizationId);
+    expect(row?.plan).toBe("growth");
+    expect(row?.status).toBe("active");
+    expect(row?.lastStripeEventCreated).toBe(2_000);
+  });
+
+  it("accepts trial_will_end, payment_action_required and checkout.session.expired", async () => {
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/billing/webhooks/stripe`)
+      .set("stripe-signature", "whsec_test")
+      .send({
+        id: "evt_sub_live",
+        type: "customer.subscription.updated",
+        created: 3_000,
+        data: {
+          id: "sub_extra_1",
+          customer: "cus_extra",
+          status: "active",
+          metadata: { organizationId: harness.organizationId, plan: "starter", interval: "month" },
+        },
+      })
+      .expect(200);
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/billing/webhooks/stripe`)
+      .set("stripe-signature", "whsec_test")
+      .send({
+        id: "evt_trial_end",
+        type: "customer.subscription.trial_will_end",
+        created: 3_100,
+        data: {
+          id: "sub_extra_1",
+          status: "trialing",
+          trial_end: 3_200,
+          metadata: { organizationId: harness.organizationId },
+        },
+      })
+      .expect(200);
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/billing/webhooks/stripe`)
+      .set("stripe-signature", "whsec_test")
+      .send({
+        id: "evt_3ds",
+        type: "invoice.payment_action_required",
+        created: 3_200,
+        data: {
+          id: "in_3ds",
+          subscription: "sub_extra_1",
+          customer: "cus_extra",
+        },
+      })
+      .expect(200);
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/billing/webhooks/stripe`)
+      .set("stripe-signature", "whsec_test")
+      .send({
+        id: "evt_expired",
+        type: "checkout.session.expired",
+        created: 3_300,
+        data: {
+          id: "cs_expired",
+          metadata: { organizationId: harness.organizationId, plan: "starter" },
+          client_reference_id: harness.organizationId,
+        },
+      })
+      .expect(200);
+
+    const store = harness.app.get(BILLING_STORE);
+    const row = await store.findSubscription(harness.organizationId);
+    expect(row?.plan).toBe("starter");
+    expect(row?.status).toBe("active");
+  });
+
   it("falls back to Free write limits when a Stripe subscription is canceled", async () => {
     await request(harness.app.getHttpServer())
       .post(`${BASE}/billing/webhooks/stripe`)

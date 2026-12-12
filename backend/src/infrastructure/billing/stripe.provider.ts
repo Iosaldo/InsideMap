@@ -158,7 +158,12 @@ export class StripeBillingProvider implements BillingProvider {
     const tolerance = this.config.get("WEBHOOK_TOLERANCE_SECONDS");
     verifyStripeSignature(rawBody, signature, secret, tolerance, Date.now());
 
-    let parsed: { id?: string; type?: string; data?: { object?: Record<string, unknown> } };
+    let parsed: {
+      id?: string;
+      type?: string;
+      created?: number;
+      data?: { object?: Record<string, unknown> };
+    };
     try {
       parsed = JSON.parse(rawBody.toString("utf8")) as typeof parsed;
     } catch {
@@ -168,7 +173,9 @@ export class StripeBillingProvider implements BillingProvider {
       throw AppError.invalidPayload("The billing webhook is missing id or type.");
     }
     const object = parsed.data?.object ?? {};
-    return { id: parsed.id, type: parsed.type, data: object };
+    const created =
+      typeof parsed.created === "number" && Number.isFinite(parsed.created) ? parsed.created : null;
+    return { id: parsed.id, type: parsed.type, created, data: object };
   }
 
   private requireConfigured(): void {
