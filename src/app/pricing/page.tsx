@@ -7,6 +7,7 @@ import { LandingNav } from "@/components/landing/landing-nav";
 import { Button } from "@/components/ui/button";
 import {
   PLAN_CATALOGUE,
+  PRICE_TAX_NOTE,
   isExternalHref,
   planCtaHref,
   type PlanCatalogueEntry,
@@ -40,10 +41,13 @@ export default function PricingPage() {
             ))}
           </div>
 
-          <p className="mt-10 max-w-3xl text-sm leading-relaxed text-muted-foreground">
+          <p className="mt-8 text-sm text-muted-foreground">{PRICE_TAX_NOTE}</p>
+
+          <p className="mt-6 max-w-3xl text-sm leading-relaxed text-muted-foreground">
             Enterprise is a commercial contract, not a fifth SKU with a public price list.
             Essential / Scale packaging stays internal. Publicly: from €500/month, contact sales.
             Downgrades never delete data — they stop new writes past the new cap.
+            There is no paid-plan trial — start on Free.
           </p>
         </div>
       </main>
@@ -77,7 +81,6 @@ function PlanColumn({ plan }: { plan: PlanCatalogueEntry }) {
           <span className="text-sm font-normal text-muted-foreground"> / month</span>
         )}
       </p>
-      {plan.yearlyLabel && <p className="mt-1 text-2xs text-muted-foreground">{plan.yearlyLabel}</p>}
       <p className="mt-3 text-sm leading-relaxed text-muted-foreground">{plan.blurb}</p>
 
       <ul className="mt-6 flex flex-1 flex-col gap-2.5 text-sm">

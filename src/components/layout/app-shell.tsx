@@ -1,5 +1,6 @@
 "use client";
 
+import { BillingStatusBanner } from "@/components/billing/billing-status-banner";
 import { MobileTabBar, Topbar } from "@/components/layout/topbar";
 import { Sidebar, SidebarRail } from "@/components/layout/sidebar";
 import { OfflineBanner } from "@/components/common/states";
@@ -16,6 +17,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
       <div className="flex min-w-0 flex-1 flex-col">
         {!online && <OfflineBanner />}
+        <BillingStatusBanner />
         <Topbar />
         <main
           id="main"

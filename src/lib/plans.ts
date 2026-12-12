@@ -15,6 +15,10 @@ export interface PlanCatalogueEntry {
   name: string;
   commercial: CommercialKind;
   monthlyLabel: string;
+  /**
+   * Reserved for a later annual toggle. The console does not offer yearly
+   * prices today, so this stays null and must not be rendered.
+   */
   yearlyLabel: string | null;
   blurb: string;
   highlighted: boolean;
@@ -41,7 +45,7 @@ export const PLAN_CATALOGUE: readonly PlanCatalogueEntry[] = [
     name: "Free",
     commercial: "free",
     monthlyLabel: "€0",
-    yearlyLabel: "€0",
+    yearlyLabel: null,
     blurb: "Product discovery, testing and a small proof of concept.",
     highlighted: false,
     badge: null,
@@ -65,7 +69,7 @@ export const PLAN_CATALOGUE: readonly PlanCatalogueEntry[] = [
     name: "Starter",
     commercial: "selfServe",
     monthlyLabel: "€19",
-    yearlyLabel: "€190/year",
+    yearlyLabel: null,
     blurb: "A working team with standard detection, API access and webhooks.",
     highlighted: false,
     badge: null,
@@ -89,7 +93,7 @@ export const PLAN_CATALOGUE: readonly PlanCatalogueEntry[] = [
     name: "Growth",
     commercial: "selfServe",
     monthlyLabel: "€49",
-    yearlyLabel: "€490/year",
+    yearlyLabel: null,
     blurb: "Advanced detection, RBAC and analytics for a scaled operation.",
     highlighted: true,
     badge: "Recommended",
@@ -113,7 +117,7 @@ export const PLAN_CATALOGUE: readonly PlanCatalogueEntry[] = [
     name: "Business",
     commercial: "selfServe",
     monthlyLabel: "€149",
-    yearlyLabel: "€1,490/year",
+    yearlyLabel: null,
     blurb: "Higher volume and more seats when Growth is no longer enough.",
     highlighted: false,
     badge: null,
@@ -137,7 +141,7 @@ export const PLAN_CATALOGUE: readonly PlanCatalogueEntry[] = [
     name: "Enterprise",
     commercial: "contactSales",
     monthlyLabel: "From €500",
-    yearlyLabel: "Custom",
+    yearlyLabel: null,
     blurb: "Custom scale and security. Contracts, not a package.",
     highlighted: false,
     badge: "Custom scale and security",
@@ -183,6 +187,12 @@ export function planCtaHref(plan: PlanId): string {
 export function isExternalHref(href: string): boolean {
   return href.startsWith("http://") || href.startsWith("https://");
 }
+
+/**
+ * Shown under catalogue prices. Stripe Tax computes IVA at checkout; this
+ * product does not quote a VAT rate.
+ */
+export const PRICE_TAX_NOTE = "Prices exclude VAT. IVA is calculated at checkout.";
 
 export function lowestPlanForFeature(feature: "apiAccess" | "webhookAccess" | "advancedRbac" | "sso"): PlanId {
   const match = PLAN_CATALOGUE.find((plan) => plan[feature]);

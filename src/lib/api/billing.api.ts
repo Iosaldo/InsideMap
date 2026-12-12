@@ -86,11 +86,19 @@ export function getBilling(): Promise<BillingOverview> {
 
 export function startCheckout(input: {
   plan: "starter" | "growth" | "business";
-  interval: "month" | "year";
+  /** Always `month` in this console. Annual is not offered. */
+  interval?: "month";
+  successUrl?: string;
+  cancelUrl?: string;
 }): Promise<{ url: string }> {
   return http<{ url: string }>("/billing/checkout", {
     method: "POST",
-    body: JSON.stringify(input),
+    body: JSON.stringify({
+      plan: input.plan,
+      interval: input.interval ?? "month",
+      ...(input.successUrl ? { successUrl: input.successUrl } : {}),
+      ...(input.cancelUrl ? { cancelUrl: input.cancelUrl } : {}),
+    }),
   });
 }
 

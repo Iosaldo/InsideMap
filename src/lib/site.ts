@@ -26,7 +26,7 @@ export const SITE = {
   legal: {
     governingLaw: "TODO: governing law and competent courts",
     refundPolicy: "TODO: refund policy (not defined)",
-    trialLength: "TODO: public trial length, if a trial is offered",
+    trialLength: "TODO: unused — no public paid-plan trial is offered",
     paymentMethods: "TODO: payment methods enabled in Stripe",
     hostingProvider: "TODO: infrastructure / hosting provider",
     backupPractice: "TODO: backup and restore practice",

@@ -27,6 +27,8 @@ describe("isSafeRedirect", () => {
   it("accepts a same-origin console path", () => {
     expect(isSafeRedirect("/dashboard")).toBe(true);
     expect(isSafeRedirect("/signals/sig_1?tab=evidence")).toBe(true);
+    expect(isSafeRedirect("/onboarding/organization?plan=growth")).toBe(true);
+    expect(isSafeRedirect("/settings/billing?plan=starter")).toBe(true);
   });
 
   it("rejects open redirects", () => {

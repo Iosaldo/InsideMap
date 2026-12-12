@@ -60,4 +60,20 @@ describe("middleware session resume", () => {
     expect(response.status).toBe(307);
     expect(response.headers.get("location") ?? "").not.toContain("resume=1");
   });
+
+  it("sends a signed-in visitor from /signup?plan= to billing checkout, not the dashboard", () => {
+    const response = middleware(
+      request("/signup?plan=growth", { [SESSION_COOKIE]: unsignedToken(liveClaims) }),
+    );
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location") ?? "").toContain("/settings/billing?plan=growth");
+  });
+
+  it("still sends a signed-in visitor from /signup without a plan to the dashboard", () => {
+    const response = middleware(request("/signup", { [SESSION_COOKIE]: unsignedToken(liveClaims) }));
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location") ?? "").toMatch(/\/dashboard$/);
+  });
 });

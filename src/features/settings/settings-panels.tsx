@@ -6,7 +6,6 @@ import { toast } from "sonner";
 import {
   Archive,
   AlertTriangle,
-  ArrowUpRight,
   Check,
   ChevronDown,
   Copy,
@@ -20,7 +19,7 @@ import {
 
 import { WebhookDialog } from "./webhook-dialog";
 import { CopyableCode } from "@/components/common/json-viewer";
-import { DefinitionRow, SectionHeader } from "@/components/common/page-header";
+import { SectionHeader } from "@/components/common/page-header";
 import { CardSkeleton, EmptyState, ErrorState, RowSkeleton } from "@/components/common/states";
 // Aliased: `Webhook` is already the lucide icon imported above.
 import type { Webhook as WebhookTarget } from "@/types/organization";
@@ -52,7 +51,6 @@ import {
 import { useAppState } from "@/hooks/use-app-state";
 import {
   useApiKeys,
-  useBilling,
   useCurrentUser,
   useSettings,
   useUpdateSettings,
@@ -63,12 +61,10 @@ import {
   useDisableMfa,
 } from "@/hooks/use-insight-queries";
 import { ApiError } from "@/lib/api/client";
-import * as billingApi from "@/lib/api/billing.api";
 import { DATA_REGIONS } from "@/lib/constants";
-import { formatDate, formatNumber, formatPercent, formatRelative } from "@/lib/format";
-import { isExternalHref, PLAN_CATALOGUE, planById, planCtaHref } from "@/lib/plans";
-import { isOtpauthUrl, isSafeHttpUrl } from "@/lib/safe-url";
-import { PlanBadge, SubscriptionStatusBadge, UpgradePrompt, UsageBar } from "@/components/billing/entitlements";
+import { formatDate, formatRelative } from "@/lib/format";
+import { isOtpauthUrl } from "@/lib/safe-url";
+import { UpgradePrompt } from "@/components/billing/entitlements";
 import { cn } from "@/lib/utils";
 
 /* --------------------------------------------------------------- general -- */
@@ -1059,248 +1055,7 @@ function WebhooksCard() {
   );
 }
 
-/* --------------------------------------------------------------- billing -- */
-
-export function BillingSettings() {
-  return (
-    <Can
-      permission="billing.manage"
-      fallback={
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-sm text-muted-foreground">
-              Plan and usage are visible to the workspace owner.
-            </p>
-          </CardContent>
-        </Card>
-      }
-    >
-      <BillingPanel />
-    </Can>
-  );
-}
-
-function BillingPanel() {
-  const { data, isLoading, error, refetch } = useBilling();
-  const [interval, setInterval] = useState<"month" | "year">("month");
-  const [busy, setBusy] = useState<string | null>(null);
-
-  if (isLoading) return <CardSkeleton height={280} />;
-  if (error) return <ErrorState error={error} onRetry={() => refetch()} compact />;
-  if (!data) return null;
-
-  const current = planById(data.subscription.plan);
-  const usage = data.usage;
-  const lastDay = usage.periodEnd - 1;
-  const salesHref = planCtaHref("enterprise");
-  const salesExternal = isExternalHref(salesHref);
-
-  async function go(label: string, run: () => Promise<{ url?: string } | { subscription?: unknown } | void>) {
-    setBusy(label);
-    try {
-      const result = await run();
-      if (result && "url" in result && result.url) {
-        if (!isSafeHttpUrl(result.url)) {
-          toast.error("The billing provider returned an unusable URL.");
-          return;
-        }
-        window.location.assign(result.url);
-        return;
-      }
-      await refetch();
-      toast.success("Subscription updated");
-    } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : "Billing request failed");
-    } finally {
-      setBusy(null);
-    }
-  }
-
-  return (
-    <div className="space-y-4">
-      {data.subscription.trialLabel && (
-        <div className="rounded-md border border-border px-3 py-2 text-sm" role="status">
-          {data.subscription.trialLabel}
-        </div>
-      )}
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Current plan</CardTitle>
-          <div className="flex items-center gap-2">
-            <PlanBadge plan={data.subscription.plan} />
-            <SubscriptionStatusBadge
-              status={data.subscription.status}
-              writeAccess={data.subscription.writeAccess}
-            />
-          </div>
-        </CardHeader>
-        <CardContent className="p-4">
-          <p className="mb-4 max-w-prose text-2xs leading-relaxed text-muted-foreground">
-            Effective write limits follow {planById(data.subscription.effectivePlan).name}.
-            Quota period {formatDate(usage.periodStart)} – {formatDate(lastDay)} (UTC month).
-            Event usage is stored ingest, not operational health.
-          </p>
-          {data.subscription.currentPeriodEnd && (
-            <p className="mb-4 text-2xs text-muted-foreground">
-              Current period ends {formatDate(data.subscription.currentPeriodEnd)}
-              {data.subscription.cancelAtPeriodEnd ? " · cancels at period end" : ""}.
-            </p>
-          )}
-          <div className="space-y-3">
-            <UsageBar label="Users" quota={usage.members} />
-            <UsageBar label="Processes" quota={usage.processes} />
-            <UsageBar label="Events" quota={usage.eventsThisMonth} />
-            <UsageBar label="Integrations" quota={usage.integrations} />
-            <UsageBar label="Simulations" quota={usage.simulationsThisMonth} />
-          </div>
-        </CardContent>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Change plan</CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-3 p-4">
-          <div className="flex gap-2">
-            <Button
-              size="sm"
-              variant={interval === "month" ? "default" : "outline"}
-              onClick={() => setInterval("month")}
-            >
-              Monthly
-            </Button>
-            <Button
-              size="sm"
-              variant={interval === "year" ? "default" : "outline"}
-              onClick={() => setInterval("year")}
-            >
-              Annual
-            </Button>
-          </div>
-          <div className="grid gap-px overflow-hidden rounded-md border border-border bg-border sm:grid-cols-2 xl:grid-cols-5">
-            {PLAN_CATALOGUE.map((plan) => {
-              const active = plan.id === current.id;
-              return (
-                <div key={plan.id} className={cn("bg-surface p-4", active && "bg-surface-inset")}>
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-sm font-semibold">{plan.name}</h3>
-                    {active && <span className="text-2xs text-muted-foreground">Current</span>}
-                  </div>
-                  <p className="mt-1 text-2xs text-muted-foreground">
-                    {interval === "year" && plan.yearlyLabel ? plan.yearlyLabel : plan.monthlyLabel}
-                  </p>
-                  {!active && plan.commercial === "selfServe" && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="mt-3"
-                      disabled={busy !== null}
-                      onClick={() =>
-                        void go(plan.id, () =>
-                          billingApi.startCheckout({
-                            plan: plan.id as "starter" | "growth" | "business",
-                            interval,
-                          }),
-                        )
-                      }
-                    >
-                      {busy === plan.id ? "Updating…" : "Change"}
-                    </Button>
-                  )}
-                  {!active && plan.id === "free" && data.subscription.billingProvider === "stripe" && (
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      className="mt-3"
-                      disabled={busy !== null}
-                      onClick={() => void go("free", () => billingApi.cancelSubscription(true))}
-                    >
-                      {busy === "free" ? "Updating…" : "Move to Free"}
-                    </Button>
-                  )}
-                  {!active && plan.commercial === "contactSales" && (
-                    <Button variant="outline" size="sm" className="mt-3" asChild>
-                      <Link href={salesHref} {...(salesExternal ? { target: "_blank", rel: "noreferrer" } : {})}>
-                        Contact Sales
-                      </Link>
-                    </Button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-          {!data.stripeConfigured && (
-            <p className="text-2xs text-muted-foreground">
-              Stripe is not configured in this environment, so Change cannot start a payment yet. Enterprise stays on Contact Sales.
-            </p>
-          )}
-        </CardContent>
-        <div className="flex flex-wrap gap-2 border-t border-border px-4 py-2.5">
-          {data.subscription.billingProvider === "stripe" && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy !== null}
-              onClick={() => void go("portal", () => billingApi.openBillingPortal())}
-            >
-              Open billing portal
-            </Button>
-          )}
-          {data.subscription.billingProvider === "stripe" &&
-            !data.subscription.cancelAtPeriodEnd &&
-            data.subscription.status !== "canceled" && (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={busy !== null}
-                onClick={() => void go("cancel", () => billingApi.cancelSubscription(true))}
-              >
-                Cancel at period end
-              </Button>
-            )}
-          {data.subscription.cancelAtPeriodEnd && (
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy !== null}
-              onClick={() => void go("reactivate", () => billingApi.reactivateSubscription())}
-            >
-              Reactivate
-            </Button>
-          )}
-        </div>
-      </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Billing history</CardTitle>
-        </CardHeader>
-        <CardContent className="p-4">
-          {data.invoices.length === 0 ? (
-            <p className="text-sm text-muted-foreground">No invoices from the billing provider yet.</p>
-          ) : (
-            <ul className="divide-y divide-border">
-              {data.invoices.map((invoice) => (
-                <li key={invoice.id} className="flex items-center justify-between gap-3 py-2 text-sm">
-                  <span data-numeric>
-                    {(invoice.amountPaidCents / 100).toFixed(2)} {invoice.currency.toUpperCase()}
-                  </span>
-                  <span className="text-2xs text-muted-foreground">{invoice.status}</span>
-                  {isSafeHttpUrl(invoice.hostedInvoiceUrl) && invoice.hostedInvoiceUrl && (
-                    <a className="text-2xs underline-offset-4 hover:underline" href={invoice.hostedInvoiceUrl}>
-                      Invoice
-                    </a>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </CardContent>
-      </Card>
-    </div>
-  );
-}
+export { BillingSettings } from "./billing-panel";
 
 /* ------------------------------------------------------------------ misc -- */
 
