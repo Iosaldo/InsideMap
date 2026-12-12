@@ -10,8 +10,10 @@ export const SITE = {
   /** Public marketing origin. Override when a canonical URL exists. */
   websiteUrl: process.env.NEXT_PUBLIC_SITE_URL?.trim() || "TODO: public website URL",
   company: {
+    /** PLACEHOLDER — not a real legal name. Replace here only when the entity exists. */
     legalName: "TODO: legal entity name",
     address: "TODO: registered address",
+    /** PLACEHOLDER — not a real NIF/VAT ID. */
     vatId: "TODO: NIF / VAT number",
     country: "TODO: country of establishment",
   },
@@ -25,8 +27,10 @@ export const SITE = {
   policiesUpdated: "2026-09-24",
   legal: {
     governingLaw: "TODO: governing law and competent courts",
+    /** PLACEHOLDER — no refund policy has been published. Do not invent one. */
     refundPolicy: "TODO: refund policy (not defined)",
-    trialLength: "TODO: unused — no public paid-plan trial is offered",
+    /** PLACEHOLDER. Product: no paid trial; organisations evaluate on Free. */
+    trialLength: "TODO: public trial statement (none is offered; organisations use Free)",
     paymentMethods: "TODO: payment methods enabled in Stripe",
     hostingProvider: "TODO: infrastructure / hosting provider",
     backupPractice: "TODO: backup and restore practice",

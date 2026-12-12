@@ -18,6 +18,24 @@ import type {
 @Injectable()
 export class MemoryBillingProvider implements BillingProvider {
   readonly configured = true;
+  private readonly customers = new Map<string, string>();
+
+  async ensureCustomer(input: {
+    organizationId: string;
+    email: string;
+    name: string;
+    existingCustomerId: string | null;
+  }): Promise<string> {
+    if (input.existingCustomerId) {
+      this.customers.set(input.organizationId, input.existingCustomerId);
+      return input.existingCustomerId;
+    }
+    const existing = this.customers.get(input.organizationId);
+    if (existing) return existing;
+    const id = `cus_mem_${input.organizationId}`;
+    this.customers.set(input.organizationId, id);
+    return id;
+  }
 
   async createCheckoutSession(
     input: CheckoutSessionInput,
@@ -55,7 +73,12 @@ export class MemoryBillingProvider implements BillingProvider {
 
   parseWebhook(rawBody: Buffer, signature: string | undefined): BillingWebhookEvent {
     if (signature !== "whsec_test") throw AppError.invalidSignature();
-    let parsed: { id?: string; type?: string; data?: Record<string, unknown> | { object?: Record<string, unknown> } };
+    let parsed: {
+      id?: string;
+      type?: string;
+      created?: unknown;
+      data?: Record<string, unknown> | { object?: Record<string, unknown> };
+    };
     try {
       parsed = JSON.parse(rawBody.toString("utf8")) as typeof parsed;
     } catch {
@@ -68,6 +91,10 @@ export class MemoryBillingProvider implements BillingProvider {
       parsed.data && "object" in parsed.data && parsed.data.object
         ? (parsed.data.object as Record<string, unknown>)
         : ((parsed.data as Record<string, unknown> | undefined) ?? {});
-    return { id: parsed.id, type: parsed.type, data };
+    return { id: parsed.id, type: parsed.type, created: unixSeconds(parsed), data };
   }
+}
+
+function unixSeconds(parsed: { created?: unknown }): number | null {
+  return typeof parsed.created === "number" && Number.isFinite(parsed.created) ? parsed.created : null;
 }

@@ -32,6 +32,6 @@
     "incremental": true,
     "tsBuildInfoFile": "./node_modules/.cache/tsbuildinfo"
   },
-  "include": ["src/**/*", "test/**/*", "prisma/**/*", "vitest.config.ts"],
+  "include": ["src/**/*", "test/**/*", "prisma/**/*", "scripts/**/*.d.ts", "vitest.config.ts"],
   "exclude": ["node_modules", "dist"]
 }

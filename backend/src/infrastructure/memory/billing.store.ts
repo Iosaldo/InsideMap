@@ -53,6 +53,10 @@ export class MemoryBillingStore implements BillingStore {
     this.webhooks.add(id);
     return true;
   }
+
+  async releaseWebhookEvent(id: string): Promise<void> {
+    this.webhooks.delete(id);
+  }
 }
 
 export function memorySubscription(input: {
@@ -75,6 +79,7 @@ export function memorySubscription(input: {
     currentPeriodEnd: now + 30 * 24 * 60 * 60 * 1000,
     cancelAtPeriodEnd: false,
     trialEndsAt: null,
+    lastStripeEventCreated: null,
     createdAt: now,
     updatedAt: now,
   };

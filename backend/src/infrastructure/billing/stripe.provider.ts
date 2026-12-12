@@ -4,6 +4,7 @@ import { Injectable } from "@nestjs/common";
 
 import { AppError } from "../../common/errors/app-error";
 import { AppConfigService } from "../../config/config.service";
+import { ENV_PRICE_KEYS, lookupKeyFor } from "../../domain/accounts/price-map";
 import type {
   BillingInvoice,
   BillingProvider,
@@ -27,12 +28,22 @@ export class StripeBillingProvider implements BillingProvider {
     input: CheckoutSessionInput,
   ): Promise<{ url: string; sessionId: string }> {
     this.requireConfigured();
-    const price = priceId(this.config, input.plan, input.interval);
+    const price = await resolvePriceId(this.config, input.plan, input.interval);
+    if (!input.customerId) {
+      throw AppError.dependencyUnavailable("Checkout requires a Stripe customer for this organization.");
+    }
     const params: Record<string, string> = {
       mode: "subscription",
       success_url: input.successUrl,
       cancel_url: input.cancelUrl,
       client_reference_id: input.organizationId,
+      customer: input.customerId,
+      locale: "pt",
+      billing_address_collection: "required",
+      allow_promotion_codes: "true",
+      "tax_id_collection[enabled]": "true",
+      "customer_update[address]": "auto",
+      "customer_update[name]": "auto",
       "line_items[0][price]": price,
       "line_items[0][quantity]": "1",
       "metadata[organizationId]": input.organizationId,
@@ -42,11 +53,7 @@ export class StripeBillingProvider implements BillingProvider {
       "subscription_data[metadata][plan]": input.plan,
       "subscription_data[metadata][interval]": input.interval,
     };
-    if (input.customerId) {
-      params.customer = input.customerId;
-    } else {
-      params.customer_email = input.email;
-    }
+    applyAutomaticTax(params, this.config);
     if (input.trialDays && input.trialDays > 0) {
       params["subscription_data[trial_period_days]"] = String(input.trialDays);
     }
@@ -84,7 +91,7 @@ export class StripeBillingProvider implements BillingProvider {
   ): Promise<void> {
     this.requireConfigured();
     const key = this.config.get("STRIPE_SECRET_KEY")!;
-    const price = priceId(this.config, plan, interval);
+    const price = await resolvePriceId(this.config, plan, interval);
     const current = await stripeForm<{ items?: { data?: Array<{ id?: string }> } }>(
       key,
       "GET",
@@ -95,13 +102,37 @@ export class StripeBillingProvider implements BillingProvider {
     if (!itemId) {
       throw AppError.dependencyUnavailable("Stripe subscription has no item to change.");
     }
-    await stripeForm(key, "POST", `/subscriptions/${externalSubscriptionId}`, {
+    const update: Record<string, string> = {
       "items[0][id]": itemId,
       "items[0][price]": price,
       proration_behavior: "create_prorations",
       "metadata[plan]": plan,
       "metadata[interval]": interval,
+    };
+    applyAutomaticTax(update, this.config);
+    await stripeForm(key, "POST", `/subscriptions/${externalSubscriptionId}`, update);
+  }
+
+  async ensureCustomer(input: {
+    organizationId: string;
+    email: string;
+    name: string;
+    existingCustomerId: string | null;
+  }): Promise<string> {
+    this.requireConfigured();
+    const key = this.config.get("STRIPE_SECRET_KEY")!;
+    if (input.existingCustomerId) return input.existingCustomerId;
+
+    const found = await findCustomer(key, input.organizationId, input.email);
+    if (found) return found;
+
+    const created = await stripeForm<{ id: string }>(key, "POST", "/customers", {
+      email: input.email,
+      name: input.name,
+      "preferred_locales[0]": "pt",
+      "metadata[organizationId]": input.organizationId,
     });
+    return created.id;
   }
 
   async cancelSubscription(externalSubscriptionId: string, atPeriodEnd: boolean): Promise<void> {
@@ -158,7 +189,12 @@ export class StripeBillingProvider implements BillingProvider {
     const tolerance = this.config.get("WEBHOOK_TOLERANCE_SECONDS");
     verifyStripeSignature(rawBody, signature, secret, tolerance, Date.now());
 
-    let parsed: { id?: string; type?: string; data?: { object?: Record<string, unknown> } };
+    let parsed: {
+      id?: string;
+      type?: string;
+      created?: number;
+      data?: { object?: Record<string, unknown> };
+    };
     try {
       parsed = JSON.parse(rawBody.toString("utf8")) as typeof parsed;
     } catch {
@@ -168,7 +204,9 @@ export class StripeBillingProvider implements BillingProvider {
       throw AppError.invalidPayload("The billing webhook is missing id or type.");
     }
     const object = parsed.data?.object ?? {};
-    return { id: parsed.id, type: parsed.type, data: object };
+    const created =
+      typeof parsed.created === "number" && Number.isFinite(parsed.created) ? parsed.created : null;
+    return { id: parsed.id, type: parsed.type, created, data: object };
   }
 
   private requireConfigured(): void {
@@ -178,22 +216,68 @@ export class StripeBillingProvider implements BillingProvider {
   }
 }
 
-function priceId(
+function applyAutomaticTax(params: Record<string, string>, config: AppConfigService): void {
+  if (config.get("BILLING_AUTOMATIC_TAX")) {
+    params["automatic_tax[enabled]"] = "true";
+  }
+}
+
+async function resolvePriceId(
   config: AppConfigService,
   plan: "starter" | "growth" | "business",
   interval: "month" | "year",
-): string {
-  const keys = {
-    starter: { month: "STRIPE_PRICE_STARTER_MONTH", year: "STRIPE_PRICE_STARTER_YEAR" },
-    growth: { month: "STRIPE_PRICE_GROWTH_MONTH", year: "STRIPE_PRICE_GROWTH_YEAR" },
-    business: { month: "STRIPE_PRICE_BUSINESS_MONTH", year: "STRIPE_PRICE_BUSINESS_YEAR" },
-  } as const;
-  const key = keys[plan][interval];
-  const value = config.get(key);
-  if (!value) {
-    throw AppError.dependencyUnavailable(`Stripe price ${key} is not configured.`);
+): Promise<string> {
+  const envKey = ENV_PRICE_KEYS[plan][interval];
+  const fromEnv = config.get(envKey);
+  if (fromEnv) return fromEnv;
+  if (interval === "year") {
+    throw AppError.validation("Annual billing is not available yet.");
   }
-  return value;
+
+  const lookupKey = lookupKeyFor(plan, interval);
+  const secret = config.get("STRIPE_SECRET_KEY")!;
+  const payload = await stripeForm<{ data?: Array<{ id?: string }> }>(
+    secret,
+    "GET",
+    `/prices?lookup_keys[0]=${encodeURIComponent(lookupKey)}&active=true`,
+    {},
+  );
+  const id = payload.data?.[0]?.id;
+  if (!id) {
+    throw AppError.dependencyUnavailable(
+      `Stripe price ${lookupKey} is not configured (set ${envKey} or create the Price with that lookup_key).`,
+    );
+  }
+  return id;
+}
+
+async function findCustomer(
+  secret: string,
+  organizationId: string,
+  email: string,
+): Promise<string | null> {
+  const query = `metadata["organizationId"]:"${organizationId.replace(/"/g, "")}"`;
+  try {
+    const searched = await stripeForm<{ data?: Array<{ id?: string }> }>(
+      secret,
+      "GET",
+      `/customers/search?query=${encodeURIComponent(query)}`,
+      {},
+    );
+    const hit = searched.data?.[0]?.id;
+    if (hit) return hit;
+  } catch {
+    // Search is optional; fall through to email list.
+  }
+
+  const listed = await stripeForm<{ data?: Array<{ id?: string; metadata?: Record<string, string> }> }>(
+    secret,
+    "GET",
+    `/customers?email=${encodeURIComponent(email)}&limit=10`,
+    {},
+  );
+  const match = listed.data?.find((row) => row.metadata?.organizationId === organizationId);
+  return match?.id ?? null;
 }
 
 async function stripeForm<T>(
