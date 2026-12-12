@@ -182,7 +182,22 @@ export const configurationSchema = z
     STRIPE_PRICE_GROWTH_YEAR: z.string().min(1).optional(),
     STRIPE_PRICE_BUSINESS_MONTH: z.string().min(1).optional(),
     STRIPE_PRICE_BUSINESS_YEAR: z.string().min(1).optional(),
-    BILLING_TRIAL_DAYS: z.coerce.number().int().nonnegative().default(14),
+    /**
+     * Paid-plan trial length in days. Default 0: no trial; organisations
+     * evaluate the product on the Free plan. A positive value is kept so a
+     * trial can be re-enabled later without a code change.
+     */
+    BILLING_TRIAL_DAYS: z.coerce.number().int().nonnegative().default(0),
+    /**
+     * Stripe Tax (`automatic_tax[enabled]`). Default false until VAT
+     * registration exists in the Stripe Tax Dashboard. When false, Checkout
+     * and subscription updates omit automatic_tax. tax_id_collection and
+     * billing_address_collection stay on.
+     */
+    BILLING_AUTOMATIC_TAX: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
     /**
      * How often the worker deletes events and signals past the effective
      * retention window. Audit rows are never in that sweep.

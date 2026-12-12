@@ -83,6 +83,30 @@ services:
       # Blueprint until that decision is made.
       - key: EMBEDDED_WORKER
         value: "false"
+      # Stripe Billing. Values are set in the Render Dashboard (sync: false).
+      # Create the webhook endpoint with API version 2024-06-20.
+      # YEAR price ids stay empty until annual billing is offered.
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: STRIPE_PRICE_STARTER_MONTH
+        sync: false
+      - key: STRIPE_PRICE_STARTER_YEAR
+        sync: false
+      - key: STRIPE_PRICE_GROWTH_MONTH
+        sync: false
+      - key: STRIPE_PRICE_GROWTH_YEAR
+        sync: false
+      - key: STRIPE_PRICE_BUSINESS_MONTH
+        sync: false
+      - key: STRIPE_PRICE_BUSINESS_YEAR
+        sync: false
+      - key: BILLING_TRIAL_DAYS
+        sync: false
+      # Keep false until VAT is registered in Stripe Tax. Then set true in the Dashboard.
+      - key: BILLING_AUTOMATIC_TAX
+        value: "false"
 
   # Background workers have no Free plan on Render (`plan: free` is rejected
   # and the Blueprint fails to apply). Event processing on the free stack runs

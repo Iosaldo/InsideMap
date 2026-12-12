@@ -2135,8 +2135,17 @@ export interface BillingInvoice {
   periodEnd: number | null;
 }
 
+export interface EnsureCustomerInput {
+  organizationId: string;
+  email: string;
+  name: string;
+  existingCustomerId: string | null;
+}
+
 export interface BillingProvider {
   readonly configured: boolean;
+  /** One Stripe Customer per organization. Reuses `existingCustomerId` when set. */
+  ensureCustomer(input: EnsureCustomerInput): Promise<string>;
   createCheckoutSession(input: CheckoutSessionInput): Promise<{ url: string; sessionId: string }>;
   /** Replaces the price on an existing subscription. */
   updateSubscriptionPlan(
