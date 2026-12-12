@@ -189,10 +189,11 @@ export function isExternalHref(href: string): boolean {
 }
 
 /**
- * Shown under catalogue prices. Stripe Tax computes IVA at checkout; this
- * product does not quote a VAT rate.
+ * Shown under catalogue prices. Automatic tax (Stripe Tax) is a backend flag
+ * and off by default, so this must not promise that VAT is calculated.
  */
-export const PRICE_TAX_NOTE = "Prices exclude VAT. IVA is calculated at checkout.";
+export const PRICE_TAX_NOTE =
+  "Prices exclude applicable taxes. Impostos aplicáveis podem ser adicionados no checkout.";
 
 export function lowestPlanForFeature(feature: "apiAccess" | "webhookAccess" | "advancedRbac" | "sso"): PlanId {
   const match = PLAN_CATALOGUE.find((plan) => plan[feature]);

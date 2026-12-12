@@ -29,9 +29,11 @@ describe("plan catalogue", () => {
     expect(planCtaHref("business")).toBe("/signup?plan=business");
   });
 
-  it("states that listed prices exclude VAT", () => {
-    expect(PRICE_TAX_NOTE).toMatch(/exclude VAT/i);
-    expect(PRICE_TAX_NOTE).toMatch(/IVA is calculated at checkout/i);
+  it("states that listed prices exclude applicable taxes, without promising Stripe Tax", () => {
+    expect(PRICE_TAX_NOTE).toMatch(/exclude applicable taxes/i);
+    expect(PRICE_TAX_NOTE).toMatch(/Impostos aplicáveis podem ser adicionados no checkout/);
     expect(PRICE_TAX_NOTE).not.toMatch(/23%/);
+    expect(PRICE_TAX_NOTE).not.toMatch(/Stripe Tax/i);
+    expect(PRICE_TAX_NOTE).not.toMatch(/IVA is calculated/i);
   });
 });

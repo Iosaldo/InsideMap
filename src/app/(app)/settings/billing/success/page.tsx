@@ -15,7 +15,7 @@ export default function CheckoutSuccessPage() {
       <PageHeader title="Checkout complete" subtitle="Stripe accepted the session. The plan updates when the webhook confirms it." />
       <CheckoutResult
         title="Payment submitted"
-        body="Nothing in this console is charged here — Stripe collected the card. The workspace plan and invoices update after the billing webhook lands. Prices exclude VAT; IVA was calculated at checkout."
+        body="Nothing in this console is charged here — Stripe collected the card. The workspace plan and invoices update after the billing webhook lands. Prices exclude applicable taxes."
         actionLabel="Back to billing"
         href="/settings/billing"
       />

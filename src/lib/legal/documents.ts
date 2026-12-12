@@ -330,7 +330,7 @@ export const TERMS: LegalDocument = {
       title: "Payments",
       paragraphs: [
         `Paid plans are billed monthly in euros through Stripe. Payment methods: ${SITE.legal.paymentMethods}.`,
-        "Prices on the pricing page exclude VAT. Stripe Tax calculates IVA at checkout. This page does not quote a VAT rate.",
+        "Prices on the pricing page exclude applicable taxes. Taxes may be added at checkout. This page does not quote a tax rate.",
       ],
     },
     {

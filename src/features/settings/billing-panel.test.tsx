@@ -142,13 +142,14 @@ describe("BillingSettings", () => {
     sessionStorage.clear();
   });
 
-  it("does not offer annual billing or a trial, and states VAT is calculated at checkout", () => {
+  it("does not offer annual billing or a trial, and does not promise automatic VAT", () => {
     renderBilling(overview());
 
     expect(screen.queryByRole("button", { name: /annual/i })).not.toBeInTheDocument();
     expect(screen.queryByText(/14 days left on your trial/i)).not.toBeInTheDocument();
-    expect(screen.getByText(/Prices exclude VAT/i)).toBeInTheDocument();
-    expect(screen.getByText(/IVA is calculated at checkout/i)).toBeInTheDocument();
+    expect(screen.getByText(/Prices exclude applicable taxes/i)).toBeInTheDocument();
+    expect(screen.queryByText(/IVA is calculated/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Stripe Tax/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/23%/)).not.toBeInTheDocument();
     expect(screen.getAllByText(/\/ month/).length).toBeGreaterThan(0);
   });

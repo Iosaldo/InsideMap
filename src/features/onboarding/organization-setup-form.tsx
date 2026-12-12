@@ -124,7 +124,7 @@ export function OrganizationSetupForm({
       {selectedPlan && (
         <p className="rounded-md border border-border px-3 py-2.5 text-2xs leading-relaxed text-muted-foreground">
           Next: monthly {planById(selectedPlan).name} checkout ({planById(selectedPlan).monthlyLabel}
-          /month). Prices exclude VAT. IVA is calculated at checkout.
+          /month). Prices exclude applicable taxes.
         </p>
       )}
 

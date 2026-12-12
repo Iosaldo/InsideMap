@@ -39,8 +39,7 @@ export function SelectedPlanNotice({ plan }: { plan: PaidSelfServePlan }) {
       data-testid="selected-plan-notice"
     >
       After you verify and sign in, you can continue to monthly {entry.name} ({entry.monthlyLabel}
-      /month). Prices exclude VAT. IVA is calculated at checkout. Until then the workspace stays on
-      Free.
+      /month). Prices exclude applicable taxes. Until then the workspace stays on Free.
     </p>
   );
 }

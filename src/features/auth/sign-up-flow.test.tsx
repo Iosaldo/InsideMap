@@ -29,7 +29,8 @@ describe("SignUpFlow plan intent", () => {
 
     expect(screen.getByTestId("selected-plan-notice")).toHaveTextContent(/Growth/i);
     expect(screen.getByTestId("selected-plan-notice")).toHaveTextContent(/€49\/month/);
-    expect(screen.getByTestId("selected-plan-notice")).toHaveTextContent(/IVA is calculated at checkout/);
+    expect(screen.getByTestId("selected-plan-notice")).toHaveTextContent(/Prices exclude applicable taxes/);
+    expect(screen.getByTestId("selected-plan-notice")).not.toHaveTextContent(/IVA is calculated/);
     expect(screen.queryByText(/trial/i)).not.toBeInTheDocument();
   });
 
