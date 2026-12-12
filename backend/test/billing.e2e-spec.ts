@@ -305,3 +305,68 @@ describe("enterprise overrides", () => {
     expect(billing.body.data.entitlements.eventsPerMonth).toBe(5_000_000);
   });
 });
+
+describe("checkout interval", () => {
+  it("rejects annual billing until yearly prices exist", async () => {
+    const owner = await ownerSession();
+    const response = await request(harness.app.getHttpServer())
+      .post(`${BASE}/billing/checkout`)
+      .set("Authorization", `Bearer ${owner.accessToken}`)
+      .send({ plan: "starter", interval: "year" })
+      .expect(400);
+    expect(response.body.error.code).toBe("validation_failed");
+    expect(response.body.error.message).toMatch(/annual/i);
+  });
+});
+
+describe("planFromPrice", () => {
+  it("updates the plan from a Customer Portal price lookup_key even when metadata is stale", async () => {
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/billing/webhooks/stripe`)
+      .set("stripe-signature", "whsec_test")
+      .send({
+        id: "evt_portal_old",
+        type: "customer.subscription.updated",
+        created: 5_000,
+        data: {
+          id: "sub_portal_1",
+          customer: "cus_portal",
+          status: "active",
+          metadata: { organizationId: harness.organizationId, plan: "starter", interval: "month" },
+        },
+      })
+      .expect(200);
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/billing/webhooks/stripe`)
+      .set("stripe-signature", "whsec_test")
+      .send({
+        id: "evt_portal_new",
+        type: "customer.subscription.updated",
+        created: 5_100,
+        data: {
+          id: "sub_portal_1",
+          customer: "cus_portal",
+          status: "active",
+          metadata: { organizationId: harness.organizationId, plan: "starter", interval: "month" },
+          items: {
+            data: [
+              {
+                price: {
+                  id: "price_growth_live",
+                  lookup_key: "growth_month",
+                  recurring: { interval: "month" },
+                },
+              },
+            ],
+          },
+        },
+      })
+      .expect(200);
+
+    const store = harness.app.get(BILLING_STORE);
+    const row = await store.findSubscription(harness.organizationId);
+    expect(row?.plan).toBe("growth");
+    expect(row?.interval).toBe("month");
+  });
+});
