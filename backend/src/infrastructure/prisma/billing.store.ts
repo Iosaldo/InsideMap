@@ -100,6 +100,7 @@ export class PrismaBillingStore implements BillingStore {
       currentPeriodEnd: record.currentPeriodEnd ? new Date(record.currentPeriodEnd) : null,
       cancelAtPeriodEnd: record.cancelAtPeriodEnd,
       trialEndsAt: record.trialEndsAt ? new Date(record.trialEndsAt) : null,
+      lastStripeEventCreated: record.lastStripeEventCreated,
       updatedAt: new Date(record.updatedAt),
     };
 
@@ -164,6 +165,10 @@ export class PrismaBillingStore implements BillingStore {
       throw error;
     }
   }
+
+  async releaseWebhookEvent(id: string): Promise<void> {
+    await this.prisma.billingWebhookEvent.deleteMany({ where: { id } });
+  }
 }
 
 function fromRow(row: {
@@ -179,6 +184,7 @@ function fromRow(row: {
   currentPeriodEnd: Date | null;
   cancelAtPeriodEnd: boolean;
   trialEndsAt: Date | null;
+  lastStripeEventCreated: number | null;
   createdAt: Date;
   updatedAt: Date;
 }): SubscriptionRecord {
@@ -195,6 +201,7 @@ function fromRow(row: {
     currentPeriodEnd: row.currentPeriodEnd?.getTime() ?? null,
     cancelAtPeriodEnd: row.cancelAtPeriodEnd,
     trialEndsAt: row.trialEndsAt?.getTime() ?? null,
+    lastStripeEventCreated: row.lastStripeEventCreated,
     createdAt: row.createdAt.getTime(),
     updatedAt: row.updatedAt.getTime(),
   };

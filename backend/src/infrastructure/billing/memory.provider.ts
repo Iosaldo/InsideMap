@@ -55,7 +55,12 @@ export class MemoryBillingProvider implements BillingProvider {
 
   parseWebhook(rawBody: Buffer, signature: string | undefined): BillingWebhookEvent {
     if (signature !== "whsec_test") throw AppError.invalidSignature();
-    let parsed: { id?: string; type?: string; data?: Record<string, unknown> | { object?: Record<string, unknown> } };
+    let parsed: {
+      id?: string;
+      type?: string;
+      created?: unknown;
+      data?: Record<string, unknown> | { object?: Record<string, unknown> };
+    };
     try {
       parsed = JSON.parse(rawBody.toString("utf8")) as typeof parsed;
     } catch {
@@ -68,6 +73,10 @@ export class MemoryBillingProvider implements BillingProvider {
       parsed.data && "object" in parsed.data && parsed.data.object
         ? (parsed.data.object as Record<string, unknown>)
         : ((parsed.data as Record<string, unknown> | undefined) ?? {});
-    return { id: parsed.id, type: parsed.type, data };
+    return { id: parsed.id, type: parsed.type, created: unixSeconds(parsed), data };
   }
+}
+
+function unixSeconds(parsed: { created?: unknown }): number | null {
+  return typeof parsed.created === "number" && Number.isFinite(parsed.created) ? parsed.created : null;
 }

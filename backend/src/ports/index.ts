@@ -2077,6 +2077,12 @@ export interface SubscriptionRecord {
   currentPeriodEnd: number | null;
   cancelAtPeriodEnd: boolean;
   trialEndsAt: number | null;
+  /**
+   * Stripe `event.created` (unix seconds) of the last webhook that mutated this
+   * row. Older events are ignored so an out-of-order delivery cannot rewind
+   * status or plan. Null until the first Stripe event is applied.
+   */
+  lastStripeEventCreated: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -2095,8 +2101,15 @@ export interface BillingStore {
   upsertSubscription(record: SubscriptionRecord): Promise<SubscriptionRecord>;
   listOverrides(organizationId: string): Promise<EntitlementOverrideRecord[]>;
   upsertOverride(record: EntitlementOverrideRecord): Promise<EntitlementOverrideRecord>;
-  /** Returns false when the event id was already stored. */
+  /**
+   * Records a Stripe event id so a retried delivery is a no-op.
+   * Returns false when the event id was already stored.
+   * Callers must `releaseWebhookEvent` if processing then fails, otherwise
+   * Stripe retries are swallowed.
+   */
   claimWebhookEvent(id: string, type: string): Promise<boolean>;
+  /** Drops a claimed event id so Stripe can retry after a failed handler. */
+  releaseWebhookEvent(id: string): Promise<void>;
 }
 
 export interface CheckoutSessionInput {
@@ -2148,6 +2161,8 @@ export interface BillingProvider {
 export interface BillingWebhookEvent {
   id: string;
   type: string;
+  /** Stripe `event.created` in unix seconds, or null when the payload omitted it. */
+  created: number | null;
   data: Record<string, unknown>;
 }
 
