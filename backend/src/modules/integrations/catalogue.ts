@@ -252,6 +252,26 @@ export const CATALOGUE: readonly CatalogueEntry[] = [
     },
   },
   {
+    vendor: "otel",
+    name: "OpenTelemetry",
+    category: "cloud",
+    description: "Traces from an OpenTelemetry Collector: latency and errors per service.",
+    authMode: "api_key",
+    docs: {
+      setup: [
+        "Connect here. InsideMap mints an API key and shows the traces endpoint — the key is shown once.",
+        "In your collector, add an `otlphttp` exporter with `traces_endpoint` set to that URL, `encoding: json` and the header `X-API-Key`.",
+        "Add a `batch` processor with `send_batch_max_size: 500` to the traces pipeline.",
+      ],
+      events:
+        "Root spans and error spans. Each `service.name` becomes a process; successful child spans are dropped.",
+      stores:
+        "Span ids, name, timing, status and a short list of operational attributes. URLs, SQL and other attributes are not stored.",
+      limits:
+        "Traces only, as OTLP/HTTP JSON — no logs, metrics or protobuf. 1 MB and 500 stored spans per export. One OpenTelemetry connection per workspace.",
+    },
+  },
+  {
     vendor: "generic",
     name: "Generic collector",
     category: "cloud",
