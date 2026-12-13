@@ -124,9 +124,10 @@ lower-cased, diacritics folded (`Böhm Logística` → `bohm-logistica`), punctu
 collapsed to single hyphens. A name with no Latin form yields no slug and is
 rejected rather than assigned a generated one, so supply `slug` explicitly for
 those. Slugs are 3–40 characters, `^[a-z0-9]+(?:-[a-z0-9]+)*$`, and a set of
-platform names (`api`, `admin`, `www`, …) is reserved. `plan` is `trial`,
-`business` or `enterprise`, defaulting to `trial`; `region` defaults to
-`eu-west-1`. The schema is **strict** — unknown fields are rejected.
+platform names (`api`, `admin`, `www`, …) is reserved. `plan` is `free`,
+`starter`, `growth`, `business` or `enterprise`, defaulting to `free` (there
+is no paid trial); `region` defaults to `eu-west-1`. The schema is **strict**
+— unknown fields are rejected.
 
 **201 Created**
 
@@ -656,6 +657,49 @@ holds `security.manage`.
 
 **There is no route that writes to the audit log.** Its append-only property is
 protected by there being no handler, not by a check somebody could relax.
+
+---
+
+## Billing
+
+Catalogue routes are public. Tenant billing routes need a **user** principal
+with `billing:write` and `billing.manage` (owner). Billing is per organization:
+one Stripe customer, one subscription row.
+
+| Endpoint | Auth | Notes |
+| --- | --- | --- |
+| `GET /plans` | public | Commercial catalogue |
+| `GET /plans/:id` | public | One plan (`free`, `starter`, `growth`, `business`, `enterprise`) |
+| `GET /billing` | `billing:write` | Subscription, usage, entitlements, invoices |
+| `GET /billing/subscription` | `billing:write` | Current subscription only |
+| `GET /billing/usage` | `billing:write` | Seat and usage counters |
+| `GET /billing/entitlements` | `billing:write` | Effective entitlements |
+| `POST /billing/checkout` | `billing:write` | Stripe Checkout session. Returns `{ url }` |
+| `POST /billing/portal` | `billing:write` | Stripe Customer Portal. Returns `{ url }` |
+| `POST /billing/cancel` | `billing:write` | Default `atPeriodEnd: true` |
+| `POST /billing/reactivate` | `billing:write` | Undo a pending cancellation |
+| `POST /billing/webhooks/stripe` | Stripe signature | Public; `PublicRateLimitGuard`. Dashboard endpoint must use API version `2024-06-20` |
+
+Checkout body:
+
+```json
+{ "plan": "starter", "interval": "month", "successUrl": "https://…", "cancelUrl": "https://…" }
+```
+
+`plan` is a paid plan (`starter`, `growth`, `business`). `interval` defaults to
+`month`. `year` is rejected until yearly prices exist. `successUrl` / `cancelUrl`
+are optional; they fall back to the console billing page.
+
+Automatic Stripe Tax is off unless `BILLING_AUTOMATIC_TAX=true`. When false,
+Checkout and subscription updates omit `automatic_tax`. `tax_id_collection` and
+`billing_address_collection` still run. Turn the flag on only after VAT is
+registered in Stripe Tax. See `backend/docs/billing-go-live.md`. There is no
+production go-live in this work.
+
+The Stripe Dashboard webhook must be created with API version **2024-06-20**
+(same as the provider). Events: `checkout.session.*`,
+`customer.subscription.*`, `invoice.paid`, `invoice.payment_failed`,
+`invoice.payment_action_required`.
 
 ---
 

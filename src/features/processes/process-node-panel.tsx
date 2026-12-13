@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { Activity, FlaskConical, Radar } from "lucide-react";
+import { GitHubRefBadge } from "@/features/events/github-ref-badge";
 
 import { HealthScore } from "@/components/common/health-score";
 import { DefinitionRow } from "@/components/common/page-header";
@@ -65,7 +66,22 @@ export function ProcessNodePanel({
             <SheetTitle className="mt-0.5 truncate">{node.label}</SheetTitle>
             <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
               <StatusBadge status={node.status} />
+              {node.ai && <Badge variant="primary">IA</Badge>}
+              {node.aiUnreviewed && <Badge variant="critical">Unreviewed AI merge</Badge>}
               {node.external && <Badge variant="outline">External system</Badge>}
+              {node.ref && (
+                <GitHubRefBadge
+                  refName={node.ref}
+                  refType={node.refType}
+                  eventType={
+                    node.refEvent === "create"
+                      ? "create.branch"
+                      : node.refEvent === "delete"
+                        ? "delete.branch"
+                        : undefined
+                  }
+                />
+              )}
               {process && (
                 <Link
                   href={`/processes/${process.id}`}
@@ -101,6 +117,16 @@ export function ProcessNodePanel({
               <DefinitionRow label="Throughput">
                 {unknown ? <Muted /> : `${formatNumber(node.throughputPerMin, { compact: true })}/min`}
               </DefinitionRow>
+              {node.ref && (
+                <DefinitionRow label={node.refEvent === "delete" ? "Deleted ref" : node.refEvent === "create" ? "Created ref" : "Branch"}>
+                  <span className="font-mono text-2xs">{node.ref}</span>
+                </DefinitionRow>
+              )}
+              {node.repository && (
+                <DefinitionRow label="Repository">
+                  <span className="font-mono text-2xs">{node.repository}</span>
+                </DefinitionRow>
+              )}
               <DefinitionRow label="Share of duration">
                 {/* Needs both halves measured: a share of a duration nobody
                     timed is not a small share, it is no answer at all. */}

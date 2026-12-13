@@ -107,7 +107,19 @@ export interface IntegrationView {
   lastEventAt: number | null;
   /** Null when the integration has never delivered — not zero deliveries. */
   eventsProcessed24h: number | null;
+  /**
+   * Share of deliveries the pipeline itself failed to process, not the share
+   * whose business outcome was a failure. A Stripe `invoice.payment_failed` is
+   * a successful delivery of a failed payment.
+   */
   errorRatePct: number | null;
+  /**
+   * Deliveries whose business outcome was `failure` or `timeout` in the window.
+   *
+   * Null when nothing has ever been delivered — not zero. Distinct from the
+   * error rate: detectors still count these, the connector health must not.
+   */
+  businessFailures24h: number | null;
   ingestLagSeconds: number | null;
   mappedProcesses: string[];
   authType: IntegrationAuthType;
@@ -677,7 +689,10 @@ export class IntegrationsService {
     } else {
       findings.push(`${observed.total} events observed in the last 24 hours.`);
       if (observed.failures > 0) {
-        findings.push(`${observed.failures} of them reported a failure outcome.`);
+        findings.push(`${observed.failures} of them failed during processing.`);
+      }
+      if (observed.businessFailures > 0) {
+        findings.push(`${observed.businessFailures} of them reported a business failure.`);
       }
     }
 
@@ -839,6 +854,7 @@ export class IntegrationsService {
         {
           total: row.total,
           failures: row.failures,
+          businessFailures: row.businessFailures,
           avgLagMs: row.avgLagMs,
           lastEventAt: row.lastEventAt,
         },
@@ -870,6 +886,11 @@ export class IntegrationsService {
       lastEventAt: integration.lastEventAt,
       eventsProcessed24h: observed ? observed.total : integration.lastEventAt === null ? null : 0,
       errorRatePct: observed && observed.total > 0 ? (observed.failures / observed.total) * 100 : null,
+      businessFailures24h: observed
+        ? observed.businessFailures
+        : integration.lastEventAt === null
+          ? null
+          : 0,
       ingestLagSeconds: observed && observed.total > 0 ? observed.avgLagMs / 1000 : null,
       mappedProcesses: integration.mappedProcessIds,
       authType: integration.authType,
@@ -910,6 +931,7 @@ export class IntegrationsService {
       return integration.lastEventAt === null ? "unknown" : "warning";
     }
 
+    // Processing failures only. A business FAILURE is a successful delivery.
     const failureRate = observed.failures / observed.total;
     if (failureRate > 0.1) return "critical";
 
@@ -962,6 +984,7 @@ export class IntegrationsService {
 interface DeliveryStats {
   total: number;
   failures: number;
+  businessFailures: number;
   avgLagMs: number;
   lastEventAt: number;
 }

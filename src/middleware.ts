@@ -11,6 +11,7 @@ import {
   safeRedirect,
   signInUrl,
 } from "@/lib/auth/session";
+import { parsePaidPlan, planBillingPath } from "@/lib/billing/plan-intent";
 import { publicOrigin } from "@/lib/public-origin";
 import { PUBLIC_INFO_PATHS } from "@/lib/site";
 
@@ -112,10 +113,13 @@ export function middleware(request: NextRequest): NextResponse {
     // client-side precisely so that it never re-renders through here and loses
     // them.
     if (session && (path === SIGN_IN_PATH || path === SIGN_UP_PATH)) {
+      const chosenPlan = parsePaidPlan(request.nextUrl.searchParams.get("plan"));
       const destination =
         path === SIGN_IN_PATH
           ? safeRedirect(request.nextUrl.searchParams.get("next"))
-          : DEFAULT_SIGNED_IN_PATH;
+          : chosenPlan
+            ? planBillingPath(chosenPlan)
+            : DEFAULT_SIGNED_IN_PATH;
       return withSecurityHeaders(NextResponse.redirect(new URL(destination, publicOrigin(request))), path);
     }
     return withSecurityHeaders(NextResponse.next(), path);
@@ -123,13 +127,13 @@ export function middleware(request: NextRequest): NextResponse {
 
   if (session) return withSecurityHeaders(NextResponse.next(), path);
 
-  // An expired access token with a refresh cookie still present is a session
-  // worth reviving, so the login page is told to try a silent refresh before
-  // asking for a password. The refresh cookie is scoped to `/api` and is not
-  // sent on page navigations — an expired access cookie on the request is the
-  // same signal, because that cookie is only minted together with a refresh
-  // token.
-  const refreshable = request.cookies.has(REFRESH_COOKIE) || hasExpiredAccessToken(accessToken);
+  // A session worth reviving: the refresh cookie is scoped to `/api` and is
+  // not sent on page navigations, so the signal here is an access JWT that
+  // we can still decode. `readSession` already rejected it as expired (or
+  // inside the skew window), but the cookie is kept for the refresh TTL
+  // precisely so this branch can fire. Asking for a password while a valid
+  // refresh token is sitting on `/api` is the bug this is closing.
+  const refreshable = request.cookies.has(REFRESH_COOKIE) || canResumeSession(accessToken);
 
   if (path.startsWith("/api/")) {
     // API routes get a status, never a redirect: a fetch that follows a 302 to
@@ -188,10 +192,9 @@ function hasCredentialQuery(request: NextRequest): boolean {
   return ["password", "senha", "pass", "pwd"].some((key) => request.nextUrl.searchParams.has(key));
 }
 
-function hasExpiredAccessToken(token: string | undefined): boolean {
+function canResumeSession(token: string | undefined): boolean {
   if (!token) return false;
-  const claims = decodeAccessToken(token);
-  return claims !== null && claims.exp * 1000 <= Date.now();
+  return decodeAccessToken(token) !== null;
 }
 
 function normalizePath(pathname: string): string {

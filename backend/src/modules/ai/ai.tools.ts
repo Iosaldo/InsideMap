@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 import { z } from "zod";
 
+import { AppError } from "../../common/errors/app-error";
 import {
   EVENT_REPOSITORY,
   SIGNAL_REPOSITORY,
@@ -401,9 +402,22 @@ export class AiToolsService {
           const parsed = searchKnowledgeBaseSchema.safeParse(args);
           if (!parsed.success) return errorResult(formatZodError(parsed.error));
           const rag = this.rag!;
-          const outcome = await rag.search(tenant.organizationId, parsed.data.query, {
-            ...(parsed.data.topK !== undefined ? { topK: parsed.data.topK } : {}),
-          });
+          const searchOptions =
+            parsed.data.topK !== undefined ? { topK: parsed.data.topK } : {};
+          let retrieval: "hybrid" | "lexical" = "hybrid";
+          let outcome;
+          try {
+            outcome = await rag.search(tenant.organizationId, parsed.data.query, searchOptions);
+          } catch (error) {
+            // Embeddings down: fall back to lexical-only retrieval rather than
+            // inventing SOP text. Validation errors still propagate.
+            if (!isRagEmbeddingFailure(error)) throw error;
+            outcome = await rag.search(tenant.organizationId, parsed.data.query, {
+              ...searchOptions,
+              lexicalOnly: true,
+            });
+            retrieval = "lexical";
+          }
           const trimmed = outcome.hits.map((hit) => ({
             documentId: hit.documentId,
             documentTitle: hit.title,
@@ -414,18 +428,22 @@ export class AiToolsService {
             tags: hit.tags,
             content: hit.content,
           }));
+          const citationHint =
+            trimmed.length === 0
+              ? "No matching chunks were found. Tell the user you cannot answer from the knowledge base."
+              : retrieval === "lexical"
+                ? "Cite each used document by title and chunk index, e.g. [Política de Refund, §2]. Retrieval was lexical-only because embeddings were unavailable."
+                : "Cite each used document by title and chunk index, e.g. [Política de Refund, §2].";
           return jsonResult(
             {
               model: outcome.model,
               query: outcome.queryEcho,
               count: trimmed.length,
               chunks: trimmed,
-              citationHint:
-                trimmed.length === 0
-                  ? "No matching chunks were found. Tell the user you cannot answer from the knowledge base."
-                  : "Cite each used document by title and chunk index, e.g. [Política de Refund, §2].",
+              retrieval,
+              citationHint,
             },
-            `${trimmed.length} chunk(s) over ${outcome.model}`,
+            `${trimmed.length} chunk(s) over ${outcome.model}${retrieval === "lexical" ? " (lexical)" : ""}`,
           );
         },
       });
@@ -600,6 +618,10 @@ function errorResult(message: string): ToolExecutionResult {
 
 function formatZodError(error: z.ZodError): string {
   return error.issues.map((issue) => `${issue.path.join(".") || "(root)"}: ${issue.message}`).join("; ");
+}
+
+function isRagEmbeddingFailure(error: unknown): boolean {
+  return error instanceof AppError && error.code === "dependency_unavailable";
 }
 
 /**

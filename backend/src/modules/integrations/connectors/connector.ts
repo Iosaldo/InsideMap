@@ -182,6 +182,16 @@ export interface ConnectorProvider {
     subscriptionId: string;
   }): Promise<void>;
 
+  /**
+   * Updates an existing subscription in place (for example, GitHub webhook
+   * event list) without rotating secrets or minting a new delivery URL.
+   */
+  syncSubscription?(input: {
+    accessToken: string;
+    resourceId: string;
+    subscriptionId: string;
+  }): Promise<void>;
+
   poll?(connection: ConnectorContext, cursor: string | null): Promise<ConnectorPollResult>;
   initialSync?(
     connection: ConnectorContext,

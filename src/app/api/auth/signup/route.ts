@@ -16,7 +16,7 @@ import { API_URL } from "@/lib/auth/server";
 const bodySchema = z.object({
   organizationName: z.string().trim().min(2).max(120),
   name: z.string().trim().min(1).max(120),
-  email: z.string().trim().email(),
+  email: z.string().trim().pipe(z.email()),
   // Length is checked by the API, which owns the rule. Repeating the number
   // here would create a second place to change it.
   password: z.string().min(1),

@@ -107,6 +107,7 @@ describe("health from observed deliveries", () => {
     expect(response.body.data.health).toBe("unknown");
     expect(response.body.data.eventsProcessed24h).toBeNull();
     expect(response.body.data.errorRatePct).toBeNull();
+    expect(response.body.data.businessFailures24h).toBeNull();
     expect(response.body.data.ingestLagSeconds).toBeNull();
   });
 
@@ -123,13 +124,30 @@ describe("health from observed deliveries", () => {
     expect(response.body.data.health).toBe("normal");
     expect(response.body.data.eventsProcessed24h).toBe(10);
     expect(response.body.data.errorRatePct).toBe(0);
+    expect(response.body.data.businessFailures24h).toBe(0);
     expect(response.body.data.ingestLagSeconds).not.toBeNull();
   });
 
-  it("reports critical when deliveries are mostly failing", async () => {
+  it("does not treat a business failure as an integration error", async () => {
+    harness.seedIntegration({ id: "int_biz" });
+    await ingest(1);
+    await ingest(1, "failure");
+    const token = await tokenFor("admin");
+
+    const response = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/int_biz`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(response.body.data.health).toBe("normal");
+    expect(response.body.data.errorRatePct).toBe(0);
+    expect(response.body.data.businessFailures24h).toBe(1);
+  });
+
+  it("reports critical when deliveries fail during processing", async () => {
     harness.seedIntegration({ id: "int_bad" });
-    await ingest(2);
-    await ingest(8, "failure");
+    await harness.seedEvents({ count: 2, source: "checkout-service" });
+    await harness.seedEvents({ count: 8, source: "checkout-service", processingStatus: "failed" });
     const token = await tokenFor("admin");
 
     const response = await request(harness.app.getHttpServer())
@@ -139,6 +157,7 @@ describe("health from observed deliveries", () => {
 
     expect(response.body.data.health).toBe("critical");
     expect(response.body.data.errorRatePct).toBeCloseTo(80, 1);
+    expect(response.body.data.businessFailures24h).toBe(0);
   });
 
   it("reports unknown for a disconnected integration rather than healthy or broken", async () => {
@@ -167,7 +186,25 @@ describe("connectivity report", () => {
       .expect(200);
 
     expect(response.body.data.findings.join(" ")).toContain("3 events observed");
+    expect(response.body.data.findings.join(" ")).not.toContain("failed during processing");
     expect(response.body.data.checkedAt).toBeGreaterThan(0);
+  });
+
+  it("distinguishes a business failure from a processing failure", async () => {
+    harness.seedIntegration({ id: "int_diag" });
+    await ingest(1, "failure");
+    await harness.seedEvents({ count: 1, source: "checkout-service", processingStatus: "failed" });
+    const token = await tokenFor("admin");
+
+    const response = await request(harness.app.getHttpServer())
+      .post(`${BASE}/integrations/int_diag/test`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    const findings = response.body.data.findings.join(" ");
+    expect(findings).toContain("2 events observed");
+    expect(findings).toContain("1 of them failed during processing");
+    expect(findings).toContain("1 of them reported a business failure");
   });
 
   it("says plainly when nothing has ever been delivered", async () => {
@@ -949,7 +986,8 @@ describe("delivery metrics at volume", () => {
       .expect(200);
 
     expect(response.body.data.eventsProcessed24h).toBe(1_500);
-    expect(response.body.data.errorRatePct).toBeCloseTo(20, 5);
+    expect(response.body.data.errorRatePct).toBe(0);
+    expect(response.body.data.businessFailures24h).toBe(300);
     expect(response.body.data.ingestLagSeconds).toBeCloseTo(2, 5);
   });
 
@@ -1121,6 +1159,39 @@ describe("connecting a source", () => {
       .set("stripe-signature", signature)
       .send(JSON.stringify(body))
       .expect(202);
+  });
+
+  it("does not mark the card Critical for a signed invoice.payment_failed", async () => {
+    const token = await tokenFor("admin");
+    const created = (await connect(token).expect(201)).body.data;
+    const { webhookUrl, signingSecret, integration } = created;
+
+    const body = {
+      id: "evt_invoice_failed_1",
+      type: "invoice.payment_failed",
+      created: Math.floor(Date.now() / 1000),
+      data: { object: { id: "in_1", object: "invoice", status: "open" } },
+    };
+    const raw = Buffer.from(JSON.stringify(body), "utf8");
+    const signature = signatures.sign(signingSecret, raw, Date.now());
+    const handle = webhookUrl.split("/").pop() as string;
+
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/webhooks/stripe/${handle}`)
+      .set("Content-Type", "application/json")
+      .set("stripe-signature", signature)
+      .send(JSON.stringify(body))
+      .expect(202);
+
+    const viewed = await request(harness.app.getHttpServer())
+      .get(`${BASE}/integrations/${integration.id}`)
+      .set("Authorization", `Bearer ${token}`)
+      .expect(200);
+
+    expect(viewed.body.data.health).not.toBe("critical");
+    expect(viewed.body.data.errorRatePct).toBe(0);
+    expect(viewed.body.data.businessFailures24h).toBe(1);
+    expect(viewed.body.data.eventsProcessed24h).toBe(1);
   });
 
   it("never returns the signing secret again", async () => {

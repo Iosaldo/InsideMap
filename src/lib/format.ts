@@ -178,6 +178,23 @@ export function formatDateTime(ts: number) {
   return `${dateFormatter.format(ts)}, ${timeFormatter.format(ts)}`;
 }
 
+/** Chain-panel timestamps. Client-only; Europe/Lisbon as specified for this surface. */
+const LISBON_TZ = "Europe/Lisbon";
+const lisbonDateTimeFormatter = new Intl.DateTimeFormat(LOCALE, {
+  day: "2-digit",
+  month: "short",
+  year: "numeric",
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+  timeZone: LISBON_TZ,
+});
+
+export function formatLisbonDateTime(ts: Measurable) {
+  if (isUnavailable(ts) || !Number.isFinite(ts)) return UNKNOWN_DISPLAY;
+  return lisbonDateTimeFormatter.format(ts);
+}
+
 /**
  * Relative time against an explicit reference clock. The reference is always
  * passed in rather than read from `Date.now()` so server and client agree.

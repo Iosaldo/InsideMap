@@ -14,7 +14,7 @@ import { API_URL } from "@/lib/auth/server";
  */
 
 const bodySchema = z.object({
-  email: z.string().trim().email(),
+  email: z.string().trim().pipe(z.email()),
   password: z.string().min(1),
   organizationId: z.string().trim().min(1).optional(),
 });

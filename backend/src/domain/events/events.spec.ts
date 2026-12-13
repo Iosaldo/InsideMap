@@ -11,7 +11,7 @@ import {
 } from "./adapters/source-adapter";
 import { deriveIdempotencyKey, stableStringify } from "./idempotency";
 import { coerceTimestamp, redactSensitive } from "./payload";
-import type { NormalizedEvent } from "./canonical-event";
+import { CANONICAL_SCHEMA_VERSION, type NormalizedEvent } from "./canonical-event";
 
 describe("coerceTimestamp", () => {
   it("distinguishes epoch seconds from epoch milliseconds", () => {
@@ -201,6 +201,28 @@ describe("source adapters", () => {
     expect(event.entityId).toBe("pi_1");
   });
 
+  it("normalizes invoice.payment_failed as a business failure and accepts it", () => {
+    // The last dotted segment is `payment_failed`, which detectors must see as
+    // a failure. That must not be confused with the pipeline rejecting the
+    // delivery: the adapter accepts the event.
+    const event = new StripeAdapter().normalize({
+      body: {
+        id: "evt_inv_failed",
+        type: "invoice.payment_failed",
+        created: 1_772_000_000,
+        data: { object: { id: "in_1", object: "invoice", status: "open" } },
+      },
+      headers: {},
+    });
+
+    expect(event.source).toBe("stripe");
+    expect(event.eventType).toBe("invoice.payment_failed");
+    expect(event.outcome).toBe("failure");
+    expect(event.severity).toBe("error");
+    expect(event.entityType).toBe("invoice");
+    expect(event.entityId).toBe("in_1");
+  });
+
   it("rejects a Stripe body missing its envelope", () => {
     expect(() => new StripeAdapter().normalize({ body: { type: "x" }, headers: {} })).toThrow(
       NormalizationError,
@@ -217,9 +239,10 @@ describe("source adapters", () => {
           run_started_at: "2026-03-01T00:00:00Z",
           updated_at: "2026-03-01T00:05:00Z",
           head_sha: "abc123",
+          head_branch: "main",
           name: "CI",
         },
-        repository: { full_name: "acme/api" },
+        repository: { full_name: "acme/api", default_branch: "main" },
       },
       headers: { "x-github-event": "workflow_run", "x-github-delivery": "d-1" },
     });
@@ -231,6 +254,105 @@ describe("source adapters", () => {
     expect(event.entityId).toBe("42");
     expect(event.durationMs).toBe(5 * 60_000);
     expect(event.metadata.timestampSource).toBe("payload");
+    expect(event.metadata.ref).toBe("main");
+    expect(event.metadata.refType).toBe("branch");
+    expect(event.metadata.defaultBranch).toBe("main");
+  });
+
+  it("records a push ref without the refs/heads/ prefix", () => {
+    const event = new GitHubAdapter().normalize({
+      body: {
+        ref: "refs/heads/feature-x",
+        after: "abc",
+        head_commit: { message: "wip", timestamp: "2026-03-01T00:00:00Z" },
+        repository: { full_name: "acme/api", default_branch: "main" },
+      },
+      headers: { "x-github-event": "push", "x-github-delivery": "d-push" },
+    });
+
+    expect(event.metadata.ref).toBe("feature-x");
+    expect(event.metadata.refType).toBe("branch");
+    expect(event.outcome).toBe("success");
+  });
+
+  it("records a tag push as refType tag", () => {
+    const event = new GitHubAdapter().normalize({
+      body: {
+        ref: "refs/tags/v1.2.0",
+        repository: { full_name: "acme/api" },
+      },
+      headers: { "x-github-event": "push", "x-github-delivery": "d-tag" },
+    });
+
+    expect(event.metadata.ref).toBe("v1.2.0");
+    expect(event.metadata.refType).toBe("tag");
+  });
+
+  it("records pull request head and base refs", () => {
+    const event = new GitHubAdapter().normalize({
+      body: {
+        action: "opened",
+        pull_request: { head: { ref: "feature-x" }, base: { ref: "main" } },
+        repository: { full_name: "acme/api" },
+      },
+      headers: { "x-github-event": "pull_request", "x-github-delivery": "d-pr" },
+    });
+
+    expect(event.metadata.ref).toBe("feature-x");
+    expect(event.metadata.baseRef).toBe("main");
+    expect(event.metadata.refType).toBe("branch");
+  });
+
+  it("records check_run and deployment_status head refs", () => {
+    const check = new GitHubAdapter().normalize({
+      body: {
+        action: "completed",
+        check_run: { id: 9, conclusion: "success", check_suite: { head_branch: "release" } },
+        repository: { full_name: "acme/api" },
+      },
+      headers: { "x-github-event": "check_run", "x-github-delivery": "d-check" },
+    });
+    expect(check.metadata.ref).toBe("release");
+
+    const deploy = new GitHubAdapter().normalize({
+      body: {
+        deployment_status: { state: "success" },
+        deployment: { ref: "refs/heads/main" },
+        repository: { full_name: "acme/api" },
+      },
+      headers: { "x-github-event": "deployment_status", "x-github-delivery": "d-deploy" },
+    });
+    expect(deploy.metadata.ref).toBe("main");
+    expect(deploy.outcome).toBe("success");
+  });
+
+  it("normalizes create and delete as neutral lifecycle events", () => {
+    const created = new GitHubAdapter().normalize({
+      body: {
+        ref: "feature-x",
+        ref_type: "branch",
+        repository: { full_name: "acme/api", default_branch: "main" },
+      },
+      headers: { "x-github-event": "create", "x-github-delivery": "d-create" },
+    });
+
+    expect(created.eventType).toBe("create.branch");
+    expect(created.entityType).toBe("branch");
+    expect(created.entityId).toBe("feature-x");
+    expect(created.outcome).toBe("neutral");
+    expect(created.severity).toBe("info");
+    expect(created.metadata.ref).toBe("feature-x");
+    expect(created.message).toBe("Branch feature-x created");
+
+    const deleted = new GitHubAdapter().normalize({
+      body: { ref: "v1.0.0", ref_type: "tag", repository: { full_name: "acme/api" } },
+      headers: { "x-github-event": "delete", "x-github-delivery": "d-delete" },
+    });
+
+    expect(deleted.eventType).toBe("delete.tag");
+    expect(deleted.entityType).toBe("tag");
+    expect(deleted.outcome).toBe("neutral");
+    expect(deleted.message).toBe("Tag v1.0.0 deleted");
   });
 
   it("records when a GitHub timestamp had to be substituted", () => {
@@ -246,6 +368,69 @@ describe("source adapters", () => {
     expect(() => new GitHubAdapter().normalize({ body: {}, headers: {} })).toThrow(
       NormalizationError,
     );
+  });
+
+  it("uses canonical schema v2 so actor classification is a first-class field", () => {
+    expect(CANONICAL_SCHEMA_VERSION).toBe(2);
+  });
+
+  it("classifies a Copilot pull request and extracts PR metadata", () => {
+    const event = new GitHubAdapter().normalize({
+      body: {
+        action: "opened",
+        sender: { login: "copilot-swe-agent[bot]", type: "Bot" },
+        pull_request: {
+          id: 99,
+          number: 7,
+          title: "Add login",
+          merged: false,
+          html_url: "https://github.com/acme/api/pull/7",
+          user: { login: "copilot-swe-agent[bot]", type: "Bot" },
+          base: { ref: "main" },
+          head: { sha: "abc123" },
+          merge_commit_sha: null,
+        },
+        repository: { full_name: "acme/api" },
+      },
+      headers: { "x-github-event": "pull_request", "x-github-delivery": "d-pr-1" },
+    });
+
+    expect(event.eventType).toBe("pull_request.opened");
+    expect(event.actorType).toBe("ai_agent");
+    expect(event.ai?.actorIsAgent).toBe(true);
+    expect(event.correlationId).toBe("abc123");
+    expect(event.metadata.pr).toMatchObject({ number: 7, base: "main", headSha: "abc123" });
+  });
+
+  it("extracts a human review", () => {
+    const event = new GitHubAdapter().normalize({
+      body: {
+        action: "submitted",
+        sender: { login: "ada", type: "User" },
+        review: { state: "approved", user: { login: "ada", type: "User" } },
+        pull_request: { id: 99, number: 7, user: { login: "copilot-swe-agent[bot]", type: "Bot" } },
+        repository: { full_name: "acme/api" },
+      },
+      headers: { "x-github-event": "pull_request_review", "x-github-delivery": "d-rev-1" },
+    });
+
+    expect(event.eventType).toBe("pull_request_review.submitted");
+    expect(event.actorType).toBe("human");
+    expect(event.metadata.review).toMatchObject({ state: "approved", user: { login: "ada" } });
+  });
+
+  it("correlates deployment_status by sha", () => {
+    const event = new GitHubAdapter().normalize({
+      body: {
+        deployment: { id: 1, sha: "deadbeef" },
+        deployment_status: { state: "success" },
+        repository: { full_name: "acme/api" },
+      },
+      headers: { "x-github-event": "deployment_status", "x-github-delivery": "d-dep-1" },
+    });
+
+    expect(event.correlationId).toBe("deadbeef");
+    expect(event.actorType).toBe("unknown");
   });
 
   it("normalizes a Slack event and rejects the handshake", () => {

@@ -3,8 +3,10 @@
 import Link from "next/link";
 import { ArrowRight, Waypoints } from "lucide-react";
 
+import { ActorBadge } from "@/components/common/actor-badge";
 import { CopyableCode, JsonViewer } from "@/components/common/json-viewer";
 import { DefinitionRow } from "@/components/common/page-header";
+import { GitHubRefBadge } from "@/features/events/github-ref-badge";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,6 +30,7 @@ export const EVENT_STATUS_VARIANT: Record<EventStatus, "ok" | "warn" | "critical
   degraded: "warn",
   timeout: "critical",
   failure: "critical",
+  neutral: "info",
 };
 
 export function EventDrawer({
@@ -64,6 +67,10 @@ export function EventDrawer({
                   {event.status}
                 </Badge>
                 <Badge variant="outline">{event.source}</Badge>
+                {event.ref && (
+                  <GitHubRefBadge refName={event.ref} refType={event.refType} eventType={event.type} />
+                )}
+                <ActorBadge actorType={event.actorType} rules={event.ai?.detectionRules} />
                 <Link
                   href={`/processes/${event.processId}`}
                   className="text-2xs text-muted-foreground hover:text-primary hover:underline"
@@ -98,9 +105,35 @@ export function EventDrawer({
                   <DefinitionRow label="Severity">
                     <span className="capitalize">{event.severity}</span>
                   </DefinitionRow>
-                  {event.actor && (
+                  {(event.actorLogin || event.actor) && (
                     <DefinitionRow label="Actor">
-                      <span className="font-mono text-2xs">{event.actor}</span>
+                      <span className="font-mono text-2xs">{event.actorLogin ?? event.actor}</span>
+                    </DefinitionRow>
+                  )}
+                  {event.ai?.detectionRules && event.ai.detectionRules.length > 0 && (
+                    <DefinitionRow label="AI rules" align="stack">
+                      <ul className="space-y-0.5 text-left text-2xs text-muted-foreground">
+                        {event.ai.detectionRules.map((rule) => (
+                          <li key={rule.id}>
+                            {rule.id}: {rule.detail}
+                          </li>
+                        ))}
+                      </ul>
+                    </DefinitionRow>
+                  )}
+                  {event.ref && (
+                    <DefinitionRow label={event.refType === "tag" ? "Tag" : "Branch"}>
+                      <GitHubRefBadge refName={event.ref} refType={event.refType} eventType={event.type} />
+                    </DefinitionRow>
+                  )}
+                  {event.baseRef && (
+                    <DefinitionRow label="Base branch">
+                      <span className="font-mono text-2xs">{event.baseRef}</span>
+                    </DefinitionRow>
+                  )}
+                  {event.defaultBranch && (
+                    <DefinitionRow label="Default branch">
+                      <span className="font-mono text-2xs">{event.defaultBranch}</span>
                     </DefinitionRow>
                   )}
                   <DefinitionRow label="Message">{event.message}</DefinitionRow>

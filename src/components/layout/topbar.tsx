@@ -45,12 +45,13 @@ import {
   SheetTitle,
 } from "@/components/ui/overlays";
 import { useAppState } from "@/hooks/use-app-state";
-import { useMarkAllNotificationsRead, useNotifications } from "@/hooks/use-insight-queries";
+import { useMarkAllNotificationsRead, useMarkNotificationRead, useNotifications } from "@/hooks/use-insight-queries";
+import { safeNotificationHref } from "@/lib/auth/session";
 import { formatRelative } from "@/lib/format";
 import { TIME_RANGES, TIME_RANGE_ORDER } from "@/lib/constants";
 import { cn } from "@/lib/utils";
 import type { Environment, TimeRangeKey } from "@/types/common";
-import type { NotificationKind } from "@/types/organization";
+import type { AppNotification, NotificationKind } from "@/types/organization";
 
 export function Topbar() {
   const { open, setOpen } = useCommandPalette();
@@ -272,9 +273,57 @@ const NOTIFICATION_TONE: Record<NotificationKind, string> = {
   "system-alert": "text-muted-foreground",
 };
 
+function NotificationItem({
+  notification,
+  now,
+  onOpen,
+}: {
+  notification: AppNotification;
+  now: number;
+  onOpen: () => void;
+}) {
+  const Icon = NOTIFICATION_ICON[notification.kind];
+  const href = safeNotificationHref(notification.href);
+  const className = cn(
+    "flex gap-2.5 px-3 py-2.5 transition-colors hover:bg-accent/60",
+    notification.readAt === null && "bg-primary-muted/25",
+  );
+
+  const body = (
+    <>
+      <Icon className={cn("mt-0.5 size-3.5 shrink-0", NOTIFICATION_TONE[notification.kind])} />
+      <div className="min-w-0 flex-1">
+        <p className="text-xs font-medium leading-snug">{notification.title}</p>
+        <p className="mt-0.5 line-clamp-2 text-2xs leading-relaxed text-muted-foreground">
+          {notification.body}
+        </p>
+        <p className="mt-1 text-2xs text-faint-foreground">{formatRelative(notification.createdAt, now)}</p>
+      </div>
+      {notification.readAt === null && (
+        <span aria-label="Unread" className="mt-1 size-1.5 shrink-0 rounded-full bg-primary" />
+      )}
+    </>
+  );
+
+  return (
+    <li>
+      {href ? (
+        <Link href={href} className={className} onClick={onOpen}>
+          {body}
+        </Link>
+      ) : (
+        <div className={className} onClick={onOpen}>
+          {body}
+        </div>
+      )}
+    </li>
+  );
+}
+
 function NotificationsButton() {
   const { data: notifications } = useNotifications();
   const { now } = useAppState();
+  const markRead = useMarkNotificationRead();
   const markAllRead = useMarkAllNotificationsRead();
   const unread = notifications?.filter((n) => n.readAt === null).length ?? 0;
 
@@ -317,35 +366,16 @@ function NotificationsButton() {
         <div className="max-h-96 overflow-y-auto">
           {notifications?.length ? (
             <ul className="divide-y divide-border">
-              {notifications.map((notification) => {
-                const Icon = NOTIFICATION_ICON[notification.kind];
-                return (
-                  <li key={notification.id}>
-                    <Link
-                      href={notification.href}
-                      className={cn(
-                        "flex gap-2.5 px-3 py-2.5 transition-colors hover:bg-accent/60",
-                        notification.readAt === null && "bg-primary-muted/25",
-                      )}
-                    >
-                      <Icon className={cn("mt-0.5 size-3.5 shrink-0", NOTIFICATION_TONE[notification.kind])} />
-                      <div className="min-w-0 flex-1">
-                        <p className="text-xs font-medium leading-snug">{notification.title}</p>
-                        <p className="mt-0.5 line-clamp-2 text-2xs leading-relaxed text-muted-foreground">
-                          {notification.body}
-                        </p>
-                        <p className="mt-1 text-2xs text-faint-foreground">
-                          {formatRelative(notification.createdAt, now)}
-                          
-                        </p>
-                      </div>
-                      {notification.readAt === null && (
-                        <span aria-label="Unread" className="mt-1 size-1.5 shrink-0 rounded-full bg-primary" />
-                      )}
-                    </Link>
-                  </li>
-                );
-              })}
+              {notifications.map((notification) => (
+                <NotificationItem
+                  key={notification.id}
+                  notification={notification}
+                  now={now}
+                  onOpen={() => {
+                    if (notification.readAt === null) markRead.mutate(notification.id);
+                  }}
+                />
+              ))}
             </ul>
           ) : (
             <p className="px-3 py-10 text-center text-xs text-muted-foreground">
@@ -357,7 +387,7 @@ function NotificationsButton() {
         <div className="border-t border-border p-1.5">
           <Button variant="ghost" size="sm" className="w-full justify-between text-xs" asChild>
             <Link href="/signals">
-              View all signals
+              View signals
               <ChevronRight />
             </Link>
           </Button>

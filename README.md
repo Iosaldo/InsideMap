@@ -354,3 +354,6 @@ from external registries can be added with
   Fase 3 do plano, com micro-serviço Python (FastAPI + LightGBM +
   statsmodels + scikit-learn) para risco de SLA, deteção de anomalias,
   forecasting e conformance checking, consumido pelo assistente da Fase 1
+- [`docs/backup-restore.md`](docs/backup-restore.md) — **Cópia diária da Postgres (pt-PT)**:
+  fluxo GitHub Actions, cifra `age`, artefactos com retenção de 14 dias,
+  restauro para uma base de ensaio e notas RGPD

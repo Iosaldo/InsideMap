@@ -6,6 +6,7 @@ import { ArrowRight, Check, Copy, KeyRound, MailCheck, Webhook } from "lucide-re
 
 import { Button } from "@/components/ui/button";
 import type { CreatedCredentials } from "@/features/auth/sign-up-form";
+import { loginWithPlanNext, type PaidSelfServePlan } from "@/lib/billing/plan-intent";
 
 /**
  * The one moment these values exist.
@@ -18,7 +19,13 @@ import type { CreatedCredentials } from "@/features/auth/sign-up-form";
  * The verification message is emailed. A token on this screen would be a token
  * anyone who can complete signup could read.
  */
-export function CreatedCredentialsPanel({ created }: { created: CreatedCredentials }) {
+export function CreatedCredentialsPanel({
+  created,
+  selectedPlan,
+}: {
+  created: CreatedCredentials;
+  selectedPlan: PaidSelfServePlan | null;
+}) {
   const router = useRouter();
 
   return (
@@ -61,7 +68,7 @@ export function CreatedCredentialsPanel({ created }: { created: CreatedCredentia
         size="lg"
         className="w-full"
         onClick={() => {
-          router.replace("/login");
+          router.replace(selectedPlan ? loginWithPlanNext(selectedPlan) : "/login");
           router.refresh();
         }}
       >

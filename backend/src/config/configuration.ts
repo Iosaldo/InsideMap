@@ -182,7 +182,22 @@ export const configurationSchema = z
     STRIPE_PRICE_GROWTH_YEAR: z.string().min(1).optional(),
     STRIPE_PRICE_BUSINESS_MONTH: z.string().min(1).optional(),
     STRIPE_PRICE_BUSINESS_YEAR: z.string().min(1).optional(),
-    BILLING_TRIAL_DAYS: z.coerce.number().int().nonnegative().default(14),
+    /**
+     * Paid-plan trial length in days. Default 0: no trial; organisations
+     * evaluate the product on the Free plan. A positive value is kept so a
+     * trial can be re-enabled later without a code change.
+     */
+    BILLING_TRIAL_DAYS: z.coerce.number().int().nonnegative().default(0),
+    /**
+     * Stripe Tax (`automatic_tax[enabled]`). Default false until VAT
+     * registration exists in the Stripe Tax Dashboard. When false, Checkout
+     * and subscription updates omit automatic_tax. tax_id_collection and
+     * billing_address_collection stay on.
+     */
+    BILLING_AUTOMATIC_TAX: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
     /**
      * How often the worker deletes events and signals past the effective
      * retention window. Audit rows are never in that sweep.
@@ -236,6 +251,51 @@ export const configurationSchema = z
     EVENT_STREAM_VISIBILITY_TIMEOUT_MS: z.coerce.number().int().positive().default(120_000),
     /** Override the per-process consumer name. Tests use this to run two consumers. */
     EVENT_STREAM_CONSUMER_NAME: z.string().min(1).optional(),
+    /**
+     * When true, the API process runs the same `EventWorkerService` loop on
+     * bootstrap. Default false: processing stays in `worker.ts`.
+     *
+     * Render Free has no worker plan, so production on that tier turns this on
+     * for the API service after approval. A dedicated worker and this flag
+     * together are safe — unique consumer names plus an atomic pending→processing
+     * claim — but one consumer is enough.
+     *
+     * Render Free web services sleep after 15 minutes idle. The loop pauses
+     * with the process; reconciliation catches up on the next request.
+     */
+    EMBEDDED_WORKER: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
+    /**
+     * XREADGROUP COUNT. Bounded so a 512 MB free web service cannot load an
+     * unbounded batch into memory alongside HTTP.
+     */
+    EVENT_STREAM_BATCH_SIZE: z.coerce.number().int().min(1).max(32).default(4),
+    /**
+     * How many claimed messages to process at once. Default 1: a detection
+     * window is the heavy allocation, and Render Free shares 512 MB with HTTP.
+     */
+    EVENT_STREAM_CONCURRENCY: z.coerce.number().int().min(1).max(4).default(1),
+    /**
+     * XREADGROUP BLOCK in milliseconds. 0 means do not wait (tests). A short
+     * positive block yields the event loop and keeps SIGTERM shutdown bounded
+     * by this value plus the in-flight item.
+     */
+    EVENT_STREAM_BLOCK_MS: z.coerce.number().int().min(0).max(10_000).default(1_000),
+    /**
+     * How often a running worker (embedded or dedicated) re-enqueues DB rows
+     * that are still pending and missing from the stream. PEL reclaim itself
+     * happens on every drain via XAUTOCLAIM.
+     */
+    EVENT_WORKER_RECONCILE_INTERVAL_MS: z.coerce.number().int().positive().default(5 * 60 * 1000),
+    /**
+     * Age after which a still-pending DB event is treated as missing from the
+     * stream (XADD failed, or Redis restarted without persistence).
+     */
+    EVENT_WORKER_STALE_PENDING_MS: z.coerce.number().int().positive().default(5 * 60 * 1000),
+    /** Max DB rows re-enqueued in one reconciliation pass. */
+    EVENT_WORKER_RECONCILE_BATCH: z.coerce.number().int().min(1).max(100).default(16),
     /** Per outbound POST. A hung Slack URL must not stall the worker loop. */
     OUTBOUND_TIMEOUT_MS: z.coerce.number().int().positive().default(5_000),
     /** Concurrent outbound deliveries per announce() call. */
@@ -250,6 +310,8 @@ export const configurationSchema = z
      * request fail fast with `dependency_unavailable`, so a deployment that
      * ships without an LLM returns an explicit "not configured" instead of a
      * long hanging request that eventually times out against localhost:11434.
+     * `AI_DETERMINISTIC_FALLBACK=true` (off by default) is the opt-in that
+     * replaces that 503 with the no-LLM responder.
      *
      * The URL points at an OpenAI-compatible endpoint — Ollama (`/v1`) in
      * development, vLLM in production — so the same client code switches
@@ -277,6 +339,17 @@ export const configurationSchema = z
     /** How many tool-calling turns the agent is allowed before it must answer. */
     LLM_MAX_TOOL_ITERATIONS: z.coerce.number().int().min(1).max(10).default(4),
     LLM_TEMPERATURE: z.coerce.number().min(0).max(2).default(0.2),
+    /**
+     * When true, `POST /ai/chat` answers through `DeterministicResponder` if
+     * the LLM is disabled or unavailable at the start of a turn (transport
+     * error, timeout, HTTP 5xx or 429). Default false: behaviour is identical
+     * to today — disabled/unreachable LLM remains 503. Never enable in Render
+     * from this change; the flag is an operator opt-in after review.
+     */
+    AI_DETERMINISTIC_FALLBACK: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform((value) => value === "true"),
 
     /**
      * Local RAG (Phase 2 PoC) — Retrieval-Augmented Generation.
@@ -345,14 +418,14 @@ export const configurationSchema = z
     // so the dependency is expressed here rather than as a blanket `.optional()`.
     if (env.PERSISTENCE_DRIVER === "postgres" && !env.DATABASE_URL) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["DATABASE_URL"],
         message: "DATABASE_URL is required when PERSISTENCE_DRIVER=postgres",
       });
     }
     if (env.STREAM_DRIVER === "redis" && !env.REDIS_URL) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["REDIS_URL"],
         message: "REDIS_URL is required when STREAM_DRIVER=redis",
       });
@@ -362,14 +435,14 @@ export const configurationSchema = z
     // the worst possible time to discover it.
     if (env.ENCRYPTION_KEY !== undefined && decodedKeyLength(env.ENCRYPTION_KEY) !== 32) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["ENCRYPTION_KEY"],
         message: "must be 32 bytes, base64-encoded (generate with: openssl rand -base64 32)",
       });
     }
     if (env.SMTP_USER && !env.SMTP_PASS) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: "custom",
         path: ["SMTP_PASS"],
         message: "SMTP_PASS is required when SMTP_USER is set",
       });
@@ -381,42 +454,42 @@ export const configurationSchema = z
       // plaintext. It refuses.
       if (!env.ENCRYPTION_KEY) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["ENCRYPTION_KEY"],
           message: "ENCRYPTION_KEY is required in production to encrypt stored credentials",
         });
       }
       if (!env.JWT_SECRET || !env.JWT_REFRESH_SECRET) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["JWT_SECRET"],
           message: "JWT_SECRET and JWT_REFRESH_SECRET are required in production",
         });
       }
       if (env.JWT_SECRET && env.JWT_SECRET === env.JWT_REFRESH_SECRET) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["JWT_REFRESH_SECRET"],
           message: "refresh secret must differ from the access secret",
         });
       }
       if (env.DEV_RETURN_EMAIL_LINKS === "true") {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["DEV_RETURN_EMAIL_LINKS"],
           message: "DEV_RETURN_EMAIL_LINKS is refused in production",
         });
       }
       if (!env.EMAIL_FROM) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["EMAIL_FROM"],
           message: "EMAIL_FROM is required in production so reset and verification mail can be sent",
         });
       }
       if (!env.SMTP_HOST && !env.EMAIL_WEBHOOK_URL) {
         ctx.addIssue({
-          code: z.ZodIssueCode.custom,
+          code: "custom",
           path: ["SMTP_HOST"],
           message:
             "SMTP_HOST or EMAIL_WEBHOOK_URL is required in production; the API never returns one-time tokens in HTTP",

@@ -29,3 +29,19 @@ describe("MemoryEventRepository.findInWindow", () => {
     expect(window[window.length - 1]?.timestamp).toBe(from + DETECTION_WINDOW_EVENT_LIMIT + 39);
   });
 });
+
+describe("MemoryEventRepository.list", () => {
+  it("filters by metadata.ref without requiring a dedicated column", async () => {
+    const events = new MemoryEventRepository();
+    await events.insertIfAbsent(
+      makeEvent({ id: "a", idempotencyKey: "a", sourceEventId: "a", metadata: { ref: "main" } }),
+    );
+    await events.insertIfAbsent(
+      makeEvent({ id: "b", idempotencyKey: "b", sourceEventId: "b", metadata: { ref: "feat" } }),
+    );
+
+    const page = await events.list({ organizationId: "org_test", refs: ["feat"], limit: 50 });
+
+    expect(page.items.map((event) => event.id)).toEqual(["b"]);
+  });
+});

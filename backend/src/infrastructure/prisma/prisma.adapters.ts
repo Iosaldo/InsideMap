@@ -2,17 +2,21 @@ import { randomBytes } from "node:crypto";
 import { Inject, Injectable, Logger } from "@nestjs/common";
 import { Prisma } from "@prisma/client";
 
-import { runWithRls } from "./rls-context";
+import { runWithOrganizationRls, runWithRls } from "./rls-context";
 import { PrismaService } from "./prisma.service";
 import { clampLimit, decodeCursor, encodeCursor } from "../pagination";
 import type { Organization, Plan } from "../../domain/accounts/account";
 import type { Baseline, BaselineMetric } from "../../domain/detection/baseline";
+import type { ActorType, DetectionRuleHit } from "../../domain/events/actor";
+import { asRecord } from "../../domain/events/payload";
 import type {
   CanonicalEvent,
   EventOutcome,
   EventSeverity,
   ProcessingStatus,
 } from "../../domain/events/canonical-event";
+import type { AiChangeRecord, FollowUpFix } from "../../domain/ai-changes/ai-change";
+import { scopeKeyFor } from "../../domain/processes/correlation";
 import type {
   Signal,
   SignalCategory,
@@ -92,6 +96,8 @@ import type {
   ProcessEnvironment,
   ProcessNodeRecord,
   ProcessRecord,
+  AiChangeQuery,
+  AiChangeRepository,
   ProcessRepository,
   ProcessStage,
   SessionRecord,
@@ -111,6 +117,7 @@ import type {
   EventRepository,
   EventWriteResult,
   SignalRepository,
+  StalePendingEvent,
 } from "../../ports";
 
 /**
@@ -142,6 +149,7 @@ const OUTCOME_TO_DB = {
   retry: "RETRY",
   timeout: "TIMEOUT",
   degraded: "DEGRADED",
+  neutral: "NEUTRAL",
 } as const satisfies Record<EventOutcome, string>;
 
 const OUTCOME_FROM_DB: Record<string, EventOutcome> = invert(OUTCOME_TO_DB);
@@ -213,6 +221,8 @@ function invert<K extends string, V extends string>(source: Record<K, V>): Recor
 
 @Injectable()
 export class PrismaEventRepository implements EventRepository {
+  private readonly logger = new Logger(PrismaEventRepository.name);
+
   constructor(private readonly prisma: PrismaService) {}
 
   async insertIfAbsent(event: CanonicalEvent): Promise<EventWriteResult> {
@@ -280,12 +290,31 @@ export class PrismaEventRepository implements EventRepository {
           : {}),
         ...(query.processId !== undefined ? { processId: query.processId } : {}),
         ...(query.sources?.length ? { source: { in: query.sources } } : {}),
-        // Keyset predicate: strictly older, or same instant with a lower id.
-        ...(cursor
+        ...(query.refs?.length || cursor
           ? {
-              OR: [
-                { timestamp: { lt: BigInt(cursor.timestamp) } },
-                { timestamp: BigInt(cursor.timestamp), id: { lt: cursor.id } },
+              AND: [
+                ...(query.refs?.length
+                  ? [
+                      query.refs.length === 1
+                        ? { metadata: { path: ["ref"], equals: query.refs[0] } }
+                        : {
+                            OR: query.refs.map((ref) => ({
+                              metadata: { path: ["ref"], equals: ref },
+                            })),
+                          },
+                    ]
+                  : []),
+                // Keyset predicate: strictly older, or same instant with a lower id.
+                ...(cursor
+                  ? [
+                      {
+                        OR: [
+                          { timestamp: { lt: BigInt(cursor.timestamp) } },
+                          { timestamp: BigInt(cursor.timestamp), id: { lt: cursor.id } },
+                        ],
+                      },
+                    ]
+                  : []),
               ],
             }
           : {}),
@@ -321,6 +350,91 @@ export class PrismaEventRepository implements EventRepository {
         processingError: error ?? null,
       },
     });
+  }
+
+  async claimForProcessing(
+    organizationId: string,
+    id: string,
+    from: readonly ProcessingStatus[],
+  ): Promise<boolean> {
+    if (from.length === 0) return false;
+    const result = await this.prisma.event.updateMany({
+      where: {
+        id,
+        organizationId,
+        processingStatus: { in: from.map((status) => PROCESSING_TO_DB[status] as never) },
+      },
+      data: {
+        processingStatus: "PROCESSING",
+        processingError: null,
+      },
+    });
+    return result.count > 0;
+  }
+
+  async listStalePending(beforeMs: number, limit: number): Promise<StalePendingEvent[]> {
+    // Cross-tenant listing of organization ids is the only privileged step
+    // (SECURITY DEFINER, ids only). Each event read then sets
+    // app.organization_id and never rls_bypass, so insidemap_app without
+    // BYPASSRLS can still recover stuck pending rows.
+    const organizations = await this.listOrganizationIdsForRecovery();
+    this.logger.log(
+      { organizations: organizations.length, limit },
+      "event recovery scan (SECURITY DEFINER org list; per-org RLS for events)",
+    );
+
+    const collected: StalePendingEvent[] = [];
+    const before = BigInt(Math.trunc(beforeMs));
+
+    for (const organizationId of organizations) {
+      if (collected.length >= limit) break;
+      const remaining = limit - collected.length;
+      const rows = await runWithOrganizationRls(organizationId, () =>
+        this.prisma.event.findMany({
+          where: {
+            organizationId,
+            processingStatus: "PENDING",
+            receivedAt: { lt: before },
+          },
+          orderBy: [{ receivedAt: "asc" }, { id: "asc" }],
+          take: remaining,
+          select: { id: true, organizationId: true, processId: true, source: true },
+        }),
+      );
+      for (const row of rows) {
+        collected.push({
+          organizationId: row.organizationId,
+          eventId: row.id,
+          scopeKey: scopeKeyFor({ processId: row.processId, source: row.source }),
+        });
+      }
+    }
+
+    return collected;
+  }
+
+  /**
+   * Organization ids for the recovery sweep. Not rls_bypass: a SECURITY DEFINER
+   * function owned by the migration role returns only `id`.
+   */
+  private async listOrganizationIdsForRecovery(): Promise<string[]> {
+    const rows = await this.prisma.$queryRaw<Array<{ id: string }>>`
+      SELECT id FROM app_list_organization_ids()
+    `;
+    return rows.map((row) => row.id);
+  }
+
+  async pendingBacklog(): Promise<{ pendingCount: number; oldestReceivedAt: number | null }> {
+    const rows = await this.prisma.$queryRaw<
+      Array<{ pending_count: bigint; oldest_received_at: bigint | null }>
+    >`
+      SELECT pending_count, oldest_received_at FROM app_pending_event_backlog()
+    `;
+    const row = rows[0];
+    return {
+      pendingCount: row ? Number(row.pending_count) : 0,
+      oldestReceivedAt: row?.oldest_received_at == null ? null : Number(row.oldest_received_at),
+    };
   }
 
   async countByOrganization(organizationId: string): Promise<number> {
@@ -399,13 +513,15 @@ export class PrismaEventRepository implements EventRepository {
         source: string;
         total: bigint;
         failures: bigint;
+        businessFailures: bigint;
         avgLagMs: number | null;
         lastEventAt: bigint | null;
       }>
     >`
       SELECT source,
              COUNT(*)                                                       AS total,
-             COUNT(*) FILTER (WHERE outcome IN ('FAILURE', 'TIMEOUT'))      AS failures,
+             COUNT(*) FILTER (WHERE "processingStatus" = 'FAILED')          AS failures,
+             COUNT(*) FILTER (WHERE outcome IN ('FAILURE', 'TIMEOUT'))      AS "businessFailures",
              AVG(GREATEST("receivedAt" - "timestamp", 0))::float8           AS "avgLagMs",
              MAX("timestamp")                                               AS "lastEventAt"
       FROM events
@@ -419,6 +535,7 @@ export class PrismaEventRepository implements EventRepository {
       source: row.source,
       total: Number(row.total),
       failures: Number(row.failures),
+      businessFailures: Number(row.businessFailures),
       avgLagMs: row.avgLagMs ?? 0,
       lastEventAt: row.lastEventAt === null ? 0 : Number(row.lastEventAt),
     }));
@@ -449,6 +566,10 @@ function toEventRow(event: CanonicalEvent): Prisma.EventUncheckedCreateInput {
     schemaVersion: event.schemaVersion,
     processingStatus: PROCESSING_TO_DB[event.processingStatus] as never,
     idempotencyKey: event.idempotencyKey,
+    actorType: event.actorType ? (ACTOR_TYPE_TO_DB[event.actorType] as never) : null,
+    actorLogin: event.actorLogin ?? null,
+    aiAgentVendor: event.ai?.agentVendor ?? null,
+    aiAgentSessionId: event.ai?.agentSessionId ?? null,
   };
 }
 
@@ -474,6 +595,49 @@ function fromEventRow(row: EventRow): CanonicalEvent {
     schemaVersion: row.schemaVersion,
     processingStatus: PROCESSING_FROM_DB[row.processingStatus] ?? "pending",
     idempotencyKey: row.idempotencyKey,
+    actorType: row.actorType ? (ACTOR_TYPE_FROM_DB[row.actorType] ?? "unknown") : "unknown",
+    actorLogin: row.actorLogin,
+    ai: aiFromRow(row),
+  };
+}
+
+const ACTOR_TYPE_TO_DB = {
+  human: "HUMAN",
+  ai_agent: "AI_AGENT",
+  automation: "AUTOMATION",
+  unknown: "UNKNOWN",
+} as const satisfies Record<ActorType, string>;
+
+const ACTOR_TYPE_FROM_DB: Record<string, ActorType> = invert(ACTOR_TYPE_TO_DB);
+
+function aiFromRow(row: EventRow): CanonicalEvent["ai"] {
+  const metadata = (row.metadata ?? {}) as Record<string, unknown>;
+  const stored = asRecord(metadata.ai);
+  if (!row.aiAgentVendor && !row.aiAgentSessionId && stored === null) return null;
+  const rawRules = stored && Array.isArray(stored.detection_rules) ? stored.detection_rules : [];
+  const detectionRules: DetectionRuleHit[] = [];
+  for (const entry of rawRules) {
+    const rule = asRecord(entry);
+    if (!rule) continue;
+    const id = rule.id;
+    const confidence = rule.confidence;
+    const detail = rule.detail;
+    if (id !== "r1_bot_allowlist" && id !== "r2_co_authored_by" && id !== "r3_agent_session" && id !== "r4_manual_label") {
+      continue;
+    }
+    if (confidence !== "high" && confidence !== "medium" && confidence !== "low") continue;
+    if (typeof detail !== "string") continue;
+    detectionRules.push({ id, confidence, detail });
+  }
+  return {
+    actorIsAgent: row.actorType === "AI_AGENT",
+    agentVendor: row.aiAgentVendor,
+    agentName: row.aiAgentVendor,
+    agentSessionId: row.aiAgentSessionId,
+    sessionUrl: typeof stored?.session_url === "string" ? stored.session_url : null,
+    detectionRules,
+    confidence: typeof stored?.confidence === "number" ? stored.confidence : null,
+    initiatedBy: typeof stored?.initiated_by === "string" ? stored.initiated_by : null,
   };
 }
 
@@ -549,6 +713,14 @@ export class PrismaSignalRepository implements SignalRepository {
   async findById(organizationId: string, id: string): Promise<Signal | null> {
     const row = await this.prisma.signal.findFirst({
       where: { id, organizationId },
+      include: { evidence: true, hypotheses: true },
+    });
+    return row ? fromSignalRow(row) : null;
+  }
+
+  async findOpenByFingerprint(organizationId: string, fingerprint: string): Promise<Signal | null> {
+    const row = await this.prisma.signal.findFirst({
+      where: { organizationId, fingerprint, state: { not: "RESOLVED" as never } },
       include: { evidence: true, hypotheses: true },
     });
     return row ? fromSignalRow(row) : null;
@@ -4370,4 +4542,166 @@ function toMlRow(row: {
     summary: row.summary,
     createdAt: row.createdAt.getTime(),
   };
+}
+
+// ── AI change records ───────────────────────────────────────────────────────
+
+type AiChangeRow = Prisma.AiChangeRecordGetPayload<Record<string, never>>;
+
+@Injectable()
+export class PrismaAiChangeRepository implements AiChangeRepository {
+  constructor(private readonly prisma: PrismaService) {}
+
+  async upsert(record: AiChangeRecord): Promise<AiChangeRecord> {
+    const row = toAiChangeRow(record);
+    const saved = await this.prisma.aiChangeRecord.upsert({
+      where: { id: record.id },
+      create: row,
+      update: row,
+    });
+    return fromAiChangeRow(saved);
+  }
+
+  async findByPr(
+    organizationId: string,
+    source: string,
+    repository: string,
+    prNumber: number,
+  ): Promise<AiChangeRecord | null> {
+    const row = await this.prisma.aiChangeRecord.findUnique({
+      where: {
+        organizationId_source_repository_prNumber: { organizationId, source, repository, prNumber },
+      },
+    });
+    return row ? fromAiChangeRow(row) : null;
+  }
+
+  async findBySha(organizationId: string, sha: string): Promise<AiChangeRecord | null> {
+    const row = await this.prisma.aiChangeRecord.findFirst({
+      where: { organizationId, mergeCommitSha: sha },
+      orderBy: { updatedAt: "desc" },
+    });
+    return row ? fromAiChangeRow(row) : null;
+  }
+
+  async findById(organizationId: string, id: string): Promise<AiChangeRecord | null> {
+    const row = await this.prisma.aiChangeRecord.findFirst({ where: { id, organizationId } });
+    return row ? fromAiChangeRow(row) : null;
+  }
+
+  async list(query: AiChangeQuery): Promise<AiChangeRecord[]> {
+    const rows = await this.prisma.aiChangeRecord.findMany({
+      where: {
+        organizationId: query.organizationId,
+        ...(query.processId ? { processId: query.processId } : {}),
+        ...(query.repository ? { repository: query.repository } : {}),
+        ...(query.actorType ? { actorType: ACTOR_TYPE_TO_DB[query.actorType] as never } : {}),
+        ...(query.from !== undefined || query.to !== undefined
+          ? {
+              openedAt: {
+                ...(query.from !== undefined ? { gte: BigInt(query.from) } : {}),
+                ...(query.to !== undefined ? { lte: BigInt(query.to) } : {}),
+              },
+            }
+          : {}),
+      },
+      orderBy: [{ openedAt: "desc" }, { id: "desc" }],
+      take: Math.min(query.limit ?? 100, 200),
+    });
+    return rows.map(fromAiChangeRow);
+  }
+
+  async delete(organizationId: string, id: string): Promise<void> {
+    await this.prisma.aiChangeRecord.deleteMany({ where: { id, organizationId } });
+  }
+}
+
+function toAiChangeRow(record: AiChangeRecord): Prisma.AiChangeRecordUncheckedCreateInput {
+  return {
+    id: record.id,
+    organizationId: record.organizationId,
+    source: record.source,
+    repository: record.repository,
+    prNumber: record.prNumber,
+    actorType: ACTOR_TYPE_TO_DB[record.actorType] as never,
+    actorLogin: record.actorLogin,
+    aiAgentVendor: record.aiAgentVendor,
+    aiAgentSessionId: record.aiAgentSessionId,
+    baseRef: record.baseRef,
+    headSha: record.headSha,
+    mergeCommitSha: record.mergeCommitSha,
+    openedAt: record.openedAt === null ? null : BigInt(record.openedAt),
+    firstReviewAt: record.firstReviewAt === null ? null : BigInt(record.firstReviewAt),
+    firstHumanApprovalAt:
+      record.firstHumanApprovalAt === null ? null : BigInt(record.firstHumanApprovalAt),
+    humanReviewCount: record.humanReviewCount,
+    mergedAt: record.mergedAt === null ? null : BigInt(record.mergedAt),
+    mergedBy: record.mergedBy,
+    deployedAt: record.deployedAt === null ? null : BigInt(record.deployedAt),
+    deployOutcome: record.deployOutcome,
+    revertedAt: record.revertedAt === null ? null : BigInt(record.revertedAt),
+    revertOfId: record.revertOfId,
+    linkedSignalIds: record.linkedSignalIds,
+    additions: record.additions,
+    deletions: record.deletions,
+    changedFiles: record.changedFiles,
+    changedFilePaths: record.changedFilePaths,
+    followUpFixes: record.followUpFixes as unknown as Prisma.InputJsonValue,
+    processId: record.processId,
+    reviewEventsSubscribed: record.reviewEventsSubscribed,
+    title: record.title,
+    htmlUrl: record.htmlUrl,
+  };
+}
+
+function fromAiChangeRow(row: AiChangeRow): AiChangeRecord {
+  return {
+    id: row.id,
+    organizationId: row.organizationId,
+    source: row.source,
+    repository: row.repository,
+    prNumber: row.prNumber,
+    actorType: ACTOR_TYPE_FROM_DB[row.actorType] ?? "unknown",
+    actorLogin: row.actorLogin,
+    aiAgentVendor: row.aiAgentVendor,
+    aiAgentSessionId: row.aiAgentSessionId,
+    baseRef: row.baseRef,
+    headSha: row.headSha,
+    mergeCommitSha: row.mergeCommitSha,
+    openedAt: row.openedAt === null ? null : Number(row.openedAt),
+    firstReviewAt: row.firstReviewAt === null ? null : Number(row.firstReviewAt),
+    firstHumanApprovalAt:
+      row.firstHumanApprovalAt === null ? null : Number(row.firstHumanApprovalAt),
+    humanReviewCount: row.humanReviewCount,
+    mergedAt: row.mergedAt === null ? null : Number(row.mergedAt),
+    mergedBy: row.mergedBy,
+    deployedAt: row.deployedAt === null ? null : Number(row.deployedAt),
+    deployOutcome: row.deployOutcome,
+    revertedAt: row.revertedAt === null ? null : Number(row.revertedAt),
+    revertOfId: row.revertOfId,
+    linkedSignalIds: row.linkedSignalIds,
+    additions: row.additions,
+    deletions: row.deletions,
+    changedFiles: row.changedFiles,
+    changedFilePaths: row.changedFilePaths,
+    followUpFixes: parseFollowUps(row.followUpFixes),
+    processId: row.processId,
+    reviewEventsSubscribed: row.reviewEventsSubscribed,
+    title: row.title,
+    htmlUrl: row.htmlUrl,
+    createdAt: row.createdAt.getTime(),
+    updatedAt: row.updatedAt.getTime(),
+  };
+}
+
+function parseFollowUps(value: Prisma.JsonValue): FollowUpFix[] {
+  if (!Array.isArray(value)) return [];
+  const fixes: FollowUpFix[] = [];
+  for (const entry of value) {
+    const record = asRecord(entry);
+    if (!record) continue;
+    if (typeof record.at !== "number" || typeof record.sha !== "string") continue;
+    fixes.push({ at: record.at, sha: record.sha });
+  }
+  return fixes;
 }

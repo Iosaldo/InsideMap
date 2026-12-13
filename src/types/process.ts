@@ -77,6 +77,18 @@ export interface ProcessNodeData extends Record<string, unknown> {
   /** Nodes that hand off to a system outside the org boundary. */
   external?: boolean;
   signalCount: number;
+  /** Vendor slug when this node was derived from a source, e.g. "github". */
+  source?: string;
+  /** GitHub branch or tag this node is about. */
+  ref?: string | null;
+  refType?: string | null;
+  /** Distinct icon/label for branch lifecycle events. */
+  refEvent?: "create" | "delete";
+  repository?: string | null;
+  /** True when this step has AI-authored changes in the current window. */
+  ai?: boolean;
+  /** True when an AI PR reached this step without a human approval. */
+  aiUnreviewed?: boolean;
 }
 
 export interface ProcessEdgeData extends Record<string, unknown> {
@@ -85,10 +97,14 @@ export interface ProcessEdgeData extends Record<string, unknown> {
   status?: HealthStatus;
   /** Fraction of items that take this branch, for conditional splits. */
   branchShare?: number | null;
+  /** True when this edge is an AI PR that merged without human review. */
+  aiUnreviewed?: boolean;
 }
 
 export interface ProcessGraph {
   processId: string;
+  /** Distinct GitHub branch/tag names observed on this process. */
+  branches?: string[];
   nodes: Array<{
     id: string;
     position: { x: number; y: number };

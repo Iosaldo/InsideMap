@@ -6,6 +6,7 @@ import { Section, SectionIntro, ctaClass } from "@/components/landing/section";
 import { Button } from "@/components/ui/button";
 import {
   PLAN_CATALOGUE,
+  PRICE_TAX_NOTE,
   isExternalHref,
   planCtaHref,
   type PlanCatalogueEntry,
@@ -30,7 +31,8 @@ export function Pricing() {
         ))}
       </div>
 
-      <p className="mt-8 text-center text-sm text-muted-foreground">
+      <p className="mt-8 text-center text-sm text-muted-foreground">{PRICE_TAX_NOTE}</p>
+      <p className="mt-3 text-center text-sm text-muted-foreground">
         <Link href="/pricing" className="underline-offset-4 hover:underline">
           Full comparison
         </Link>
@@ -53,8 +55,12 @@ function PlanCard({ plan }: { plan: PlanCatalogueEntry }) {
           </span>
         )}
       </div>
-      <p className="mt-3 text-2xl font-semibold tracking-[-0.02em]">{plan.monthlyLabel}</p>
-      {plan.yearlyLabel && <p className="mt-1 text-2xs text-muted-foreground">{plan.yearlyLabel}</p>}
+      <p className="mt-3 text-2xl font-semibold tracking-[-0.02em]">
+        {plan.monthlyLabel}
+        {plan.id !== "enterprise" && plan.id !== "free" && (
+          <span className="text-sm font-normal text-muted-foreground"> / month</span>
+        )}
+      </p>
       <p className="mt-2.5 text-sm leading-relaxed text-muted-foreground">{plan.blurb}</p>
 
       <ul className="mt-6 flex flex-1 flex-col gap-2.5">

@@ -284,6 +284,11 @@ function IntegrationCard({
             {formatPercent(integration.errorRatePct, { decimals: 1 })}
           </span>
         </DefinitionRow>
+        <DefinitionRow label="Business failures · 24h" align="stack">
+          <span data-numeric className="text-xs">
+            {formatNumber(integration.businessFailures24h, { compact: true })}
+          </span>
+        </DefinitionRow>
         <DefinitionRow label="Ingest lag" align="stack">
           <InfoTooltip content="Delay between an event happening in the source system and it being available in InsideMap.">
             <span data-numeric className={cn("cursor-help text-xs", lagging && "text-warn")}>

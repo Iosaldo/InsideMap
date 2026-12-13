@@ -5,7 +5,13 @@ import { DETECTION_WINDOW_EVENT_LIMIT } from "../../ports";
 import { SEVERITY_RANK } from "../../domain/shared/vocabulary";
 import type { Organization, Plan } from "../../domain/accounts/account";
 import type { Baseline, BaselineMetric } from "../../domain/detection/baseline";
-import type { CanonicalEvent, ProcessingStatus } from "../../domain/events/canonical-event";
+import {
+  isFailureOutcome,
+  isProcessingFailure,
+  type CanonicalEvent,
+  type ProcessingStatus,
+} from "../../domain/events/canonical-event";
+import { scopeKeyFor } from "../../domain/processes/correlation";
 import type { Signal, SignalFilters } from "../../domain/signals/signal";
 import type {
   AccountCreation,
@@ -82,9 +88,13 @@ import type {
   EventRepository,
   EventStream,
   EventWriteResult,
+  AiChangeQuery,
+  AiChangeRepository,
   SignalRepository,
+  StalePendingEvent,
   StreamMessage,
 } from "../../ports";
+import type { AiChangeRecord } from "../../domain/ai-changes/ai-change";
 
 /**
  * In-memory adapters.
@@ -157,6 +167,10 @@ export class MemoryEventRepository implements EventRepository {
         if (query.to !== undefined && event.timestamp > query.to) return false;
         if (query.processId !== undefined && event.processId !== query.processId) return false;
         if (query.sources?.length && !query.sources.includes(event.source)) return false;
+        if (query.refs?.length) {
+          const ref = event.metadata["ref"];
+          if (typeof ref !== "string" || !query.refs.includes(ref)) return false;
+        }
         return true;
       })
       // Newest first, with id as a deterministic tiebreak so events sharing a
@@ -191,6 +205,43 @@ export class MemoryEventRepository implements EventRepository {
     const event = this.byId.get(id);
     if (!event || event.organizationId !== organizationId) return;
     this.byId.set(id, { ...event, processingStatus: status });
+  }
+
+  async claimForProcessing(
+    organizationId: string,
+    id: string,
+    from: readonly ProcessingStatus[],
+  ): Promise<boolean> {
+    const event = this.byId.get(id);
+    if (!event || event.organizationId !== organizationId) return false;
+    if (!from.includes(event.processingStatus)) return false;
+    this.byId.set(id, { ...event, processingStatus: "processing" });
+    return true;
+  }
+
+  async listStalePending(beforeMs: number, limit: number): Promise<StalePendingEvent[]> {
+    return [...this.byId.values()]
+      .filter((event) => event.processingStatus === "pending" && event.receivedAt < beforeMs)
+      .sort((a, b) => a.receivedAt - b.receivedAt || (a.id < b.id ? -1 : 1))
+      .slice(0, limit)
+      .map((event) => ({
+        organizationId: event.organizationId,
+        eventId: event.id,
+        scopeKey: scopeKeyFor(event),
+      }));
+  }
+
+  async pendingBacklog(): Promise<{ pendingCount: number; oldestReceivedAt: number | null }> {
+    let pendingCount = 0;
+    let oldestReceivedAt: number | null = null;
+    for (const event of this.byId.values()) {
+      if (event.processingStatus !== "pending") continue;
+      pendingCount += 1;
+      if (oldestReceivedAt === null || event.receivedAt < oldestReceivedAt) {
+        oldestReceivedAt = event.receivedAt;
+      }
+    }
+    return { pendingCount, oldestReceivedAt };
   }
 
   async countByOrganization(organizationId: string): Promise<number> {
@@ -254,7 +305,10 @@ export class MemoryEventRepository implements EventRepository {
     from: number,
     to: number,
   ): Promise<DeliveryStatsBySource[]> {
-    const stats = new Map<string, { total: number; failures: number; lagSumMs: number; lastEventAt: number }>();
+    const stats = new Map<
+      string,
+      { total: number; failures: number; businessFailures: number; lagSumMs: number; lastEventAt: number }
+    >();
 
     for (const event of this.byId.values()) {
       if (event.organizationId !== organizationId) continue;
@@ -263,12 +317,14 @@ export class MemoryEventRepository implements EventRepository {
       const current = stats.get(event.source) ?? {
         total: 0,
         failures: 0,
+        businessFailures: 0,
         lagSumMs: 0,
         lastEventAt: 0,
       };
 
       current.total += 1;
-      if (event.outcome === "failure" || event.outcome === "timeout") current.failures += 1;
+      if (isProcessingFailure(event.processingStatus)) current.failures += 1;
+      if (isFailureOutcome(event.outcome)) current.businessFailures += 1;
       current.lagSumMs += Math.max(0, event.receivedAt - event.timestamp);
       current.lastEventAt = Math.max(current.lastEventAt, event.timestamp);
 
@@ -279,6 +335,7 @@ export class MemoryEventRepository implements EventRepository {
       source,
       total: value.total,
       failures: value.failures,
+      businessFailures: value.businessFailures,
       avgLagMs: value.total === 0 ? 0 : value.lagSumMs / value.total,
       lastEventAt: value.lastEventAt,
     }));
@@ -328,6 +385,14 @@ export class MemorySignalRepository implements SignalRepository {
         signal.state !== "resolved" &&
         signal.fingerprint.endsWith(`:${scopeKey}`),
     );
+  }
+
+  async findOpenByFingerprint(organizationId: string, fingerprint: string): Promise<Signal | null> {
+    const id = this.byFingerprint.get(`${organizationId}|${fingerprint}`);
+    if (!id) return null;
+    const signal = this.byId.get(id);
+    if (!signal || signal.organizationId !== organizationId || signal.state === "resolved") return null;
+    return signal;
   }
 
   async list(
@@ -467,6 +532,13 @@ interface QueuedMessage {
  * queue double that delivered exactly once would let at-least-once bugs — the
  * ones that make idempotency matter — pass the test suite untouched.
  */
+function eventIdFromPayload(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  if (!("eventId" in payload)) return null;
+  const eventId = (payload as { eventId: unknown }).eventId;
+  return typeof eventId === "string" && eventId.length > 0 ? eventId : null;
+}
+
 @Injectable()
 export class MemoryEventStream implements EventStream {
   private readonly queue: QueuedMessage[] = [];
@@ -549,6 +621,33 @@ export class MemoryEventStream implements EventStream {
 
   async deadLetterDepth(): Promise<number> {
     return this.dead.length;
+  }
+
+  async reclaimStale(count: number): Promise<number> {
+    const now = Date.now();
+    let released = 0;
+    for (const message of this.queue) {
+      if (released >= count) break;
+      if (message.claimedAt === null) continue;
+      if (now - message.claimedAt < this.visibilityTimeoutMs) continue;
+      message.claimedAt = null;
+      released += 1;
+    }
+    return released;
+  }
+
+  async pendingCount(): Promise<number> {
+    return this.queue.filter((message) => message.claimedAt !== null).length;
+  }
+
+  async queuedEventIds(limit: number): Promise<Set<string>> {
+    const ids = new Set<string>();
+    for (const message of this.queue) {
+      if (ids.size >= limit) break;
+      const eventId = eventIdFromPayload(message.payload);
+      if (eventId) ids.add(eventId);
+    }
+    return ids;
   }
 
   /** Test and diagnostic access to what was discarded and why. */
@@ -2550,5 +2649,70 @@ export class MemoryMlPredictionRepository {
       })
       .sort((a, b) => b.computedAt - a.computedAt)
       .slice(0, query.limit);
+  }
+}
+
+@Injectable()
+export class MemoryAiChangeRepository implements AiChangeRepository {
+  private readonly byId = new Map<string, AiChangeRecord>();
+
+  async upsert(record: AiChangeRecord): Promise<AiChangeRecord> {
+    this.byId.set(record.id, { ...record });
+    return { ...record };
+  }
+
+  async findByPr(
+    organizationId: string,
+    source: string,
+    repository: string,
+    prNumber: number,
+  ): Promise<AiChangeRecord | null> {
+    return (
+      [...this.byId.values()].find(
+        (row) =>
+          row.organizationId === organizationId &&
+          row.source === source &&
+          row.repository === repository &&
+          row.prNumber === prNumber,
+      ) ?? null
+    );
+  }
+
+  async findBySha(organizationId: string, sha: string): Promise<AiChangeRecord | null> {
+    return (
+      [...this.byId.values()].find(
+        (row) => row.organizationId === organizationId && row.mergeCommitSha === sha,
+      ) ?? null
+    );
+  }
+
+  async findById(organizationId: string, id: string): Promise<AiChangeRecord | null> {
+    const row = this.byId.get(id);
+    if (!row || row.organizationId !== organizationId) return null;
+    return row;
+  }
+
+  async list(query: AiChangeQuery): Promise<AiChangeRecord[]> {
+    return [...this.byId.values()]
+      .filter((row) => {
+        if (row.organizationId !== query.organizationId) return false;
+        if (query.processId && row.processId !== query.processId) return false;
+        if (query.repository && row.repository !== query.repository) return false;
+        if (query.actorType && row.actorType !== query.actorType) return false;
+        if (query.from !== undefined && (row.openedAt === null || row.openedAt < query.from)) {
+          return false;
+        }
+        if (query.to !== undefined && (row.openedAt === null || row.openedAt > query.to)) {
+          return false;
+        }
+        return true;
+      })
+      .sort((a, b) => (b.openedAt ?? 0) - (a.openedAt ?? 0))
+      .slice(0, query.limit ?? 100);
+  }
+
+  async delete(organizationId: string, id: string): Promise<void> {
+    const row = this.byId.get(id);
+    if (row && row.organizationId === organizationId) this.byId.delete(id);
   }
 }

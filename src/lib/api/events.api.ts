@@ -24,6 +24,7 @@ export function listEvents(
     to: query.to,
     sources: query.sources,
     processId: query.processIds?.[0],
+    ref: query.refs,
     limit: pageSize,
   });
 
@@ -80,6 +81,7 @@ export function listEventFacets() {
   return listEvents({ pageSize: 200 }).then(({ data: { items } }) => ({
     types: [...new Set(items.map((event) => event.type))],
     sources: [...new Set(items.map((event) => event.source))],
+    refs: [...new Set(items.flatMap((event) => (event.ref ? [event.ref] : [])))].sort(),
   }));
 }
 
@@ -95,6 +97,27 @@ interface CanonicalEvent {
   correlationId: string | null;
   message: string;
   payload: Record<string, unknown>;
+  metadata?: Record<string, unknown>;
+  actorType?: OperationalEvent["actorType"];
+  actorLogin?: string | null;
+  ai?: OperationalEvent["ai"];
+}
+
+export function refFromMetadata(
+  metadata: Record<string, unknown> | undefined,
+): Pick<OperationalEvent, "ref" | "refType" | "baseRef" | "defaultBranch"> {
+  if (!metadata) return {};
+  const ref = typeof metadata.ref === "string" ? metadata.ref : undefined;
+  const refType = metadata.refType === "tag" || metadata.refType === "branch" ? metadata.refType : undefined;
+  const baseRef = typeof metadata.baseRef === "string" ? metadata.baseRef : undefined;
+  const defaultBranch = typeof metadata.defaultBranch === "string" ? metadata.defaultBranch : undefined;
+  return { ref, refType, baseRef, defaultBranch };
+}
+
+export function gitHubRefEvent(eventType: string): "create" | "delete" | null {
+  if (eventType === "create" || eventType.startsWith("create.")) return "create";
+  if (eventType === "delete" || eventType.startsWith("delete.")) return "delete";
+  return null;
 }
 
 function toOperationalEvent(event: CanonicalEvent): OperationalEvent {
@@ -109,8 +132,13 @@ function toOperationalEvent(event: CanonicalEvent): OperationalEvent {
     severity: event.severity,
     durationMs: event.durationMs ?? 0,
     correlationId: event.correlationId ?? "",
+    actor: event.actorLogin ?? undefined,
+    actorType: event.actorType ?? "unknown",
+    actorLogin: event.actorLogin ?? null,
+    ai: event.ai ?? null,
     message: event.message,
     payload: event.payload,
+    ...refFromMetadata(event.metadata),
     relatedEventIds: [],
     signalIds: [],
     dependencies: [],

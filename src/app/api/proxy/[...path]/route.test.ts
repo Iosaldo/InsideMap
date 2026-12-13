@@ -23,6 +23,7 @@ vi.mock("@/lib/auth/cookies", () => ({
 }));
 
 const { GET, POST, DELETE } = await import("./route");
+const { clearSessionCookies } = await import("@/lib/auth/cookies");
 
 const fetchMock = vi.fn();
 
@@ -210,6 +211,21 @@ describe("refresh", () => {
     const response = await call(GET, "signals");
 
     expect(response.status).toBe(401);
+    expect(clearSessionCookies).toHaveBeenCalled();
+  });
+
+  it("does not clear the session when the API is unreachable during refresh", async () => {
+    readSessionCookies.mockResolvedValue({
+      accessToken: undefined,
+      refreshToken: `down-${Math.random()}`,
+    });
+    fetchMock.mockRejectedValue(new Error("ECONNREFUSED"));
+
+    const response = await call(GET, "signals");
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toMatchObject({ error: { code: "api_unreachable" } });
+    expect(clearSessionCookies).not.toHaveBeenCalled();
   });
 });
 

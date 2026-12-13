@@ -5,6 +5,7 @@ import type { AppConfigService } from "../../config/config.service";
 import type { TenantContext } from "../auth/tenant-context";
 import { AiService } from "./ai.service";
 import type { AiToolsService } from "./ai.tools";
+import { DeterministicResponder } from "./deterministic/deterministic.responder";
 import type { ChatCompletionResult, LlmClient, StreamingChunk, ToolDefinition } from "./llm.client";
 
 /**
@@ -24,8 +25,14 @@ const TENANT: TenantContext = {
   scopes: ["signals:read", "processes:read", "events:read"],
 };
 
-function makeConfig(maxIterations = 4): AppConfigService {
-  return { get: (key: string) => (key === "LLM_MAX_TOOL_ITERATIONS" ? maxIterations : undefined) } as unknown as AppConfigService;
+function makeConfig(maxIterations = 4, fallback = false): AppConfigService {
+  return {
+    get: (key: string) => {
+      if (key === "LLM_MAX_TOOL_ITERATIONS") return maxIterations;
+      if (key === "AI_DETERMINISTIC_FALLBACK") return fallback;
+      return undefined;
+    },
+  } as unknown as AppConfigService;
 }
 
 function toolDefinition(name: string): ToolDefinition {
@@ -197,5 +204,209 @@ describe("AiService — health", () => {
     expect(health.enabled).toBe(true);
     expect(health.available).toBe(true);
     expect(health.tools).toEqual(["listSignals", "getOperationalHealth"]);
+    expect(health.deterministicFallback).toBe(false);
+  });
+
+  it("reports deterministicFallback when the flag is on and the responder is wired", async () => {
+    const llm = {
+      isEnabled: () => false,
+      probe: () => Promise.resolve({ available: false, model: "qwen", baseUrl: "x", detail: "LLM_ENABLED is false" }),
+    } as unknown as LlmClient;
+    const tools = { definitions: () => [] } as unknown as AiToolsService;
+    const responder = new DeterministicResponder(tools);
+    const service = new AiService(llm, tools, makeConfig(4, true), responder);
+    const health = await service.health();
+    expect(health.deterministicFallback).toBe(true);
+    expect(health.enabled).toBe(false);
+    expect(health.available).toBe(false);
+  });
+});
+
+describe("AiService — deterministic fallback", () => {
+  function healthTools(): { tools: AiToolsService; execute: ReturnType<typeof vi.fn> } {
+    const execute = vi.fn().mockResolvedValue({
+      content: JSON.stringify({
+        score: null,
+        status: "unknown",
+        statusLabel: "not enough data",
+        unknownReason: "no_events_observed",
+      }),
+      summary: "health=unknown score=unknown",
+    });
+    const tools = {
+      definitions: () => [toolDefinition("getOperationalHealth")],
+      execute,
+    } as unknown as AiToolsService;
+    return { tools, execute };
+  }
+
+  it("does not change the disabled-LLM path when the flag is off", async () => {
+    const llm = { isEnabled: () => false, chat: vi.fn(), stream: vi.fn() } as unknown as LlmClient;
+    const { tools, execute } = healthTools();
+    const responder = new DeterministicResponder(tools);
+    const service = new AiService(llm, tools, makeConfig(4, false), responder);
+
+    const events = await collect(
+      service.runTurn({ tenant: TENANT, messages: [{ role: "user", content: "Como está a saúde operacional?" }] }),
+    );
+
+    expect(events).toEqual([
+      { type: "error", code: "ai_disabled", message: expect.any(String) },
+    ]);
+    expect(execute).not.toHaveBeenCalled();
+    expect(llm.chat).not.toHaveBeenCalled();
+  });
+
+  it("answers through DeterministicResponder when the flag is on and the LLM is disabled", async () => {
+    const llm = { isEnabled: () => false, chat: vi.fn(), stream: vi.fn() } as unknown as LlmClient;
+    const { tools, execute } = healthTools();
+    const responder = new DeterministicResponder(tools);
+    const service = new AiService(llm, tools, makeConfig(4, true), responder);
+
+    const events = await collect(
+      service.runTurn({ tenant: TENANT, messages: [{ role: "user", content: "Como está a saúde operacional?" }] }),
+    );
+
+    expect(llm.chat).not.toHaveBeenCalled();
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute.mock.calls[0]![2].tenant.organizationId).toBe("org_test");
+
+    const status = events.filter((event): event is { type: "status"; provider?: string; degraded?: boolean } =>
+      (event as { type: string }).type === "status",
+    );
+    expect(status.every((event) => event.provider === "deterministic" && event.degraded === true)).toBe(true);
+
+    const text = events
+      .filter((event): event is { type: "token"; token: string } => (event as { type: string }).type === "token")
+      .map((event) => event.token)
+      .join("");
+    expect(text).toMatch(/desconhecida/i);
+    expect(text).not.toMatch(/pontuação 0/i);
+
+    const done = events.find((event) => (event as { type: string }).type === "done") as
+      | { type: "done"; provider?: string; degraded?: boolean }
+      | undefined;
+    expect(done).toMatchObject({ type: "done", provider: "deterministic", degraded: true });
+  });
+
+  it("falls back on a timeout or 5xx at the start of a turn, but not on HTTP 400", async () => {
+    const timeoutLlm = {
+      isEnabled: () => true,
+      chat: vi.fn().mockRejectedValue(AppError.dependencyUnavailable("LLM runtime did not respond within 50 ms (http://x)")),
+      stream: vi.fn(),
+    } as unknown as LlmClient;
+    const { tools, execute } = healthTools();
+    const responder = new DeterministicResponder(tools);
+
+    const timeoutEvents = await collect(
+      new AiService(timeoutLlm, tools, makeConfig(4, true), responder).runTurn({
+        tenant: TENANT,
+        messages: [{ role: "user", content: "Como está a saúde operacional?" }],
+      }),
+    );
+    expect(timeoutEvents.some((event) => (event as { type: string }).type === "token")).toBe(true);
+    expect(timeoutEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "done", provider: "deterministic", degraded: true }),
+      ]),
+    );
+
+    execute.mockClear();
+    const serverErrorLlm = {
+      isEnabled: () => true,
+      chat: vi.fn().mockRejectedValue(AppError.dependencyUnavailable("LLM runtime returned HTTP 503: no vram")),
+      stream: vi.fn(),
+    } as unknown as LlmClient;
+    const fiveXxEvents = await collect(
+      new AiService(serverErrorLlm, tools, makeConfig(4, true), responder).runTurn({
+        tenant: TENANT,
+        messages: [{ role: "user", content: "Como está a saúde operacional?" }],
+      }),
+    );
+    expect(fiveXxEvents).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "done", provider: "deterministic", degraded: true }),
+      ]),
+    );
+
+    execute.mockClear();
+    const validationLlm = {
+      isEnabled: () => true,
+      chat: vi.fn().mockRejectedValue(AppError.dependencyUnavailable("LLM runtime returned HTTP 400: invalid request")),
+      stream: vi.fn(),
+    } as unknown as LlmClient;
+    const validationEvents = await collect(
+      new AiService(validationLlm, tools, makeConfig(4, true), responder).runTurn({
+        tenant: TENANT,
+        messages: [{ role: "user", content: "Como está a saúde operacional?" }],
+      }),
+    );
+    expect(execute).not.toHaveBeenCalled();
+    expect(validationEvents.some((event) => (event as { type: string }).type === "error")).toBe(true);
+    expect(validationEvents.some((event) => (event as { provider?: string }).provider === "deterministic")).toBe(
+      false,
+    );
+  });
+
+  it("never switches to deterministic mid-turn after the first LLM call succeeded", async () => {
+    const chat = vi
+      .fn()
+      .mockResolvedValueOnce({
+        message: {
+          role: "assistant",
+          content: null,
+          tool_calls: [{ id: "c", type: "function", function: { name: "listSignals", arguments: "{}" } }],
+        },
+        finishReason: "tool_calls",
+      } satisfies ChatCompletionResult)
+      .mockRejectedValueOnce(AppError.dependencyUnavailable("LLM runtime returned HTTP 500: later"));
+    const llm = {
+      isEnabled: () => true,
+      chat,
+      stream: vi.fn(),
+    } as unknown as LlmClient;
+    const execute = vi.fn().mockResolvedValue({ content: "{}", summary: "ok" });
+    const tools = {
+      definitions: () => [toolDefinition("listSignals"), toolDefinition("getOperationalHealth")],
+      execute,
+    } as unknown as AiToolsService;
+    const service = new AiService(llm, tools, makeConfig(4, true), new DeterministicResponder(tools));
+
+    const events = await collect(
+      service.runTurn({ tenant: TENANT, messages: [{ role: "user", content: "quantos sinais?" }] }),
+    );
+
+    expect(chat).toHaveBeenCalledTimes(2);
+    expect(events).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: "tool", name: "listSignals" }),
+        expect.objectContaining({ type: "error", code: "dependency_unavailable" }),
+      ]),
+    );
+    expect(events.some((event) => (event as { provider?: string }).provider === "deterministic")).toBe(false);
+  });
+
+  it("keeps the LLM path when the flag is on and the runtime answers", async () => {
+    const chat = vi.fn().mockResolvedValue({
+      message: { role: "assistant", content: "Dois sinais." },
+      finishReason: "stop",
+    } satisfies ChatCompletionResult);
+    const stream = async function* (): AsyncGenerator<StreamingChunk, void, void> {
+      yield { type: "token", token: "Dois sinais." };
+      yield { type: "done", finishReason: "stop" };
+    };
+    const llm = { isEnabled: () => true, chat, stream } as unknown as LlmClient;
+    const tools = { definitions: () => [], execute: vi.fn() } as unknown as AiToolsService;
+    const service = new AiService(llm, tools, makeConfig(4, true), new DeterministicResponder(tools));
+
+    const events = await collect(
+      service.runTurn({ tenant: TENANT, messages: [{ role: "user", content: "quantos sinais?" }] }),
+    );
+    const text = events
+      .filter((event): event is { type: "token"; token: string } => (event as { type: string }).type === "token")
+      .map((event) => event.token)
+      .join("");
+    expect(text).toBe("Dois sinais.");
+    expect(events.some((event) => (event as { degraded?: boolean }).degraded === true)).toBe(false);
   });
 });

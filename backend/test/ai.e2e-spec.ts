@@ -47,6 +47,7 @@ describe("GET /ai/health", () => {
         "listRecentEvents",
       ]),
     );
+    expect(response.body.data.deterministicFallback).toBe(false);
   });
 
   it("requires authentication", async () => {
@@ -83,5 +84,67 @@ describe("POST /ai/chat", () => {
       .send({ messages: [{ role: "user", content: "hi" }] });
 
     expect(response.status).toBe(401);
+  });
+});
+
+describe("AI deterministic fallback (flag on, LLM still disabled)", () => {
+  let fallbackHarness: Harness;
+
+  beforeEach(async () => {
+    fallbackHarness = await createHarness({
+      scopes: ["signals:read", "processes:read", "events:read"],
+      env: { AI_DETERMINISTIC_FALLBACK: "true" },
+    });
+  });
+
+  afterEach(async () => {
+    await fallbackHarness.close();
+  });
+
+  it("reports deterministicFallback on /ai/health without enabling the LLM", async () => {
+    const response = await request(fallbackHarness.app.getHttpServer())
+      .get(`${BASE}/ai/health`)
+      .set("X-API-Key", fallbackHarness.apiKey);
+
+    expect(response.status).toBe(200);
+    expect(response.body.data.enabled).toBe(false);
+    expect(response.body.data.available).toBe(false);
+    expect(response.body.data.deterministicFallback).toBe(true);
+  });
+
+  it("streams a deterministic menu for an unrecognised question instead of 503", async () => {
+    const response = await request(fallbackHarness.app.getHttpServer())
+      .post(`${BASE}/ai/chat`)
+      .set("X-API-Key", fallbackHarness.apiKey)
+      .send({ messages: [{ role: "user", content: "Conta-me uma piada" }] });
+
+    expect(response.status).toBe(200);
+    expect(response.headers["content-type"]).toMatch(/text\/event-stream/);
+    expect(response.text).toContain('"provider":"deterministic"');
+    expect(response.text).toContain('"degraded":true');
+    expect(response.text).toContain("Não reconheci este pedido");
+    expect(response.text).toContain("risco e SLA");
+  });
+
+  it("still rejects an invalid payload with 400 — fallback is not a validator bypass", async () => {
+    const response = await request(fallbackHarness.app.getHttpServer())
+      .post(`${BASE}/ai/chat`)
+      .set("X-API-Key", fallbackHarness.apiKey)
+      .send({ messages: [] });
+
+    expect(response.status).toBe(400);
+    expect(response.body.error.code).toBe("validation_failed");
+  });
+
+  it("answers saúde without rendering a missing score as 0", async () => {
+    const response = await request(fallbackHarness.app.getHttpServer())
+      .post(`${BASE}/ai/chat`)
+      .set("X-API-Key", fallbackHarness.apiKey)
+      .send({ messages: [{ role: "user", content: "Como está a saúde operacional?" }] });
+
+    expect(response.status).toBe(200);
+    expect(response.text).toContain('"provider":"deterministic"');
+    expect(response.text).toMatch(/desconhecid/i);
+    expect(response.text).not.toMatch(/pontuação 0/i);
   });
 });

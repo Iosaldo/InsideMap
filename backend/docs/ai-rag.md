@@ -186,6 +186,10 @@ estendido com três regras adicionais:
    encontrou nada na base de conhecimento — não cai de volta para o
    conhecimento geral do modelo.
 
+Se o runtime de embeddings estiver indisponível, `searchKnowledgeBase`
+repete a pesquisa **só lexical** (`retrieval: "lexical"`) em vez de inventar
+texto de SOP. O modo determinístico da Katta usa o mesmo caminho.
+
 Exemplo de fluxo (SSE do `/ai/chat`):
 
 ```

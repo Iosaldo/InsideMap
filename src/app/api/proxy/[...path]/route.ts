@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 
 import { clearSessionCookies, setSessionCookies } from "@/lib/auth/cookies";
+import { rotateRefreshToken, type RefreshedSession } from "@/lib/auth/rotate-session";
 import { API_URL, readSessionCookies } from "@/lib/auth/server";
 
 /**
@@ -97,16 +98,18 @@ async function handle(request: NextRequest, params: Promise<{ path: string[] }>)
   // first — go straight to refreshing rather than spending a round trip on a
   // request that is certain to be rejected.
   if (!token && refreshToken) {
-    rotated = await refreshSession(refreshToken);
-    if (!rotated) return expired();
+    const rotation = await rotateRefreshToken(API_URL, refreshToken);
+    if (!rotation.ok) return rotation.reason === "unreachable" ? unreachable() : expired();
+    rotated = rotation.session;
     token = rotated.accessToken;
   }
 
   let upstream = await forward(request, target, publicPath ? undefined : token, body);
 
   if (upstream.status === 401 && refreshToken && !rotated) {
-    rotated = await refreshSession(refreshToken);
-    if (!rotated) return expired();
+    const rotation = await rotateRefreshToken(API_URL, refreshToken);
+    if (!rotation.ok) return rotation.reason === "unreachable" ? unreachable() : expired();
+    rotated = rotation.session;
 
     // One retry only. A second 401 after a successful refresh is the API
     // refusing the request on its merits, not a stale token.
@@ -227,95 +230,6 @@ async function forward(
   );
 }
 
-interface RefreshedSession {
-  accessToken: string;
-  refreshToken: string;
-  expiresIn: number;
-}
-
-/**
- * Rotations this process has performed, keyed by the token that was spent.
- *
- * Refresh tokens rotate, and the API treats a second presentation of a spent
- * token as theft: it revokes every session the account holds. A console screen
- * fires several requests at once and *all of them carry the same cookie* — the
- * browser only learns the new one when a response sets it. So an access token
- * expiring between two paints means several requests arrive holding the same
- * refresh token, and without this map the second one to reach the API would log
- * the person out of everything. That is not hypothetical: it is what happened
- * the first time this was tested with eight parallel requests.
- *
- * Sharing the promise covers requests that overlap. Keeping the result for a
- * short grace period after it settles covers the ones that arrive a moment
- * later still holding the old cookie — the more common case, and the one an
- * in-flight-only map misses entirely.
- *
- * What this does not cover: a second server instance, which has its own map.
- * The API now keeps a short reuse-grace window on rotation so two instances
- * that spend the same cookie get the same successor. This map is only a
- * same-instance optimisation on top of that.
- */
-const RETENTION_MS = 60_000;
-
-/** Bounds memory if many sessions rotate at once. */
-const MAX_TRACKED_ROTATIONS = 1_000;
-
-interface Rotation {
-  result: Promise<RefreshedSession | null>;
-  /** When this entry stops being served and the token must be spent again. */
-  expiresAt: number;
-}
-
-const rotations = new Map<string, Rotation>();
-
-function refreshSession(refreshToken: string): Promise<RefreshedSession | null> {
-  const now = Date.now();
-  const existing = rotations.get(refreshToken);
-  if (existing && existing.expiresAt > now) return existing.result;
-
-  const result = (async (): Promise<RefreshedSession | null> => {
-    try {
-      const response = await fetch(`${API_URL}/auth/refresh`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ refreshToken }),
-        cache: "no-store",
-      });
-
-      if (!response.ok) {
-        // A rejected token will be rejected again; forget it now so a later
-        // attempt with a genuinely new token is not served this failure.
-        rotations.delete(refreshToken);
-        return null;
-      }
-
-      const { data } = (await response.json()) as { data: RefreshedSession };
-      return data;
-    } catch {
-      rotations.delete(refreshToken);
-      return null;
-    }
-  })();
-
-  prune(now);
-  rotations.set(refreshToken, { result, expiresAt: now + RETENTION_MS });
-  return result;
-}
-
-function prune(now: number): void {
-  for (const [token, rotation] of rotations) {
-    if (rotation.expiresAt <= now) rotations.delete(token);
-  }
-
-  // Still oversized after dropping the expired: evict oldest-first. Map
-  // preserves insertion order, so the first key is the least recent.
-  while (rotations.size >= MAX_TRACKED_ROTATIONS) {
-    const oldest = rotations.keys().next();
-    if (oldest.done) break;
-    rotations.delete(oldest.value);
-  }
-}
-
 function unauthenticated(): NextResponse {
   // A status, never a redirect: a `fetch` that follows a 302 to an HTML login
   // page fails as a JSON parse error, which is the least useful possible way to
@@ -332,6 +246,18 @@ function expired(): NextResponse {
   const response = unauthenticated();
   // The refresh token was rejected, so keeping it only buys a second failure.
   clearSessionCookies(response);
+  return response;
+}
+
+function unreachable(): NextResponse {
+  // Distinct from `expired`: the API did not refuse the token, it could not
+  // be reached. Clearing the cookies here signed people out of a live session
+  // every time the API process bounced.
+  const response = NextResponse.json(
+    { error: { code: "api_unreachable", message: "The InsideMap API is not reachable." } },
+    { status: 503 },
+  );
+  response.headers.set("Cache-Control", "no-store");
   return response;
 }
 

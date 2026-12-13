@@ -1,3 +1,5 @@
+import { hostname } from "node:os";
+
 import { Injectable, Logger, type OnModuleDestroy, type OnModuleInit } from "@nestjs/common";
 import Redis from "ioredis";
 
@@ -34,9 +36,11 @@ export class RedisEventStream implements EventStream, OnModuleInit, OnModuleDest
     this.streamKey = config.get("EVENT_STREAM_KEY");
     this.deadLetterKey = `${this.streamKey}:dead`;
     this.group = config.get("EVENT_STREAM_GROUP");
-    // Distinct per process so pending entries can be attributed after a crash.
+    // Distinct per process so two consumers (API + worker, or two replicas)
+    // never share a PEL. Render sets RENDER_INSTANCE_ID per instance.
     this.consumerName =
-      config.get("EVENT_STREAM_CONSUMER_NAME") ?? `${process.env.HOSTNAME ?? "worker"}-${process.pid}`;
+      config.get("EVENT_STREAM_CONSUMER_NAME") ??
+      `${process.env.RENDER_INSTANCE_ID ?? process.env.HOSTNAME ?? hostname()}-${process.pid}`;
   }
 
   async onModuleInit(): Promise<void> {
@@ -79,6 +83,42 @@ export class RedisEventStream implements EventStream, OnModuleInit, OnModuleDest
       remaining > 0 ? await this.readNew(remaining, reclaimed.length > 0 ? 0 : blockMs) : [];
 
     return this.hydrate([...reclaimed, ...fresh]);
+  }
+
+  async reclaimStale(count: number): Promise<number> {
+    const claimed = await this.reclaimIdle(count);
+    return claimed.length;
+  }
+
+  async pendingCount(): Promise<number> {
+    // XPENDING without a range is the summary: [count, minId, maxId, consumers].
+    const summary = (await this.client.xpending(this.streamKey, this.group)) as
+      | [string | number, string | null, string | null, unknown]
+      | null;
+    return Number(summary?.[0] ?? 0);
+  }
+
+  async queuedEventIds(limit: number): Promise<Set<string>> {
+    const entries = (await this.client.xrange(
+      this.streamKey,
+      "-",
+      "+",
+      "COUNT",
+      Math.max(1, limit),
+    )) as Array<[string, string[]]>;
+    const ids = new Set<string>();
+    for (const [, fields] of entries) {
+      const payloadIndex = fields.indexOf("payload");
+      const raw = payloadIndex >= 0 ? fields[payloadIndex + 1] : undefined;
+      if (raw === undefined) continue;
+      try {
+        const eventId = eventIdFromPayload(JSON.parse(raw));
+        if (eventId) ids.add(eventId);
+      } catch {
+        // Unparseable payloads are the DLQ path in hydrate, not here.
+      }
+    }
+    return ids;
   }
 
   /**
@@ -236,4 +276,11 @@ export class RedisEventStream implements EventStream, OnModuleInit, OnModuleDest
   async deadLetterDepth(): Promise<number> {
     return this.client.xlen(this.deadLetterKey);
   }
+}
+
+function eventIdFromPayload(payload: unknown): string | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  if (!("eventId" in payload)) return null;
+  const eventId = (payload as { eventId: unknown }).eventId;
+  return typeof eventId === "string" && eventId.length > 0 ? eventId : null;
 }

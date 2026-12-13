@@ -1,6 +1,8 @@
 import type { Organization, Plan } from "../domain/accounts/account";
 import type { Baseline, BaselineMetric } from "../domain/detection/baseline";
+import type { ActorType } from "../domain/events/actor";
 import type { CanonicalEvent, ProcessingStatus } from "../domain/events/canonical-event";
+import type { AiChangeRecord } from "../domain/ai-changes/ai-change";
 import type { CurrencyCode } from "../domain/shared/vocabulary";
 import type { Signal, SignalFilters } from "../domain/signals/signal";
 
@@ -52,12 +54,25 @@ export interface EventWriteResult {
   created: boolean;
 }
 
+/** A pending event the recovery sweep may re-enqueue. */
+export interface StalePendingEvent {
+  organizationId: string;
+  eventId: string;
+  scopeKey: string;
+}
+
 export interface EventQuery {
   organizationId: string;
   from?: number;
   to?: number;
   processId?: string;
   sources?: string[];
+  /**
+   * GitHub branch/tag names stored on `metadata.ref`. Matched exactly.
+   * Filtered in-query against JSON — no extra index; the existing org+time
+   * keyset still bounds the scan.
+   */
+  refs?: string[];
   /** Opaque cursor; see `encodeCursor`. Cursor pagination only — no offsets. */
   cursor?: string;
   limit?: number;
@@ -103,6 +118,35 @@ export interface EventRepository {
     status: ProcessingStatus,
     error?: string,
   ): Promise<void>;
+
+  /**
+   * Atomically moves an event into `processing` if its current status is one of
+   * `from`. Returns true when this caller won the transition — the other loser
+   * must skip, which is what stops two consumers from evaluating one event.
+   */
+  claimForProcessing(
+    organizationId: string,
+    id: string,
+    from: readonly ProcessingStatus[],
+  ): Promise<boolean>;
+
+  /**
+   * Events still pending whose receipt is strictly older than `beforeMs`.
+   *
+   * Cross-tenant on purpose: the recovery sweep cannot name one organization
+   * up front. Postgres implementations must not set `rls_bypass` for the event
+   * reads — they list organization ids through the audited SECURITY DEFINER
+   * function, then set `app.organization_id` per tenant. Memory implementations
+   * scan in-process.
+   */
+  listStalePending(beforeMs: number, limit: number): Promise<StalePendingEvent[]>;
+
+  /**
+   * Cheap backlog snapshot for health. Counts and an oldest timestamp only —
+   * never identities. Postgres uses a SECURITY DEFINER aggregate, not
+   * `rls_bypass`.
+   */
+  pendingBacklog(): Promise<{ pendingCount: number; oldestReceivedAt: number | null }>;
 
   countByOrganization(organizationId: string): Promise<number>;
 
@@ -153,8 +197,21 @@ export interface EventRepository {
 export interface DeliveryStatsBySource {
   source: string;
   total: number;
-  /** Deliveries whose outcome was `failure` or `timeout`. */
+  /**
+   * Deliveries the pipeline itself failed to process.
+   *
+   * `processingStatus = failed`, which is also how dead-lettered events appear
+   * on the record. A business outcome of `failure` is not this: that is a
+   * successful delivery of a failed unit of work.
+   */
   failures: number;
+  /**
+   * Deliveries whose business outcome was `failure` or `timeout`.
+   *
+   * Detectors still reason over those outcomes. They must not inflate the
+   * integration error rate.
+   */
+  businessFailures: number;
   /** Mean ingestion lag in milliseconds, never negative. Zero when unmeasured. */
   avgLagMs: number;
   /** Most recent source-reported timestamp seen in the window. */
@@ -165,6 +222,7 @@ export interface SignalRepository {
   upsertByFingerprint(signal: Signal): Promise<Signal>;
   findById(organizationId: string, id: string): Promise<Signal | null>;
   findOpenByScope(organizationId: string, scopeKey: string): Promise<Signal[]>;
+  findOpenByFingerprint(organizationId: string, fingerprint: string): Promise<Signal | null>;
   list(organizationId: string, filters: SignalFilters, limit: number): Promise<Signal[]>;
   /** Trailing-30-day occurrence count for a fingerprint, for `recurrence`. */
   countRecurrence(organizationId: string, fingerprint: string, since: number): Promise<number>;
@@ -410,6 +468,19 @@ export interface EventStream {
   deadLetter(messageId: string, reason: string): Promise<void>;
   depth(): Promise<number>;
   deadLetterDepth(): Promise<number>;
+  /**
+   * Claims idle PEL entries so another consumer can finish what a crashed one
+   * started. Redis: XAUTOCLAIM. Memory: releases claims past the visibility
+   * timeout. Does not hydrate payloads — `consume` both claims and returns them.
+   */
+  reclaimStale(count: number): Promise<number>;
+  /** Consumer-group pending count (PEL). Cheap; used by health. */
+  pendingCount(): Promise<number>;
+  /**
+   * Event ids currently in the stream (including PEL), bounded. Reconciliation
+   * uses this to avoid re-XADD'ing a message that is merely slow.
+   */
+  queuedEventIds(limit: number): Promise<Set<string>>;
 }
 
 /** A stored API credential. The secret itself is never persisted or returned. */
@@ -1173,6 +1244,32 @@ export interface SimulationRepository {
 
   /** Stored runs whose `createdAt` falls in `[fromMs, toMs)`. */
   countCreatedBetween(organizationId: string, fromMs: number, toMs: number): Promise<number>;
+}
+
+export const AI_CHANGE_REPOSITORY = Symbol("AiChangeRepository");
+
+export interface AiChangeQuery {
+  organizationId: string;
+  processId?: string;
+  repository?: string;
+  actorType?: ActorType;
+  from?: number;
+  to?: number;
+  limit?: number;
+}
+
+export interface AiChangeRepository {
+  upsert(record: AiChangeRecord): Promise<AiChangeRecord>;
+  findByPr(
+    organizationId: string,
+    source: string,
+    repository: string,
+    prNumber: number,
+  ): Promise<AiChangeRecord | null>;
+  findBySha(organizationId: string, sha: string): Promise<AiChangeRecord | null>;
+  findById(organizationId: string, id: string): Promise<AiChangeRecord | null>;
+  list(query: AiChangeQuery): Promise<AiChangeRecord[]>;
+  delete(organizationId: string, id: string): Promise<void>;
 }
 
 export const INTEGRATION_REPOSITORY = Symbol("IntegrationRepository");
@@ -1980,6 +2077,12 @@ export interface SubscriptionRecord {
   currentPeriodEnd: number | null;
   cancelAtPeriodEnd: boolean;
   trialEndsAt: number | null;
+  /**
+   * Stripe `event.created` (unix seconds) of the last webhook that mutated this
+   * row. Older events are ignored so an out-of-order delivery cannot rewind
+   * status or plan. Null until the first Stripe event is applied.
+   */
+  lastStripeEventCreated: number | null;
   createdAt: number;
   updatedAt: number;
 }
@@ -1998,8 +2101,15 @@ export interface BillingStore {
   upsertSubscription(record: SubscriptionRecord): Promise<SubscriptionRecord>;
   listOverrides(organizationId: string): Promise<EntitlementOverrideRecord[]>;
   upsertOverride(record: EntitlementOverrideRecord): Promise<EntitlementOverrideRecord>;
-  /** Returns false when the event id was already stored. */
+  /**
+   * Records a Stripe event id so a retried delivery is a no-op.
+   * Returns false when the event id was already stored.
+   * Callers must `releaseWebhookEvent` if processing then fails, otherwise
+   * Stripe retries are swallowed.
+   */
   claimWebhookEvent(id: string, type: string): Promise<boolean>;
+  /** Drops a claimed event id so Stripe can retry after a failed handler. */
+  releaseWebhookEvent(id: string): Promise<void>;
 }
 
 export interface CheckoutSessionInput {
@@ -2025,8 +2135,17 @@ export interface BillingInvoice {
   periodEnd: number | null;
 }
 
+export interface EnsureCustomerInput {
+  organizationId: string;
+  email: string;
+  name: string;
+  existingCustomerId: string | null;
+}
+
 export interface BillingProvider {
   readonly configured: boolean;
+  /** One Stripe Customer per organization. Reuses `existingCustomerId` when set. */
+  ensureCustomer(input: EnsureCustomerInput): Promise<string>;
   createCheckoutSession(input: CheckoutSessionInput): Promise<{ url: string; sessionId: string }>;
   /** Replaces the price on an existing subscription. */
   updateSubscriptionPlan(
@@ -2051,6 +2170,8 @@ export interface BillingProvider {
 export interface BillingWebhookEvent {
   id: string;
   type: string;
+  /** Stripe `event.created` in unix seconds, or null when the payload omitted it. */
+  created: number | null;
   data: Record<string, unknown>;
 }
 

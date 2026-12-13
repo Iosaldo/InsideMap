@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AppError } from "../../common/errors/app-error";
 import type { AppConfigService } from "../../config/config.service";
-import { LlmClient } from "./llm.client";
+import { LlmClient, isDeterministicFallbackEligible } from "./llm.client";
 
 /**
  * The LLM client sits between the agent and a local runtime it does not
@@ -272,5 +272,33 @@ describe("LlmClient — timeout", () => {
 
     await vi.advanceTimersByTimeAsync(60);
     await expect(chatPromise).rejects.toMatchObject({ code: "dependency_unavailable" });
+    await expect(chatPromise).rejects.toSatisfy((error) => isDeterministicFallbackEligible(error));
+  });
+});
+
+describe("isDeterministicFallbackEligible", () => {
+  it("is true for timeout, transport, 5xx and 429 details even without a live runtime", () => {
+    expect(
+      isDeterministicFallbackEligible(AppError.dependencyUnavailable("LLM runtime did not respond within 50 ms (http://x)")),
+    ).toBe(true);
+    expect(
+      isDeterministicFallbackEligible(AppError.dependencyUnavailable("LLM runtime unreachable at http://x: ECONNREFUSED")),
+    ).toBe(true);
+    expect(
+      isDeterministicFallbackEligible(AppError.dependencyUnavailable("LLM runtime returned HTTP 500: boom")),
+    ).toBe(true);
+    expect(
+      isDeterministicFallbackEligible(AppError.dependencyUnavailable("LLM runtime returned HTTP 429: slow down")),
+    ).toBe(true);
+  });
+
+  it("is false for request validation (HTTP 400) and for AppError.validation", () => {
+    expect(
+      isDeterministicFallbackEligible(AppError.dependencyUnavailable("LLM runtime returned HTTP 400: invalid request")),
+    ).toBe(false);
+    expect(
+      isDeterministicFallbackEligible(AppError.dependencyUnavailable("LLM runtime returned HTTP 422: schema")),
+    ).toBe(false);
+    expect(isDeterministicFallbackEligible(AppError.validation("Invalid chat payload"))).toBe(false);
   });
 });

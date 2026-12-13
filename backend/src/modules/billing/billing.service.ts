@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger } from "@nestjs/common";
 
 import { AppError } from "../../common/errors/app-error";
-import { runWithRls } from "../../infrastructure/prisma/rls-context";
+import { runWithOrganizationRls } from "../../infrastructure/prisma/rls-context";
 import { AppConfigService } from "../../config/config.service";
 import type { PaidPlan, Plan, SubscriptionStatus } from "../../domain/accounts/account";
 import { PLANS } from "../../domain/accounts/account";
@@ -31,14 +31,18 @@ import {
   PLAN_PRICES,
   type EntitlementKey,
 } from "../entitlements/plan-limits";
+import { planIntervalFromPrice } from "../../domain/accounts/price-map";
 
 const HANDLED_EVENTS = new Set([
   "checkout.session.completed",
+  "checkout.session.expired",
   "customer.subscription.created",
   "customer.subscription.updated",
   "customer.subscription.deleted",
+  "customer.subscription.trial_will_end",
   "invoice.paid",
   "invoice.payment_failed",
+  "invoice.payment_action_required",
 ]);
 
 export interface BillingOverview {
@@ -125,6 +129,7 @@ export class BillingService {
       currentPeriodEnd: now + 30 * 24 * 60 * 60 * 1000,
       cancelAtPeriodEnd: false,
       trialEndsAt: null,
+      lastStripeEventCreated: null,
       createdAt: now,
       updatedAt: now,
     });
@@ -173,6 +178,9 @@ export class BillingService {
     const user = actor.userId ? await this.users.findById(actor.userId) : null;
     const email = user?.email;
     if (!email) throw AppError.validation("Checkout requires a signed-in owner.");
+    if (input.interval === "year") {
+      throw AppError.validation("Annual billing is not available yet.");
+    }
 
     const existing = await this.ensureDefaultSubscription(actor.organizationId, organization.plan);
     if (existing.billingProvider === "stripe" && existing.externalSubscriptionId) {
@@ -193,6 +201,19 @@ export class BillingService {
       return { url: input.successUrl };
     }
     const trialDays = this.config.get("BILLING_TRIAL_DAYS");
+    const customerId = await this.provider.ensureCustomer({
+      organizationId: actor.organizationId,
+      email,
+      name: organization.name,
+      existingCustomerId: existing.externalCustomerId,
+    });
+    if (customerId !== existing.externalCustomerId) {
+      await this.store.upsertSubscription({
+        ...existing,
+        externalCustomerId: customerId,
+        updatedAt: this.clock.now(),
+      });
+    }
 
     const session = await this.provider.createCheckoutSession({
       organizationId: actor.organizationId,
@@ -200,10 +221,10 @@ export class BillingService {
       email,
       plan: input.plan,
       interval: input.interval,
-      trialDays: existing.billingProvider === "stripe" ? null : trialDays,
+      trialDays: trialDays > 0 ? trialDays : null,
       successUrl: input.successUrl,
       cancelUrl: input.cancelUrl,
-      customerId: existing.externalCustomerId,
+      customerId,
     });
 
     await this.recordAudit(actor, "billing.checkout_started", {
@@ -283,9 +304,12 @@ export class BillingService {
 
   async handleWebhook(rawBody: Buffer, signature: string | undefined): Promise<{ received: true }> {
     const event = this.provider.parseWebhook(rawBody, signature);
-    // Signature already proved this came from Stripe. The organization is inside
-    // the event, so the lookup cannot be filtered by a tenant yet.
-    return runWithRls({ bypass: true }, () => this.applyWebhook(event));
+    // Claim/release run without a tenant: `billing_webhook_events` has no
+    // organizationId and is not under RLS. Subscription writes below enter
+    // `runWithOrganizationRls` once the org is known. The only remaining
+    // bypass is `findSubscriptionByExternalId`, which Stripe identifies by
+    // subscription id rather than organization.
+    return this.applyWebhook(event);
   }
 
   private async applyWebhook(event: BillingWebhookEvent): Promise<{ received: true }> {
@@ -296,6 +320,14 @@ export class BillingService {
     try {
       await this.dispatch(event);
     } catch (error) {
+      try {
+        await this.store.releaseWebhookEvent(event.id);
+      } catch (releaseError) {
+        this.logger.error(
+          { error: releaseError, eventId: event.id },
+          "failed to release billing webhook claim",
+        );
+      }
       this.logger.error({ error, eventId: event.id, type: event.type }, "billing webhook failed");
       throw error;
     }
@@ -305,156 +337,330 @@ export class BillingService {
   private async dispatch(event: BillingWebhookEvent): Promise<void> {
     switch (event.type) {
       case "checkout.session.completed":
-        await this.onCheckoutCompleted(event.data);
+        await this.onCheckoutCompleted(event);
+        return;
+      case "checkout.session.expired":
+        await this.onCheckoutExpired(event);
         return;
       case "customer.subscription.created":
       case "customer.subscription.updated":
-        await this.onSubscriptionChanged(event.data, event.type === "customer.subscription.created");
+        await this.onSubscriptionChanged(event, event.type === "customer.subscription.created");
         return;
       case "customer.subscription.deleted":
-        await this.onSubscriptionDeleted(event.data);
+        await this.onSubscriptionDeleted(event);
+        return;
+      case "customer.subscription.trial_will_end":
+        await this.onTrialWillEnd(event);
         return;
       case "invoice.paid":
-        await this.onInvoicePaid(event.data);
+        await this.onInvoicePaid(event);
         return;
       case "invoice.payment_failed":
-        await this.onInvoiceFailed(event.data);
+        await this.onInvoiceFailed(event);
+        return;
+      case "invoice.payment_action_required":
+        await this.onPaymentActionRequired(event);
         return;
     }
   }
 
-  private async onCheckoutCompleted(data: Record<string, unknown>): Promise<void> {
+  private async onCheckoutCompleted(event: BillingWebhookEvent): Promise<void> {
+    const data = event.data;
     const organizationId = stringMeta(data, "organizationId") ?? stringField(data, "client_reference_id");
     const customerId = stringField(data, "customer");
     const subscriptionId = stringField(data, "subscription");
     if (!organizationId || !customerId) return;
 
-    const existing = await this.store.findSubscription(organizationId);
-    const now = this.clock.now();
-    const plan = parsePlan(stringMeta(data, "plan")) ?? existing?.plan ?? "starter";
-    const interval = parseInterval(stringMeta(data, "interval")) ?? existing?.interval ?? "month";
+    await this.withOrganization(organizationId, async () => {
+      const existing = await this.store.findSubscription(organizationId);
+      if (isStaleStripeEvent(existing, event.created)) {
+        this.logStale(event, organizationId);
+        return;
+      }
+      const now = this.clock.now();
+      const plan = parsePlan(stringMeta(data, "plan")) ?? existing?.plan ?? "starter";
+      const interval = parseInterval(stringMeta(data, "interval")) ?? existing?.interval ?? "month";
 
-    await this.store.upsertSubscription({
-      id: existing?.id ?? this.ids.generate("sub"),
-      organizationId,
-      plan,
-      status: existing?.status ?? "incomplete",
-      billingProvider: "stripe",
-      interval,
-      externalCustomerId: customerId,
-      externalSubscriptionId: subscriptionId ?? existing?.externalSubscriptionId ?? null,
-      currentPeriodStart: existing?.currentPeriodStart ?? now,
-      currentPeriodEnd: existing?.currentPeriodEnd ?? now,
-      cancelAtPeriodEnd: false,
-      trialEndsAt: existing?.trialEndsAt ?? null,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
+      await this.store.upsertSubscription({
+        id: existing?.id ?? this.ids.generate("sub"),
+        organizationId,
+        plan,
+        status: existing?.status ?? "incomplete",
+        billingProvider: "stripe",
+        interval,
+        externalCustomerId: customerId,
+        externalSubscriptionId: subscriptionId ?? existing?.externalSubscriptionId ?? null,
+        currentPeriodStart: existing?.currentPeriodStart ?? now,
+        currentPeriodEnd: existing?.currentPeriodEnd ?? now,
+        cancelAtPeriodEnd: false,
+        trialEndsAt: existing?.trialEndsAt ?? null,
+        lastStripeEventCreated: watermark(existing, event.created),
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      });
+      await this.accounts.updatePlan(organizationId, plan);
+      await this.systemAudit(organizationId, "subscription.created", { plan });
     });
-    await this.accounts.updatePlan(organizationId, plan);
-    await this.systemAudit(organizationId, "subscription.created", { plan });
   }
 
-  private async onSubscriptionChanged(data: Record<string, unknown>, created: boolean): Promise<void> {
-    const externalId = stringField(data, "id");
-    if (!externalId) return;
-
-    const fromExternal = await this.store.findSubscriptionByExternalId(externalId);
-    const organizationId =
-      fromExternal?.organizationId ?? stringMeta(data, "organizationId") ?? null;
+  private async onCheckoutExpired(event: BillingWebhookEvent): Promise<void> {
+    const data = event.data;
+    const organizationId = stringMeta(data, "organizationId") ?? stringField(data, "client_reference_id");
     if (!organizationId) return;
 
-    const existing = fromExternal ?? (await this.store.findSubscription(organizationId));
-    const status = mapStripeStatus(stringField(data, "status"));
-    const plan =
-      parsePlan(stringMeta(data, "plan")) ??
-      planFromPrice(stringNested(data, ["items", "data", "0", "price", "id"])) ??
-      existing?.plan ??
-      "starter";
-    const interval =
-      parseInterval(stringMeta(data, "interval")) ??
-      parseInterval(stringNested(data, ["items", "data", "0", "price", "recurring", "interval"])) ??
-      existing?.interval ??
-      "month";
-    const customerId = stringField(data, "customer") ?? existing?.externalCustomerId ?? null;
-    const periodStart = unixMs(data.current_period_start) ?? existing?.currentPeriodStart ?? null;
-    const periodEnd = unixMs(data.current_period_end) ?? existing?.currentPeriodEnd ?? null;
-    const trialEndsAt = unixMs(data.trial_end);
-    const now = this.clock.now();
-    const previousPlan = existing?.plan;
-
-    await this.store.upsertSubscription({
-      id: existing?.id ?? this.ids.generate("sub"),
-      organizationId,
-      plan,
-      status,
-      billingProvider: "stripe",
-      interval,
-      externalCustomerId: customerId,
-      externalSubscriptionId: externalId,
-      currentPeriodStart: periodStart,
-      currentPeriodEnd: periodEnd,
-      cancelAtPeriodEnd: data.cancel_at_period_end === true,
-      trialEndsAt,
-      createdAt: existing?.createdAt ?? now,
-      updatedAt: now,
+    await this.withOrganization(organizationId, async () => {
+      const existing = await this.store.findSubscription(organizationId);
+      if (isStaleStripeEvent(existing, event.created)) {
+        this.logStale(event, organizationId);
+        return;
+      }
+      if (
+        existing &&
+        existing.billingProvider === "stripe" &&
+        !existing.externalSubscriptionId &&
+        (existing.status === "incomplete" || existing.status === "incomplete_expired")
+      ) {
+        await this.store.upsertSubscription({
+          ...existing,
+          status: "incomplete_expired",
+          lastStripeEventCreated: watermark(existing, event.created),
+          updatedAt: this.clock.now(),
+        });
+      }
+      await this.systemAudit(organizationId, "checkout.expired", {
+        session: stringField(data, "id") ?? "",
+      });
     });
-    await this.accounts.updatePlan(organizationId, plan);
-
-    if (created) {
-      await this.systemAudit(organizationId, "subscription.created", { plan, status });
-      return;
-    }
-    if (previousPlan && previousPlan !== plan) {
-      const action = rank(plan) > rank(previousPlan) ? "subscription.upgraded" : "subscription.downgraded";
-      await this.systemAudit(organizationId, action, { from: previousPlan, to: plan });
-    }
   }
 
-  private async onSubscriptionDeleted(data: Record<string, unknown>): Promise<void> {
+  private async onSubscriptionChanged(event: BillingWebhookEvent, created: boolean): Promise<void> {
+    const data = event.data;
     const externalId = stringField(data, "id");
     if (!externalId) return;
-    const existing = await this.store.findSubscriptionByExternalId(externalId);
-    if (!existing) return;
-    const now = this.clock.now();
-    await this.store.upsertSubscription({
-      ...existing,
-      status: "canceled",
-      cancelAtPeriodEnd: false,
-      updatedAt: now,
+
+    const organizationId = await this.resolveOrganizationId(data, externalId);
+    if (!organizationId) return;
+
+    await this.withOrganization(organizationId, async () => {
+      const existing = await this.store.findSubscription(organizationId);
+      if (isStaleStripeEvent(existing, event.created)) {
+        this.logStale(event, organizationId);
+        return;
+      }
+      const status = mapStripeStatus(stringField(data, "status"));
+      const fromPrice = planIntervalFromPrice({
+        priceId: stringNested(data, ["items", "data", "0", "price", "id"]),
+        lookupKey: stringNested(data, ["items", "data", "0", "price", "lookup_key"]),
+        readEnv: (key) => envString(this.config.all, key),
+      });
+      // Price (lookup_key / id) wins over checkout metadata: the Customer
+      // Portal changes the Price and leaves metadata.plan stale.
+      const plan =
+        fromPrice?.plan ??
+        parsePlan(stringMeta(data, "plan")) ??
+        existing?.plan ??
+        "starter";
+      const interval =
+        fromPrice?.interval ??
+        parseInterval(stringMeta(data, "interval")) ??
+        parseInterval(stringNested(data, ["items", "data", "0", "price", "recurring", "interval"])) ??
+        existing?.interval ??
+        "month";
+      const customerId = stringField(data, "customer") ?? existing?.externalCustomerId ?? null;
+      const periodStart = unixMs(data.current_period_start) ?? existing?.currentPeriodStart ?? null;
+      const periodEnd = unixMs(data.current_period_end) ?? existing?.currentPeriodEnd ?? null;
+      const trialEndsAt = unixMs(data.trial_end);
+      const now = this.clock.now();
+      const previousPlan = existing?.plan;
+
+      await this.store.upsertSubscription({
+        id: existing?.id ?? this.ids.generate("sub"),
+        organizationId,
+        plan,
+        status,
+        billingProvider: "stripe",
+        interval,
+        externalCustomerId: customerId,
+        externalSubscriptionId: externalId,
+        currentPeriodStart: periodStart,
+        currentPeriodEnd: periodEnd,
+        cancelAtPeriodEnd: data.cancel_at_period_end === true,
+        trialEndsAt,
+        lastStripeEventCreated: watermark(existing, event.created),
+        createdAt: existing?.createdAt ?? now,
+        updatedAt: now,
+      });
+      await this.accounts.updatePlan(organizationId, plan);
+
+      if (created) {
+        await this.systemAudit(organizationId, "subscription.created", { plan, status });
+        return;
+      }
+      if (previousPlan && previousPlan !== plan) {
+        const action = rank(plan) > rank(previousPlan) ? "subscription.upgraded" : "subscription.downgraded";
+        await this.systemAudit(organizationId, action, { from: previousPlan, to: plan });
+      }
     });
-    await this.accounts.updatePlan(existing.organizationId, existing.plan);
-    await this.systemAudit(existing.organizationId, "subscription.canceled", { plan: existing.plan });
   }
 
-  private async onInvoicePaid(data: Record<string, unknown>): Promise<void> {
-    const customerId = stringField(data, "customer");
-    const subscriptionId = stringField(data, "subscription");
-    const existing = subscriptionId
-      ? await this.store.findSubscriptionByExternalId(subscriptionId)
-      : null;
-    if (!existing) return;
-    if (existing.status === "past_due" || existing.status === "unpaid" || existing.status === "incomplete") {
+  private async onSubscriptionDeleted(event: BillingWebhookEvent): Promise<void> {
+    const data = event.data;
+    const externalId = stringField(data, "id");
+    if (!externalId) return;
+    const organizationId = await this.resolveOrganizationId(data, externalId);
+    if (!organizationId) return;
+
+    await this.withOrganization(organizationId, async () => {
+      const existing = await this.store.findSubscription(organizationId);
+      if (!existing) return;
+      if (isStaleStripeEvent(existing, event.created)) {
+        this.logStale(event, organizationId);
+        return;
+      }
+      const now = this.clock.now();
       await this.store.upsertSubscription({
         ...existing,
-        status: "active",
-        externalCustomerId: customerId ?? existing.externalCustomerId,
-        updatedAt: this.clock.now(),
+        status: "canceled",
+        cancelAtPeriodEnd: false,
+        lastStripeEventCreated: watermark(existing, event.created),
+        updatedAt: now,
       });
-    }
+      await this.accounts.updatePlan(existing.organizationId, existing.plan);
+      await this.systemAudit(existing.organizationId, "subscription.canceled", { plan: existing.plan });
+    });
   }
 
-  private async onInvoiceFailed(data: Record<string, unknown>): Promise<void> {
-    const subscriptionId = stringField(data, "subscription");
+  private async onTrialWillEnd(event: BillingWebhookEvent): Promise<void> {
+    // Product decision: no trial is offered. Stripe may still deliver this
+    // for a historical trialing subscription — log only, do not change state.
+    const data = event.data;
+    const externalId = stringField(data, "id");
+    if (!externalId) return;
+    const organizationId = await this.resolveOrganizationId(data, externalId);
+    this.logger.log(
+      { eventId: event.id, organizationId, subscription: externalId, trialEnd: data.trial_end },
+      "stripe trial_will_end (no-op; trials are not offered)",
+    );
+  }
+
+  private async onInvoicePaid(event: BillingWebhookEvent): Promise<void> {
+    const data = event.data;
+    const customerId = stringField(data, "customer");
+    const subscriptionId = subscriptionIdOf(data);
     const existing = subscriptionId
       ? await this.store.findSubscriptionByExternalId(subscriptionId)
       : null;
     if (!existing) return;
-    await this.store.upsertSubscription({
-      ...existing,
-      status: "past_due",
-      updatedAt: this.clock.now(),
+
+    await this.withOrganization(existing.organizationId, async () => {
+      const current = await this.store.findSubscription(existing.organizationId);
+      if (!current) return;
+      if (isStaleStripeEvent(current, event.created)) {
+        this.logStale(event, existing.organizationId);
+        return;
+      }
+      if (current.status === "past_due" || current.status === "unpaid" || current.status === "incomplete") {
+        await this.store.upsertSubscription({
+          ...current,
+          status: "active",
+          externalCustomerId: customerId ?? current.externalCustomerId,
+          lastStripeEventCreated: watermark(current, event.created),
+          updatedAt: this.clock.now(),
+        });
+        return;
+      }
+      if (event.created != null) {
+        await this.store.upsertSubscription({
+          ...current,
+          lastStripeEventCreated: watermark(current, event.created),
+          updatedAt: this.clock.now(),
+        });
+      }
     });
-    await this.systemAudit(existing.organizationId, "payment.failed", { invoice: stringField(data, "id") ?? "" });
+  }
+
+  private async onInvoiceFailed(event: BillingWebhookEvent): Promise<void> {
+    const data = event.data;
+    const subscriptionId = subscriptionIdOf(data);
+    const existing = subscriptionId
+      ? await this.store.findSubscriptionByExternalId(subscriptionId)
+      : null;
+    if (!existing) return;
+
+    await this.withOrganization(existing.organizationId, async () => {
+      const current = await this.store.findSubscription(existing.organizationId);
+      if (!current) return;
+      if (isStaleStripeEvent(current, event.created)) {
+        this.logStale(event, existing.organizationId);
+        return;
+      }
+      await this.store.upsertSubscription({
+        ...current,
+        status: "past_due",
+        lastStripeEventCreated: watermark(current, event.created),
+        updatedAt: this.clock.now(),
+      });
+      await this.systemAudit(current.organizationId, "payment.failed", {
+        invoice: stringField(data, "id") ?? "",
+      });
+    });
+  }
+
+  private async onPaymentActionRequired(event: BillingWebhookEvent): Promise<void> {
+    const data = event.data;
+    const subscriptionId = subscriptionIdOf(data);
+    const existing = subscriptionId
+      ? await this.store.findSubscriptionByExternalId(subscriptionId)
+      : null;
+    const organizationId =
+      existing?.organizationId ?? stringMeta(data, "organizationId") ?? null;
+    if (!organizationId) {
+      this.logger.warn(
+        { eventId: event.id, invoice: stringField(data, "id") },
+        "invoice.payment_action_required with no matching subscription",
+      );
+      return;
+    }
+
+    await this.withOrganization(organizationId, async () => {
+      const current = await this.store.findSubscription(organizationId);
+      if (isStaleStripeEvent(current, event.created)) {
+        this.logStale(event, organizationId);
+        return;
+      }
+      if (current && event.created != null) {
+        await this.store.upsertSubscription({
+          ...current,
+          lastStripeEventCreated: watermark(current, event.created),
+          updatedAt: this.clock.now(),
+        });
+      }
+      await this.systemAudit(organizationId, "payment.action_required", {
+        invoice: stringField(data, "id") ?? "",
+      });
+    });
+  }
+
+  private async resolveOrganizationId(
+    data: Record<string, unknown>,
+    externalSubscriptionId: string | null,
+  ): Promise<string | null> {
+    if (externalSubscriptionId) {
+      const fromExternal = await this.store.findSubscriptionByExternalId(externalSubscriptionId);
+      if (fromExternal?.organizationId) return fromExternal.organizationId;
+    }
+    return stringMeta(data, "organizationId");
+  }
+
+  private withOrganization<T>(organizationId: string, fn: () => Promise<T>): Promise<T> {
+    return runWithOrganizationRls(organizationId, fn);
+  }
+
+  private logStale(event: BillingWebhookEvent, organizationId: string): void {
+    this.logger.warn(
+      { eventId: event.id, type: event.type, created: event.created, organizationId },
+      "skipping stale stripe billing event",
+    );
   }
 
   private async recordAudit(
@@ -599,10 +805,38 @@ function mapStripeStatus(value: string | null): SubscriptionStatus {
   }
 }
 
-function planFromPrice(_priceId: string | null): Plan | null {
-  return null;
+function envString(config: Record<string, unknown>, key: string): string | undefined {
+  const value = config[key];
+  return typeof value === "string" && value.length > 0 ? value : undefined;
 }
 
 function rank(plan: Plan): number {
   return { free: 0, starter: 1, growth: 2, business: 3, enterprise: 4 }[plan];
+}
+
+function isStaleStripeEvent(
+  existing: SubscriptionRecord | null,
+  eventCreated: number | null,
+): boolean {
+  if (eventCreated == null || existing?.lastStripeEventCreated == null) return false;
+  return eventCreated < existing.lastStripeEventCreated;
+}
+
+function watermark(
+  existing: SubscriptionRecord | null,
+  eventCreated: number | null,
+): number | null {
+  if (eventCreated == null) return existing?.lastStripeEventCreated ?? null;
+  if (existing?.lastStripeEventCreated == null) return eventCreated;
+  return Math.max(existing.lastStripeEventCreated, eventCreated);
+}
+
+function subscriptionIdOf(data: Record<string, unknown>): string | null {
+  const value = data.subscription;
+  if (typeof value === "string" && value.length > 0) return value;
+  if (value && typeof value === "object" && "id" in value) {
+    const id = (value as { id?: unknown }).id;
+    if (typeof id === "string" && id.length > 0) return id;
+  }
+  return null;
 }

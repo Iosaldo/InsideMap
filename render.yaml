@@ -1,6 +1,12 @@
-# InsideMap backend on Render: NestJS API, event worker, Redis.
+# InsideMap backend on Render: NestJS API + Redis.
 # Postgres stays on Supabase — fill DATABASE_URL and DIRECT_URL in the Dashboard.
 # The Next.js console deploys separately (Vercel).
+#
+# Render has no Free plan for background workers. Event processing on this
+# stack runs inside the API when EMBEDDED_WORKER=true (off by default; turn
+# it on in the Dashboard after approval). Free web services sleep after 15
+# minutes idle — the loop pauses until the next request, then reconciliation
+# catches up. 512 MB is shared with HTTP; batch/concurrency stay conservative.
 
 envVarGroups:
   - name: insidemap-backend-secrets
@@ -34,7 +40,7 @@ services:
     envVars:
       - fromGroup: insidemap-backend-secrets
       - key: NODE_VERSION
-        value: "22"
+        value: "22.23.4"
       - key: NODE_ENV
         value: production
       - key: API_BASE_PATH
@@ -72,36 +78,71 @@ services:
         sync: false
       - key: SLACK_SIGNING_SECRET
         sync: false
+      # Off by default. After approval, set this to "true" in the Dashboard so
+      # the API process consumes the Redis stream. Do not turn it on from this
+      # Blueprint until that decision is made.
+      - key: EMBEDDED_WORKER
+        value: "false"
+      # Stripe Billing. Values are set in the Render Dashboard (sync: false).
+      # Create the webhook endpoint with API version 2024-06-20.
+      # YEAR price ids stay empty until annual billing is offered.
+      - key: STRIPE_SECRET_KEY
+        sync: false
+      - key: STRIPE_WEBHOOK_SECRET
+        sync: false
+      - key: STRIPE_PRICE_STARTER_MONTH
+        sync: false
+      - key: STRIPE_PRICE_STARTER_YEAR
+        sync: false
+      - key: STRIPE_PRICE_GROWTH_MONTH
+        sync: false
+      - key: STRIPE_PRICE_GROWTH_YEAR
+        sync: false
+      - key: STRIPE_PRICE_BUSINESS_MONTH
+        sync: false
+      - key: STRIPE_PRICE_BUSINESS_YEAR
+        sync: false
+      - key: BILLING_TRIAL_DAYS
+        sync: false
+      # Keep false until VAT is registered in Stripe Tax. Then set true in the Dashboard.
+      - key: BILLING_AUTOMATIC_TAX
+        value: "false"
 
-  - type: worker
-    name: insidemap-worker
-    runtime: node
-    plan: free
-    region: frankfurt
-    rootDir: backend
-    # NODE_ENV=production would make `npm ci` skip @types/express and tsc fails.
-    buildCommand: npm ci --include=dev && npx prisma generate && npm run build
-    startCommand: npm run start:worker
-    envVars:
-      - fromGroup: insidemap-backend-secrets
-      - key: NODE_VERSION
-        value: "22"
-      - key: NODE_ENV
-        value: production
-      - key: LOG_LEVEL
-        value: info
-      - key: PERSISTENCE_DRIVER
-        value: postgres
-      - key: STREAM_DRIVER
-        value: redis
-      - key: REDIS_URL
-        fromService:
-          name: insidemap-redis
-          type: keyvalue
-          property: connectionString
-      - key: DATABASE_URL
-        sync: false
-      # schema.prisma declares `directUrl = env("DIRECT_URL")`. `prisma generate`
-      # in this service's build reads that block even though migrate runs on the API.
-      - key: DIRECT_URL
-        sync: false
+  # Background workers have no Free plan on Render (`plan: free` is rejected
+  # and the Blueprint fails to apply). Event processing on the free stack runs
+  # inside the API when EMBEDDED_WORKER=true.
+  #
+  # To restore a dedicated worker on a paid plan: uncomment the service below,
+  # set `plan` to starter (or higher), and set EMBEDDED_WORKER=false on the
+  # API. Consumer groups with unique names plus an idempotent handle() make
+  # overlap safe, but one consumer is enough.
+  #
+  # - type: worker
+  #   name: insidemap-worker
+  #   runtime: node
+  #   plan: starter
+  #   region: frankfurt
+  #   rootDir: backend
+  #   buildCommand: npm ci --include=dev && npx prisma generate && npm run build
+  #   startCommand: npm run start:worker
+  #   envVars:
+  #     - fromGroup: insidemap-backend-secrets
+  #     - key: NODE_VERSION
+  #       value: "22.23.4"
+  #     - key: NODE_ENV
+  #       value: production
+  #     - key: LOG_LEVEL
+  #       value: info
+  #     - key: PERSISTENCE_DRIVER
+  #       value: postgres
+  #     - key: STREAM_DRIVER
+  #       value: redis
+  #     - key: REDIS_URL
+  #       fromService:
+  #         name: insidemap-redis
+  #         type: keyvalue
+  #         property: connectionString
+  #     - key: DATABASE_URL
+  #       sync: false
+  #     - key: DIRECT_URL
+  #       sync: false

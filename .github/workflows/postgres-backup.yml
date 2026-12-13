@@ -1,0 +1,205 @@
+name: postgres-backup
+
+# Cópia diária cifrada da Postgres de produção (Supabase).
+# Sem os segredos configurados o trabalho de produção termina em verde
+# (passos seguintes saltados) — não falha o CI à espera do Iyosaldo.
+#
+# Cliente pg_dump: PostgreSQL 17, pinado (Supabase reporta 17.x). O script
+# confirma o major do servidor e aborta se divergir.
+#
+# Destino: artefactos do GitHub Actions, retenção 14 dias (poda automática).
+
+on:
+  schedule:
+    # 03:00 UTC = 03:00 Europe/Lisbon no Inverno (WET). No Verão (WEST) são 04:00.
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/postgres-backup.yml"
+      - "scripts/backup/**"
+      - "docs/backup-restore.md"
+
+concurrency:
+  group: postgres-backup-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    name: Cópia de produção
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Verificar segredos
+        id: preflight
+        env:
+          SUPABASE_BACKUP_DB_URL: ${{ secrets.SUPABASE_BACKUP_DB_URL }}
+          BACKUP_AGE_RECIPIENT: ${{ secrets.BACKUP_AGE_RECIPIENT }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${SUPABASE_BACKUP_DB_URL:-}" ]; then
+            echo "::add-mask::${SUPABASE_BACKUP_DB_URL}"
+          fi
+          if [ -n "${BACKUP_AGE_RECIPIENT:-}" ]; then
+            echo "::add-mask::${BACKUP_AGE_RECIPIENT}"
+          fi
+          if [ -n "${BACKUP_ENCRYPTION_KEY:-}" ]; then
+            echo "::add-mask::${BACKUP_ENCRYPTION_KEY}"
+          fi
+          if [ -z "${SUPABASE_BACKUP_DB_URL:-}" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "SUPABASE_BACKUP_DB_URL em falta — cópia ignorada (não é um erro)."
+            exit 0
+          fi
+          if [ -z "${BACKUP_AGE_RECIPIENT:-}" ] && [ -z "${BACKUP_ENCRYPTION_KEY:-}" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "BACKUP_AGE_RECIPIENT / BACKUP_ENCRYPTION_KEY em falta — cópia ignorada (não é um erro)."
+            exit 0
+          fi
+          echo "configured=true" >> "$GITHUB_OUTPUT"
+          echo "Segredos presentes. A continuar com a cópia."
+
+      - uses: actions/checkout@v4
+        if: steps.preflight.outputs.configured == 'true'
+
+      - name: Instalar age e cliente PostgreSQL 17
+        if: steps.preflight.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+          chmod +x scripts/backup/install-client.sh
+          scripts/backup/install-client.sh 17
+          # O runner traz pg_dump 18 no PATH; o pacote 17 instala-se à parte.
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
+      - name: Confirmar pg_dump 17
+        if: steps.preflight.outputs.configured == 'true'
+        run: |
+          set -euo pipefail
+          command -v pg_dump
+          pg_dump --version
+          pg_dump --version | grep -E '^pg_dump \(PostgreSQL\) 17\.'
+
+      - name: Exportar, cifrar e publicar
+        if: steps.preflight.outputs.configured == 'true'
+        id: dump
+        env:
+          SUPABASE_BACKUP_DB_URL: ${{ secrets.SUPABASE_BACKUP_DB_URL }}
+          BACKUP_AGE_RECIPIENT: ${{ secrets.BACKUP_AGE_RECIPIENT }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+          BACKUP_OUT_DIR: ${{ runner.temp }}/pg-backup
+          PG_MAJOR: "17"
+        run: |
+          set -euo pipefail
+          chmod +x scripts/backup/dump.sh scripts/backup/pg_env.py
+          scripts/backup/dump.sh
+
+      - name: Enviar artefacto (retenção 14 dias)
+        if: steps.preflight.outputs.configured == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: insidemap-pg-${{ github.run_id }}
+          path: ${{ runner.temp }}/pg-backup/*.dump.age
+          retention-days: 14
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Alertar falha (opcional)
+        if: failure() && steps.preflight.outputs.configured == 'true'
+        env:
+          BACKUP_ALERT_WEBHOOK_URL: ${{ secrets.BACKUP_ALERT_WEBHOOK_URL }}
+          BACKUP_ALERT_FROM: ${{ secrets.BACKUP_ALERT_FROM }}
+          BACKUP_ALERT_EMAIL: ${{ secrets.BACKUP_ALERT_EMAIL }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          echo "A cópia de segurança falhou. O fluxo fica vermelho neste run."
+          echo "Run: ${RUN_URL}"
+          if [ -z "${BACKUP_ALERT_WEBHOOK_URL:-}" ] || [ -z "${BACKUP_ALERT_EMAIL:-}" ] || [ -z "${BACKUP_ALERT_FROM:-}" ]; then
+            echo "Alerta por correio não configurado (BACKUP_ALERT_*). O GitHub já notifica quem tem Actions a falhar no correio da conta."
+            exit 0
+          fi
+          echo "::add-mask::${BACKUP_ALERT_WEBHOOK_URL}"
+          python3 - <<'PY'
+          import json, os, urllib.request
+          payload = {
+              "from": os.environ["BACKUP_ALERT_FROM"],
+              "to": os.environ["BACKUP_ALERT_EMAIL"],
+              "subject": "InsideMap: falhou a cópia diária da Postgres",
+              "text": (
+                  "O fluxo postgres-backup falhou.\n\n"
+                  f"Run: {os.environ['RUN_URL']}\n\n"
+                  "O dump cifrado não foi publicado. Ver os logs do GitHub Actions "
+                  "(os segredos estão mascarados)."
+              ),
+          }
+          req = urllib.request.Request(
+              os.environ["BACKUP_ALERT_WEBHOOK_URL"],
+              data=json.dumps(payload).encode("utf-8"),
+              headers={"content-type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=8) as response:
+              print(f"Alerta enviado (HTTP {response.status}).")
+          PY
+
+  smoke:
+    name: Ensaio local (pg_dump + age)
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: smoke
+          POSTGRES_PASSWORD: smoke
+          POSTGRES_DB: source
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U smoke -d source"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar age e cliente PostgreSQL 17
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq age
+          chmod +x scripts/backup/*.sh scripts/backup/pg_env.py
+          scripts/backup/install-client.sh 17
+          # O runner traz pg_dump 18 no PATH; o pacote 17 instala-se à parte.
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
+      - name: Confirmar pg_dump 17
+        run: |
+          set -euo pipefail
+          command -v pg_dump
+          pg_dump --version
+          pg_dump --version | grep -E '^pg_dump \(PostgreSQL\) 17\.'
+
+      - name: Dump, cifra e restauro contra Postgres local
+        env:
+          PG_MAJOR: "17"
+          SOURCE_URL: postgresql://smoke:smoke@127.0.0.1:5432/source?sslmode=disable
+          SCRATCH_URL: postgresql://smoke:smoke@127.0.0.1:5432/scratch?sslmode=disable
+        run: |
+          set -euo pipefail
+          echo "::add-mask::${SOURCE_URL}"
+          echo "::add-mask::${SCRATCH_URL}"
+          psql "$SOURCE_URL" -v ON_ERROR_STOP=1 -c "CREATE DATABASE scratch;"
+          SUPABASE_BACKUP_DB_URL="$SOURCE_URL" \
+            BACKUP_RESTORE_DB_URL="$SCRATCH_URL" \
+            scripts/backup/smoke-test.sh

@@ -28,6 +28,7 @@ export class EventsController {
       to: query.to ? Number(query.to) : undefined,
       processId: query.processId || undefined,
       sources: query.sources?.split(",").filter(Boolean),
+      refs: query.ref?.split(",").filter(Boolean),
       cursor: query.cursor || undefined,
       limit,
     });

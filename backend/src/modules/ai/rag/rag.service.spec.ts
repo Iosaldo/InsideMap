@@ -29,6 +29,8 @@ const CONFIG_DEFAULTS: Record<string, unknown> = {
   RAG_SEARCH_TOP_K: 3,
   RAG_HYBRID_VECTOR_WEIGHT: 0.7,
   RAG_MAX_DOCUMENT_BYTES: 1_000_000,
+  EMBEDDING_MODEL: "fake-embed",
+  EMBEDDING_DIM: 8,
 };
 
 function fakeConfig(overrides: Record<string, unknown> = {}): AppConfigService {
@@ -298,6 +300,25 @@ describe("RagService — search", () => {
     await expect(service.search("org_a", "  \n ")).rejects.toMatchObject({
       code: "validation_failed",
     });
+  });
+
+  it("falls back to lexical-only retrieval without calling the embedder", async () => {
+    const embeddings = fakeEmbedder();
+    const embedSpy = vi.spyOn(embeddings, "embed");
+    const { service } = serviceWith({ embeddings });
+    await service.ingest({
+      organizationId: "org_a",
+      title: "Política de Refund",
+      content: "Reembolsos acima de 100 euros exigem aprovação do supervisor.",
+    });
+    embedSpy.mockClear();
+    embedSpy.mockRejectedValue(AppError.dependencyUnavailable("embeddings runtime down"));
+
+    const outcome = await service.search("org_a", "reembolsos supervisor", { lexicalOnly: true });
+    expect(embedSpy).not.toHaveBeenCalled();
+    expect(outcome.hits.length).toBeGreaterThanOrEqual(1);
+    expect(outcome.hits[0]!.title).toBe("Política de Refund");
+    expect(outcome.hits[0]!.lexicalScore).toBeGreaterThan(0);
   });
 });
 

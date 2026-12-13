@@ -68,8 +68,12 @@ import {
 import { NotificationsController } from "./modules/notifications/notifications.controller";
 import { OverviewService } from "./modules/overview/overview.service";
 import { AiController } from "./modules/ai/ai.controller";
+import { AiChangesController } from "./modules/ai-changes/ai-changes.controller";
+import { AiChangeCorrelatorService } from "./modules/ai-changes/ai-change-correlator.service";
+import { AiImpactService } from "./modules/ai-changes/ai-impact.service";
 import { AiService } from "./modules/ai/ai.service";
 import { AiToolsService } from "./modules/ai/ai.tools";
+import { DeterministicResponder } from "./modules/ai/deterministic/deterministic.responder";
 import { McpController } from "./modules/ai/mcp/mcp.controller";
 import { McpService } from "./modules/ai/mcp/mcp.service";
 import { LlmClient } from "./modules/ai/llm.client";
@@ -138,6 +142,7 @@ export class AppModule implements NestModule {
         BillingWebhookController,
         PlansController,
         AiController,
+        AiChangesController,
         McpController,
         RagController,
         MlController,
@@ -165,6 +170,8 @@ export class AppModule implements NestModule {
         IngestionService,
         ProcessingService,
         SignalDispatcherService,
+        AiChangeCorrelatorService,
+        AiImpactService,
         EventWorkerService,
         OverviewService,
         ProcessesService,
@@ -199,6 +206,7 @@ export class AppModule implements NestModule {
         MlClient,
         MlService,
         AiToolsService,
+        DeterministicResponder,
         AiService,
         McpService,
         {

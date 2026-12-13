@@ -5,6 +5,7 @@ import {
   formatBytes,
   formatCurrency,
   formatDuration,
+  formatLisbonDateTime,
   formatMetric,
   formatMinutes,
   formatNumber,
@@ -69,5 +70,17 @@ describe("lib/format — formatCurrency", () => {
     const full = formatCurrency({ amount: 125_000, currency: "EUR" });
     const compact = formatCurrency({ amount: 125_000, currency: "EUR" }, { compact: true });
     expect(compact).not.toBe(full);
+  });
+});
+
+describe("lib/format — formatLisbonDateTime", () => {
+  it("renders missing instants as unknown, never as a zero epoch", () => {
+    expect(formatLisbonDateTime(null)).toBe(UNKNOWN_DISPLAY);
+    expect(formatLisbonDateTime(undefined)).toBe(UNKNOWN_DISPLAY);
+  });
+
+  it("formats in Europe/Lisbon (WEST in July)", () => {
+    const noonUtc = Date.UTC(2026, 6, 15, 12, 0, 0);
+    expect(formatLisbonDateTime(noonUtc)).toContain("13:00");
   });
 });

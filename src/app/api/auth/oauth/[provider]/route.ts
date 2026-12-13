@@ -15,6 +15,44 @@ import { publicOrigin } from "@/lib/public-origin";
 
 const PROVIDERS = new Set(["github", "google"]);
 
+/**
+ * Hosts the console will 302 the browser to after the API starts an OAuth
+ * round trip. Anything else — including an absolute URL the API should never
+ * have emitted — lands back on `/login` rather than becoming an open redirect
+ * the console forwarded.
+ */
+const OAUTH_AUTHORIZE_HOSTS = new Set(["github.com", "accounts.google.com"]);
+
+function isAllowedOAuthLocation(location: string, apiBase: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(location, apiBase);
+  } catch {
+    return false;
+  }
+
+  if (url.username || url.password) return false;
+
+  if (url.protocol === "http:") {
+    try {
+      return url.origin === new URL(apiBase).origin;
+    } catch {
+      return false;
+    }
+  }
+
+  if (url.protocol !== "https:") return false;
+
+  const host = url.hostname.toLowerCase();
+  if (OAUTH_AUTHORIZE_HOSTS.has(host)) return true;
+
+  try {
+    return url.origin === new URL(apiBase).origin;
+  } catch {
+    return false;
+  }
+}
+
 export async function GET(
   request: NextRequest,
   context: { params: Promise<{ provider: string }> },
@@ -46,6 +84,10 @@ export async function GET(
 
   const location = upstream.headers.get("location");
   if (upstream.status >= 300 && upstream.status < 400 && location) {
+    if (!isAllowedOAuthLocation(location, start.toString())) {
+      login.searchParams.set("oauth_error", "invalid_request");
+      return NextResponse.redirect(login);
+    }
     return NextResponse.redirect(new URL(location, start), 302);
   }
 

@@ -1,7 +1,7 @@
-import { Inject, Injectable, Logger } from "@nestjs/common";
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common";
 
 import { DetectionEngine, type ImpactBasis } from "../../domain/detection/engine";
-import { runWithRls } from "../../infrastructure/prisma/rls-context";
+import { runWithOrganizationRls } from "../../infrastructure/prisma/rls-context";
 import { buildDetectionWindow } from "../../domain/detection/window";
 import { scopeLabelFor } from "../../domain/processes/correlation";
 import {
@@ -20,9 +20,11 @@ import {
   type ProcessConfigRepository,
   type SignalRepository,
 } from "../../ports";
+import type { ProcessingStatus } from "../../domain/events/canonical-event";
 import type { EventQueuedMessage } from "../ingestion/ingestion.service";
 import type { Signal } from "../../domain/signals/signal";
 import { SignalDispatcherService } from "./signal-dispatcher.service";
+import { AiChangeCorrelatorService } from "../ai-changes/ai-change-correlator.service";
 
 /**
  * Turns a queued event into signals.
@@ -108,6 +110,7 @@ export class ProcessingService {
     @Inject(PROCESS_CONFIG_REPOSITORY) private readonly processConfigs: ProcessConfigRepository,
     @Inject(CLOCK) private readonly clock: Clock,
     private readonly dispatcher: SignalDispatcherService,
+    @Optional() private readonly aiChanges?: AiChangeCorrelatorService,
   ) {}
 
   /** Overrides what the repository would return. Used by tests and seeds. */
@@ -161,11 +164,24 @@ export class ProcessingService {
     return config;
   }
 
-  async handle(message: EventQueuedMessage): Promise<ProcessingOutcome> {
-    return runWithRls({ organizationId: message.organizationId }, () => this.handleInScope(message));
+  /**
+   * `deliveryCount` is the stream's redelivery counter. First delivery may only
+   * claim `pending`. A redelivery may reclaim `processing` (crash) or `failed`
+   * (retry). Already `processed` / `duplicate` is always a skip.
+   */
+  async handle(message: EventQueuedMessage, deliveryCount = 1): Promise<ProcessingOutcome> {
+    // The consumer has no user session. Scope every query to this event's
+    // organization via app.organization_id in the same transaction (see
+    // enableRls). Never rls_bypass — insidemap_app has no BYPASSRLS.
+    return runWithOrganizationRls(message.organizationId, () =>
+      this.handleInScope(message, deliveryCount),
+    );
   }
 
-  private async handleInScope(message: EventQueuedMessage): Promise<ProcessingOutcome> {
+  private async handleInScope(
+    message: EventQueuedMessage,
+    deliveryCount: number,
+  ): Promise<ProcessingOutcome> {
     const event = await this.events.findById(message.organizationId, message.eventId);
 
     if (!event) {
@@ -175,9 +191,28 @@ export class ProcessingService {
       return { evaluated: false, signalsWritten: 0, signalsResolved: 0 };
     }
 
-    await this.events.markProcessingStatus(event.organizationId, event.id, "processing");
+    if (event.processingStatus === "processed" || event.processingStatus === "duplicate") {
+      this.logger.debug({ ...message, status: event.processingStatus }, "Skipping already-handled event");
+      return { evaluated: false, signalsWritten: 0, signalsResolved: 0 };
+    }
+
+    const from: ProcessingStatus[] = ["pending"];
+    if (deliveryCount > 1) {
+      from.push("processing", "failed");
+    }
+
+    const claimed = await this.events.claimForProcessing(event.organizationId, event.id, from);
+    if (!claimed) {
+      // Another consumer won the pending→processing transition, or the status
+      // is not one this delivery is allowed to reclaim.
+      this.logger.debug({ ...message, status: event.processingStatus }, "Skipping event that is no longer claimable");
+      return { evaluated: false, signalsWritten: 0, signalsResolved: 0 };
+    }
 
     try {
+      // Correlation is tenant-scoped by the caller (`runWithOrganizationRls`).
+      // It must not be able to fail the statistical detectors.
+      await this.aiChanges?.observe(event);
       const outcome = await this.evaluateWindow(message.organizationId, message.scopeKey, event.processId);
       await this.events.markProcessingStatus(event.organizationId, event.id, "processed");
       return outcome;

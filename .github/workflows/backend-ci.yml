@@ -7,10 +7,12 @@ on:
     paths:
       - "backend/**"
       - ".github/workflows/backend-ci.yml"
+      - ".node-version"
   pull_request:
     paths:
       - "backend/**"
       - ".github/workflows/backend-ci.yml"
+      - ".node-version"
 
 defaults:
   run:
@@ -30,13 +32,27 @@ jobs:
           --health-interval 5s
           --health-timeout 3s
           --health-retries 10
+      postgres:
+        # pgvector image: the RAG migration runs CREATE EXTENSION vector.
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: insightos
+          POSTGRES_PASSWORD: insightos
+          POSTGRES_DB: insightos
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U insightos -d insightos"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
 
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .node-version
           cache: npm
           cache-dependency-path: backend/package-lock.json
 
@@ -75,6 +91,19 @@ jobs:
         env:
           REDIS_URL: redis://localhost:6379
 
+      - name: Apply migrations and prove SECURITY DEFINER grants
+        # Real Postgres 17 + pgvector. The in-memory suite above does not
+        # execute the SQL; this step applies every migration and asserts
+        # owner EXECUTE, PUBLIC/anon denial, health, and recovery.
+        run: |
+          npx prisma migrate deploy
+          npm run test -- src/infrastructure/prisma/event-recovery.grants.integration.spec.ts src/infrastructure/prisma/ai-change-records.rls.integration.spec.ts
+        env:
+          DATABASE_URL: postgresql://insightos:insightos@localhost:5432/insightos
+          DIRECT_URL: postgresql://insightos:insightos@localhost:5432/insightos
+          GRANT_TEST_DATABASE_URL: postgresql://insightos:insightos@localhost:5432/insightos
+          REDIS_URL: redis://localhost:6379
+
       - name: Build
         run: npm run build
 
@@ -87,7 +116,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version-file: .node-version
           cache: npm
           cache-dependency-path: backend/package-lock.json
 
