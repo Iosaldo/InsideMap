@@ -34,7 +34,7 @@ const CATEGORIES = [
   { label: "Productivity", examples: [], planned: ["Jira", "Notion", "Google Workspace"] },
   {
     label: "Cloud",
-    examples: ["Any provider via the generic collector"],
+    examples: ["OpenTelemetry traces", "Any provider via the generic collector"],
     planned: [] as string[],
   },
 ];

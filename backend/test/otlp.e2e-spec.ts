@@ -78,6 +78,27 @@ describe("OTLP trace ingestion", () => {
       .expect(200);
   });
 
+  it("mints a working key on connect, and refuses it once disconnected", async () => {
+    const server = harness.app.getHttpServer();
+    const person = await harness.createUser({ role: "owner" });
+    const { accessToken: owner } = await harness.signIn(person.email, person.password);
+    const connected = await request(server)
+      .post("/api/v1/integrations")
+      .set("Authorization", `Bearer ${owner}`)
+      .send({ vendor: "otel" })
+      .expect(201);
+    const { signingSecret, webhookUrl, integration } = connected.body.data;
+
+    expect(webhookUrl).toContain("/otlp/v1/traces");
+    await send(exportOf(span("e000000000000001")), signingSecret).expect(200);
+
+    await request(server)
+      .post(`/api/v1/integrations/${integration.id}/disconnect`)
+      .set("Authorization", `Bearer ${owner}`)
+      .expect(200);
+    await send(exportOf(span("e000000000000002")), signingSecret).expect(403);
+  });
+
   it("refuses an unknown key", async () => {
     await send(exportOf(span("d000000000000001")), "nope").expect(401);
   });
