@@ -26,6 +26,10 @@ export function configureApp(app: INestApplication, config: AppConfigService): v
     allowedHeaders: ["Content-Type", "Authorization", "X-API-Key", "X-Request-Id"],
   });
 
+  // A trace export is a batch, so it gets a larger limit than a single event.
+  // Mounted first: the global parser skips a body that is already parsed.
+  app.use(`${config.get("API_BASE_PATH")}/otlp`, json({ limit: "1mb" }));
+
   app.use(
     json({
       limit: config.get("MAX_EVENT_PAYLOAD_BYTES"),
