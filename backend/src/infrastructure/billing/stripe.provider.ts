@@ -13,6 +13,9 @@ import type {
 } from "../../ports";
 
 const STRIPE_API = "https://api.stripe.com/v1";
+const STRIPE_VERSION = "2024-06-20";
+// Accounts with Managed Payments refuse Checkout below this version.
+const STRIPE_CHECKOUT_VERSION = "2025-03-31.basil";
 
 @Injectable()
 export class StripeBillingProvider implements BillingProvider {
@@ -34,6 +37,8 @@ export class StripeBillingProvider implements BillingProvider {
     }
     const params: Record<string, string> = {
       mode: "subscription",
+      // InsideMap is the seller and handles tax itself (BILLING_AUTOMATIC_TAX).
+      "managed_payments[enabled]": "false",
       success_url: input.successUrl,
       cancel_url: input.cancelUrl,
       client_reference_id: input.organizationId,
@@ -63,6 +68,7 @@ export class StripeBillingProvider implements BillingProvider {
       "POST",
       "/checkout/sessions",
       params,
+      STRIPE_CHECKOUT_VERSION,
     );
     if (!session.url) {
       throw AppError.dependencyUnavailable("Stripe did not return a checkout URL.");
@@ -285,13 +291,14 @@ async function stripeForm<T>(
   method: "GET" | "POST" | "DELETE",
   path: string,
   fields: Record<string, string>,
+  version = STRIPE_VERSION,
 ): Promise<T> {
   const url = `${STRIPE_API}${path}`;
   const init: RequestInit = {
     method,
     headers: {
       Authorization: `Bearer ${secret}`,
-      "Stripe-Version": "2024-06-20",
+      "Stripe-Version": version,
     },
   };
   if (method !== "GET") {
