@@ -51,6 +51,7 @@ describe("BILLING_AUTOMATIC_TAX", () => {
 
     const checkoutBody = formBody(fetchMock, "/checkout/sessions");
     expect(checkoutBody.get("automatic_tax[enabled]")).toBeNull();
+    expect(checkoutBody.get("managed_payments[enabled]")).toBe("false");
     expect(checkoutBody.get("tax_id_collection[enabled]")).toBe("true");
     expect(checkoutBody.get("billing_address_collection")).toBe("required");
 
@@ -89,14 +90,14 @@ describe("StripeBillingProvider", () => {
     customerId: "cus_1",
   };
 
-  it("sends locale, tax id, address collection and Stripe-Version 2024-06-20", async () => {
+  it("sends locale, tax id, address collection and the Checkout Stripe-Version", async () => {
     const fetchMock = mockStripeFetch();
     vi.stubGlobal("fetch", fetchMock);
     const provider = new StripeBillingProvider(billingConfig("false"));
     await provider.createCheckoutSession(checkoutInput);
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe("https://api.stripe.com/v1/checkout/sessions");
-    expect((init.headers as Record<string, string>)["Stripe-Version"]).toBe("2024-06-20");
+    expect((init.headers as Record<string, string>)["Stripe-Version"]).toBe("2025-03-31.basil");
     expect((init.headers as Record<string, string>).Authorization).toBe("Bearer sk_test_fake");
     const body = formBody(fetchMock, "/checkout/sessions");
     expect(body.get("locale")).toBe("pt");
