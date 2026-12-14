@@ -56,6 +56,9 @@ export class ApiKeyAuthenticator {
     if (record.revokedAt !== null) throw AppError.invalidApiKey();
     if (record.expiresAt !== null && record.expiresAt <= now) throw AppError.invalidApiKey();
 
+    // A key minted for a source stops working when that source is switched off.
+    if (record.integration?.state === "disconnected") throw AppError.integrationDisconnected();
+
     // Fire-and-forget: last-used tracking is useful for key hygiene but must
     // never fail or slow down an otherwise valid request.
     void runWithRls({ organizationId: record.organizationId }, () => this.repository.touchLastUsed(record.id, now)).catch(
@@ -66,6 +69,14 @@ export class ApiKeyAuthenticator {
       organizationId: record.organizationId,
       kind: "api-key",
       apiKeyId: record.id,
+      // Absent for a first-party key, which belongs to no integration.
+      integration: record.integration
+        ? {
+            id: record.integration.id,
+            vendor: record.integration.vendor,
+            externalId: record.integration.externalId,
+          }
+        : undefined,
       scopes: record.scopes,
     };
   }

@@ -4,7 +4,7 @@ import { CATALOGUE } from "./catalogue";
 
 describe("catalogue operator docs", () => {
   it("covers every vendor with setup, events and stores", () => {
-    expect(CATALOGUE.length).toBe(9);
+    expect(CATALOGUE.length).toBe(10);
 
     for (const entry of CATALOGUE) {
       expect(entry.docs.setup.length).toBeGreaterThanOrEqual(1);

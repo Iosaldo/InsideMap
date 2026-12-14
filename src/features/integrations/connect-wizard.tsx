@@ -162,6 +162,7 @@ function HandoverConnectDialog({
 }) {
   const connect = useCreateIntegration();
   const [created, setCreated] = useState<CreatedIntegration | null>(null);
+  const secretName = entry.authMode === "api_key" ? "API key" : "signing secret";
 
   return (
     <Dialog
@@ -179,16 +180,22 @@ function HandoverConnectDialog({
           </DialogTitle>
           <DialogDescription className="mt-1">
             {created
-              ? "Configure this endpoint at the provider. The signing secret is shown once."
+              ? `Configure this endpoint at the provider. The ${secretName} is shown once.`
               : entry.description}
           </DialogDescription>
         </div>
         {created && created.webhookUrl && created.signingSecret ? (
           <div className="space-y-3 p-4">
-            <CopyField label="Webhook endpoint" value={created.webhookUrl} />
-            <CopyField label="Signing secret" value={created.signingSecret} />
+            <CopyField
+              label={entry.authMode === "api_key" ? "Traces endpoint" : "Webhook endpoint"}
+              value={created.webhookUrl}
+            />
+            <CopyField
+              label={entry.authMode === "api_key" ? "API key (X-API-Key)" : "Signing secret"}
+              value={created.signingSecret}
+            />
             <p className="text-2xs text-muted-foreground">
-              The signing secret is shown once and cannot be read back.
+              The {secretName} is shown once and cannot be read back.
             </p>
             <div className="flex justify-end">
               <Button size="sm" onClick={() => onOpenChange(false)}>

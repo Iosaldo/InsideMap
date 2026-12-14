@@ -13,6 +13,8 @@ import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import type { Response } from "express";
 
 import { IngestionService } from "./ingestion.service";
+import { isKeptSpan, splitOtlpTraces } from "../../domain/events/adapters/otel.adapter";
+import { NormalizationError } from "../../domain/events/adapters/source-adapter";
 import { Public, RequireScopes } from "../auth/decorators";
 import { SlackWebhookGuard } from "../auth/slack-webhook.guard";
 import { WebhookGuard } from "../auth/webhook.guard";
@@ -27,6 +29,9 @@ import { RateLimitGuard } from "../../common/guards/rate-limit.guard";
 import { PublicRateLimitGuard } from "../../common/guards/public-rate-limit.guard";
 import { AppError } from "../../common/errors/app-error";
 import { success, type SuccessEnvelope } from "../../common/http/envelope";
+
+// shortcut: one sequential insert per span; batch the writes when exports outgrow this.
+const MAX_SPANS_PER_EXPORT = 500;
 
 /**
  * Event ingestion.
@@ -71,6 +76,44 @@ export class IngestionController {
   ): Promise<SuccessEnvelope<{ eventId: string; duplicate: boolean; processId: string | null }>> {
     const result = await this.ingestion.ingest(tenant, "generic", { body, headers });
     return success(result, this.meta(request));
+  }
+
+  @Post("otlp/v1/traces")
+  @UseGuards(RateLimitGuard)
+  @RequireScopes("events:write")
+  @HttpCode(200)
+  @ApiOperation({
+    summary: "Receive an OTLP/JSON trace export",
+    description:
+      "For an OpenTelemetry Collector `otlphttp` exporter with `encoding: json`. " +
+      "Root spans and error spans are stored; other spans are dropped.",
+  })
+  @ApiHeader({ name: "X-API-Key", required: true })
+  @ApiResponse({ status: 200, description: "Export processed; see `partialSuccess`." })
+  @ApiResponse({ status: 401, description: "Missing or invalid API key." })
+  async ingestTraces(
+    @Tenant() tenant: TenantContext,
+    @Body() body: unknown,
+  ): Promise<{ partialSuccess?: { rejectedSpans: number; errorMessage: string } }> {
+    const kept = splitOtlpTraces(body).filter(isKeptSpan);
+    let rejected = Math.max(0, kept.length - MAX_SPANS_PER_EXPORT);
+    let errorMessage = rejected ? `More than ${MAX_SPANS_PER_EXPORT} spans in one export` : "";
+
+    for (const span of kept.slice(0, MAX_SPANS_PER_EXPORT)) {
+      try {
+        await this.ingestion.ingest(tenant, "otel", { body: span, headers: {} });
+      } catch (error) {
+        // Only a bad span is rejected. Anything else fails the request so the
+        // collector retries; idempotency absorbs the spans already stored.
+        if (!(error instanceof NormalizationError || (error instanceof AppError && error.status < 500))) {
+          throw error;
+        }
+        rejected += 1;
+        errorMessage = error.message;
+      }
+    }
+
+    return rejected ? { partialSuccess: { rejectedSpans: rejected, errorMessage } } : {};
   }
 
   @Post("webhooks/slack")

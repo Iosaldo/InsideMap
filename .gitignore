@@ -19,3 +19,7 @@ yarn-error.log*
 *.dump
 *.dump.age
 /backup-out/
+
+# Cloudflare build output
+/.open-next/
+/.wrangler/

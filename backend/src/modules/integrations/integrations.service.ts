@@ -406,8 +406,13 @@ export class IntegrationsService {
 
     return {
       integration: this.toView(result.integration, deliveries, now),
-      webhookUrl: `${this.publicApiUrl()}/webhooks/${entry.vendor}/${credential.prefix}`,
-      signingSecret: webhookSecret,
+      // An `api_key` source sends the key itself; there is nothing to sign.
+      ...(entry.authMode === "api_key"
+        ? { webhookUrl: `${this.publicApiUrl()}/otlp/v1/traces`, signingSecret: credential.plaintext }
+        : {
+            webhookUrl: `${this.publicApiUrl()}/webhooks/${entry.vendor}/${credential.prefix}`,
+            signingSecret: webhookSecret,
+          }),
     };
   }
 

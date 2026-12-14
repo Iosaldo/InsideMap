@@ -1057,7 +1057,7 @@ describe("catalogue availability", () => {
     const unavailable = entries.filter((entry) => !entry.available).map((entry) => entry.vendor);
 
     // Adapter plus, for OAuth/connection, a ConnectorProvider in app.module.ts.
-    expect(available.sort()).toEqual(["generic", "github", "postgres", "slack", "stripe"]);
+    expect(available.sort()).toEqual(["generic", "github", "otel", "postgres", "slack", "stripe"]);
     expect(unavailable.sort()).toEqual([
       "google-workspace",
       "jira",
@@ -1075,7 +1075,7 @@ describe("catalogue availability", () => {
     const token = await tokenFor("admin");
     const entries = await catalogue(token);
 
-    expect(entries).toHaveLength(9);
+    expect(entries).toHaveLength(10);
     for (const entry of entries) {
       expect(entry.docs.setup.length).toBeGreaterThanOrEqual(1);
       expect(entry.docs.events.length).toBeGreaterThan(0);
