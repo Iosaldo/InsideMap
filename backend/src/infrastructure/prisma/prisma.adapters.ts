@@ -1294,6 +1294,16 @@ export class PrismaUserRepository implements UserRepository {
     await this.prisma.user.update({ where: { id }, data: { emailVerifiedAt: new Date(at) } });
   }
 
+  async activateInvited(id: string, at: number): Promise<void> {
+    await this.prisma.$transaction([
+      this.prisma.user.updateMany({ where: { id, status: "INVITED" }, data: { status: "ACTIVE" } }),
+      this.prisma.membership.updateMany({
+        where: { userId: id, status: "INVITED", revokedAt: null },
+        data: { status: "ACTIVE", joinedAt: new Date(at) },
+      }),
+    ]);
+  }
+
   async findMfa(userId: string): Promise<UserMfaRecord | null> {
     const row = await this.prisma.user.findUnique({
       where: { id: userId },

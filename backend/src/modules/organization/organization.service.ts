@@ -37,6 +37,7 @@ import { assertPublicHttpsUrl, hostnameOf } from "../../infrastructure/net/ssrf"
 import { PERMISSIONS, ROLES, ROLE_PERMISSIONS, isRole, type Permission, type Role } from "../auth/authorization";
 import type { RequestOrigin } from "../auth/auth.service";
 import { MfaService } from "../auth/mfa.service";
+import { PasswordResetService } from "../auth/password-reset.service";
 import {
   EntitlementsService,
   type EntitlementsUsage,
@@ -222,6 +223,7 @@ export class OrganizationService {
     private readonly entitlements: EntitlementsService,
     @Inject(CLOCK) private readonly clock: Clock,
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
+    private readonly passwordResets: PasswordResetService,
   ) {}
 
   /**
@@ -268,6 +270,12 @@ export class OrganizationService {
       email: result.user.email,
       role: input.role,
     }, now);
+
+    // A person who already has an account joins at once and needs no link.
+    if (result.user.status === "invited") {
+      const organization = await this.accounts.findOrganizationById(context.organizationId);
+      await this.passwordResets.sendInvitation(result.user, organization?.name ?? "a team", context.origin);
+    }
 
     return toMemberView(result.user, result.membership);
   }

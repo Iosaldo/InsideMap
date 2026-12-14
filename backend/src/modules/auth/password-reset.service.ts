@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { Inject, Injectable, Logger } from "@nestjs/common";
 
 import { PasswordService } from "./password.service";
-import { passwordResetMail } from "./transactional-mail";
+import { invitationMail, passwordResetMail } from "./transactional-mail";
 import { AppError } from "../../common/errors/app-error";
 import { AppConfigService } from "../../config/config.service";
 import {
@@ -46,6 +46,9 @@ import type { RequestOrigin } from "./auth.service";
  */
 const RESET_TTL_MS = 60 * 60 * 1000;
 
+/** An invitation waits for someone to read their mail, so it lives longer than a reset. */
+const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
 export interface ForgotPasswordResult {
   /**
    * Whether this deployment has a mailer, not whether this address received
@@ -82,8 +85,9 @@ export class PasswordResetService {
     const normalised = email.trim().toLowerCase();
     const user = await this.users.findByEmail(normalised);
 
-    // A suspended or invited account must not be resettable into an active one.
-    if (!user || user.status !== "active") {
+    // A suspended account must not be resettable into an active one. An invited
+    // one may: it is how an invitee whose link expired gets a new one.
+    if (!user || user.status === "suspended") {
       await this.recordAudit({
         actorUserId: user?.id ?? null,
         actorEmail: normalised,
@@ -98,24 +102,7 @@ export class PasswordResetService {
       return { delivered: this.email.configured };
     }
 
-    // Only the newest link works. A link sitting in an old inbox — or in an
-    // inbox someone else now controls — stops being useful the moment another
-    // is issued.
-    await this.resets.invalidateOutstanding(user.id, now);
-
-    const token = randomBytes(32).toString("base64url");
-    const expiresAt = now + RESET_TTL_MS;
-
-    await this.resets.create({
-      id: this.ids.generate("pwr"),
-      userId: user.id,
-      tokenHash: hashToken(token),
-      email: user.email,
-      createdAt: now,
-      expiresAt,
-      consumedAt: null,
-      requestedIp: origin.ip,
-    });
+    const token = await this.issueToken(user, origin, now, RESET_TTL_MS);
 
     await this.recordAudit({
       actorUserId: user.id,
@@ -139,6 +126,53 @@ export class PasswordResetService {
   }
 
   /**
+   * Mails an invitee the link that sets their first password.
+   *
+   * Never throws: the membership is already stored, and the invitee can still
+   * ask for a link through "forgot password".
+   */
+  async sendInvitation(
+    user: { id: string; email: string },
+    organizationName: string,
+    origin: RequestOrigin,
+  ): Promise<void> {
+    try {
+      const token = await this.issueToken(user, origin, this.clock.now(), INVITE_TTL_MS);
+      const mail = invitationMail(this.config.get("CONSOLE_URL"), token, organizationName);
+      await this.email.send({
+        to: user.email,
+        subject: `You were invited to ${organizationName} on InsideMap`,
+        body: mail.body,
+        html: mail.html,
+      });
+    } catch (error) {
+      this.logger.warn({ error, userId: user.id }, "invitation email was not sent");
+    }
+  }
+
+  /** Only the newest link works: one in an old inbox stops working once another is issued. */
+  private async issueToken(
+    user: { id: string; email: string },
+    origin: RequestOrigin,
+    now: number,
+    ttlMs: number,
+  ): Promise<string> {
+    await this.resets.invalidateOutstanding(user.id, now);
+    const token = randomBytes(32).toString("base64url");
+    await this.resets.create({
+      id: this.ids.generate("pwr"),
+      userId: user.id,
+      tokenHash: hashToken(token),
+      email: user.email,
+      createdAt: now,
+      expiresAt: now + ttlMs,
+      consumedAt: null,
+      requestedIp: origin.ip,
+    });
+    return token;
+  }
+
+  /**
    * Redeems a link and sets the new password.
    *
    * The address on the token is compared against the account's current one: a
@@ -155,7 +189,7 @@ export class PasswordResetService {
     }
 
     const user = await this.users.findById(record.userId);
-    if (!user || user.status !== "active" || user.email !== record.email) {
+    if (!user || user.status === "suspended" || user.email !== record.email) {
       throw AppError.invalidVerificationToken();
     }
 
@@ -169,6 +203,7 @@ export class PasswordResetService {
     // Presenting the emailed token proved inbox control — the same bar as
     // clicking a verification link. Invitees set their first password this way.
     await this.users.markEmailVerified(user.id, now);
+    if (user.status === "invited") await this.users.activateInvited(user.id, now);
 
     await this.recordAudit({
       actorUserId: user.id,
