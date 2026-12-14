@@ -10,6 +10,7 @@ import {
   Radar,
   CreditCard,
   Settings,
+  Sparkles,
   Users,
   Waypoints,
   type LucideIcon,
@@ -38,6 +39,12 @@ export const NAV_SECTIONS: NavSection[] = [
         label: "Overview",
         icon: LayoutGrid,
         description: "Operational state, emerging risks and priority actions",
+      },
+      {
+        href: "/katta",
+        label: "Katta",
+        icon: Sparkles,
+        description: "Ask what is happening. Katta reads the process and does not change it",
       },
       {
         href: "/processes",
@@ -130,6 +137,7 @@ export const BRAND_ICON = Boxes;
  */
 export const SEGMENT_LABELS: Record<string, string> = {
   dashboard: "Overview",
+  katta: "Katta",
   processes: "Process Intelligence",
   "process-map": "Process Map",
   events: "Events",

@@ -78,6 +78,23 @@ services:
         sync: false
       - key: SLACK_SIGNING_SECRET
         sync: false
+      # Catalogued OAuth connectors with no adapter yet. Empty until the
+      # operator pastes both halves. A value here does not enable Connect.
+      - key: TEAMS_CONNECTOR_CLIENT_ID
+        sync: false
+      - key: TEAMS_CONNECTOR_CLIENT_SECRET
+        sync: false
+      - key: NOTION_CONNECTOR_CLIENT_ID
+        sync: false
+      - key: NOTION_CONNECTOR_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_WORKSPACE_CONNECTOR_CLIENT_ID
+        sync: false
+      - key: GOOGLE_WORKSPACE_CONNECTOR_CLIENT_SECRET
+        sync: false
+      # Production refuses RFC1918 Postgres hosts. Self-hosted workers opt in.
+      - key: POSTGRES_CONNECTOR_ALLOW_PRIVATE
+        value: "false"
       # Off by default. After approval, set this to "true" in the Dashboard so
       # the API process consumes the Redis stream. Do not turn it on from this
       # Blueprint until that decision is made.

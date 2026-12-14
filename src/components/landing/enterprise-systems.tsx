@@ -17,9 +17,9 @@ import { Section, SectionIntro } from "@/components/landing/section";
 
 /**
  * `examples` are connectors with a registered adapter — the pipeline can
- * normalize their payloads today. `planned` are catalogued but not yet
- * receivable, and are labelled as such rather than listed alongside as if they
- * were the same thing.
+ * normalize their payloads today. `planned` are catalogued and waiting on
+ * production environment variables. They stay unreadable until an adapter
+ * exists, so they are labelled apart from the ones that can be connected.
  *
  * Keep this in step with `backend/src/modules/integrations/catalogue.ts` and the
  * adapters registered in `app.module.ts`. The console derives availability from
@@ -72,7 +72,7 @@ export function EnterpriseSystems() {
 
               {category.planned.length > 0 && (
                 <>
-                  <p className="eyebrow mt-3">In development</p>
+                  <p className="eyebrow mt-3">Waiting for environment</p>
                   <ul className="mt-2.5 flex flex-wrap gap-1.5">
                     {category.planned.map((example) => (
                       <li
@@ -101,8 +101,9 @@ export function EnterpriseSystems() {
           generic collector. Connectors under{" "}
           <span className="font-medium text-foreground">Available today</span> can be connected and
           will receive events now; those under{" "}
-          <span className="font-medium text-foreground">In development</span> are catalogued but not
-          yet readable, and InsideMap will not let you connect one until it is.
+          <span className="font-medium text-foreground">Waiting for environment</span> are
+          catalogued and waiting on production credentials. InsideMap will not let you connect one
+          until it can read their events.
         </p>
       </Reveal>
     </Section>

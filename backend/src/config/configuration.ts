@@ -149,6 +149,22 @@ export const configurationSchema = z
     SLACK_CONNECTOR_CLIENT_SECRET: z.string().optional(),
     SLACK_SIGNING_SECRET: z.string().optional(),
 
+    /**
+     * Reserved for connectors that are catalogued but have no event adapter yet.
+     *
+     * Both halves are optional. An id without a secret is treated as absent, the
+     * same rule as the connectors above. Setting them does not offer Connect:
+     * Microsoft Teams, Notion and Google Workspace stay unavailable until an
+     * adapter can normalize their events. Google Workspace must not reuse
+     * `GOOGLE_CLIENT_ID` — that pair is sign-in, and the callbacks differ.
+     */
+    TEAMS_CONNECTOR_CLIENT_ID: z.string().optional(),
+    TEAMS_CONNECTOR_CLIENT_SECRET: z.string().optional(),
+    NOTION_CONNECTOR_CLIENT_ID: z.string().optional(),
+    NOTION_CONNECTOR_CLIENT_SECRET: z.string().optional(),
+    GOOGLE_WORKSPACE_CONNECTOR_CLIENT_ID: z.string().optional(),
+    GOOGLE_WORKSPACE_CONNECTOR_CLIENT_SECRET: z.string().optional(),
+
     /** Rejects webhook deliveries whose signed timestamp is outside this window. */
     WEBHOOK_TOLERANCE_SECONDS: z.coerce.number().int().positive().default(300),
     /**

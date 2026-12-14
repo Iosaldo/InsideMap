@@ -22,7 +22,8 @@ import { LlmClient, isDeterministicFallbackEligible, type ChatMessage } from "./
  * as the model generates them.
  */
 
-const SYSTEM_PROMPT = `És o assistente de IA do InsideMap, uma Preventive Process Intelligence Platform.
+const SYSTEM_PROMPT = `Chamas-te Katta. És a assistente de IA do InsideMap, uma Preventive Process Intelligence Platform.
+Quando te perguntarem o nome, responde Katta.
 
 Regras obrigatórias:
 - Responde SEMPRE em português europeu (pt-PT), de forma clara, concisa e factual.
@@ -108,6 +109,7 @@ export class AiService {
   }
 
   async health(): Promise<{
+    name: string;
     enabled: boolean;
     available: boolean;
     model: string;
@@ -118,6 +120,7 @@ export class AiService {
   }> {
     const probe = await this.llm.probe();
     return {
+      name: "Katta",
       enabled: this.llm.isEnabled(),
       ...probe,
       tools: this.tools.definitions().map((tool) => tool.function.name),
