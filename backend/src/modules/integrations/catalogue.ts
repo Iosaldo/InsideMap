@@ -198,12 +198,14 @@ export const CATALOGUE: readonly CatalogueEntry[] = [
     },
     docs: {
       setup: [
-        "Not offered yet. When it is, you will authorize Microsoft Graph and pick the channels to watch.",
+        "Production is waiting on TEAMS_CONNECTOR_CLIENT_ID and TEAMS_CONNECTOR_CLIENT_SECRET. Both halves are required; one without the other stays off.",
+        "Connect stays unavailable until InsideMap can read Teams events. Setting those variables does not start authorization.",
       ],
       events: "Message and meeting events from the teams and channels you connect.",
       stores:
         "Channel identity and event type. Message text is treated as sensitive and will not be stored unless a later setting opts in.",
-      limits: "No adapter is registered. Connecting would create a source that never receives anything.",
+      limits:
+        "Waiting on TEAMS_CONNECTOR_CLIENT_ID and TEAMS_CONNECTOR_CLIENT_SECRET. No adapter is registered, so Connect stays unavailable.",
     },
   },
   {
@@ -214,11 +216,13 @@ export const CATALOGUE: readonly CatalogueEntry[] = [
     authMode: "webhook_handover",
     docs: {
       setup: [
-        "Not offered yet. When it is, Connect will mint a webhook URL and signing secret for you to register in Jira.",
+        "Jira has no platform client id. Connect will mint a webhook URL and a signing secret when an adapter can read issue transitions.",
+        "Connect stays unavailable until that adapter exists. There is nothing to set in the environment for this connector.",
       ],
       events: "Issue transitions — created, updated, and status changes where process delay shows up.",
       stores: "Issue id, project, status and timestamps. Description bodies are not required for detection.",
-      limits: "No adapter is registered. Connecting would create a source that never receives anything.",
+      limits:
+        "No platform credential. No adapter is registered, so Connect stays unavailable.",
     },
   },
   {
@@ -229,11 +233,13 @@ export const CATALOGUE: readonly CatalogueEntry[] = [
     authMode: "oauth",
     docs: {
       setup: [
-        "Not offered yet. When it is, you will authorize Notion and pick the pages or databases to watch.",
+        "Production is waiting on NOTION_CONNECTOR_CLIENT_ID and NOTION_CONNECTOR_CLIENT_SECRET. Both halves are required; one without the other stays off.",
+        "Connect stays unavailable until InsideMap can read Notion events. Setting those variables does not start authorization.",
       ],
       events: "Page and database updates for processes that run on documents.",
       stores: "Page or database identity, event type and timestamps — not page body content.",
-      limits: "No adapter is registered. Connecting would create a source that never receives anything.",
+      limits:
+        "Waiting on NOTION_CONNECTOR_CLIENT_ID and NOTION_CONNECTOR_CLIENT_SECRET. No adapter is registered, so Connect stays unavailable.",
     },
   },
   {
@@ -244,11 +250,13 @@ export const CATALOGUE: readonly CatalogueEntry[] = [
     authMode: "oauth",
     docs: {
       setup: [
-        "Not offered yet. When it is, you will authorize Google and pick Drive or Calendar resources to watch.",
+        "Production is waiting on GOOGLE_WORKSPACE_CONNECTOR_CLIENT_ID and GOOGLE_WORKSPACE_CONNECTOR_CLIENT_SECRET. Both halves are required. Do not reuse the Google sign-in client.",
+        "Connect stays unavailable until InsideMap can read Drive and Calendar events. Setting those variables does not start authorization.",
       ],
       events: "Drive and Calendar activity that marks work moving through a process.",
       stores: "Resource identity, event type and timestamps — not file contents or event descriptions.",
-      limits: "No adapter is registered. Connecting would create a source that never receives anything.",
+      limits:
+        "Waiting on GOOGLE_WORKSPACE_CONNECTOR_CLIENT_ID and GOOGLE_WORKSPACE_CONNECTOR_CLIENT_SECRET. No adapter is registered, so Connect stays unavailable.",
     },
   },
   {

@@ -201,6 +201,7 @@ describe("AiService — health", () => {
 
     const service = new AiService(llm, tools, makeConfig());
     const health = await service.health();
+    expect(health.name).toBe("Katta");
     expect(health.enabled).toBe(true);
     expect(health.available).toBe(true);
     expect(health.tools).toEqual(["listSignals", "getOperationalHealth"]);
