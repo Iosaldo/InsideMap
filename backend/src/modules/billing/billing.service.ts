@@ -11,6 +11,7 @@ import {
   BILLING_PROVIDER,
   BILLING_STORE,
   CLOCK,
+  EMAIL_SENDER,
   ID_GENERATOR,
   USER_REPOSITORY,
   type AccountRepository,
@@ -20,6 +21,7 @@ import {
   type BillingStore,
   type BillingWebhookEvent,
   type Clock,
+  type EmailSender,
   type IdGenerator,
   type SubscriptionRecord,
   type UserRepository,
@@ -91,6 +93,7 @@ export class BillingService {
     @Inject(ID_GENERATOR) private readonly ids: IdGenerator,
     private readonly entitlements: EntitlementsService,
     private readonly config: AppConfigService,
+    @Inject(EMAIL_SENDER) private readonly email: EmailSender,
   ) {}
 
   catalogue(): PublicPlanView[] {
@@ -603,7 +606,34 @@ export class BillingService {
       await this.systemAudit(current.organizationId, "payment.failed", {
         invoice: stringField(data, "id") ?? "",
       });
+      await this.notifyPaymentFailed(current.organizationId);
     });
+  }
+
+  /**
+   * Tells the owners their card was declined.
+   *
+   * Never throws: a mail problem must not make Stripe retry an event whose
+   * subscription change is already stored.
+   */
+  private async notifyPaymentFailed(organizationId: string): Promise<void> {
+    try {
+      const url = `${this.config.get("CONSOLE_URL").replace(/\/+$/, "")}/settings/billing`;
+      const members = await this.users.listOrganizationMembers(organizationId);
+      for (const { user, membership } of members) {
+        if (membership.role !== "owner" || membership.status !== "active" || user.status !== "active") continue;
+        await this.email.send({
+          to: user.email,
+          subject: "Your InsideMap payment failed",
+          body:
+            "We could not charge the card for your InsideMap subscription.\n\n" +
+            `Sign in and open Billing to update your payment method:\n${url}\n\n` +
+            "InsideMap never asks for card details by email.",
+        });
+      }
+    } catch (error) {
+      this.logger.warn({ error, organizationId }, "payment failure email was not sent");
+    }
   }
 
   private async onPaymentActionRequired(event: BillingWebhookEvent): Promise<void> {
