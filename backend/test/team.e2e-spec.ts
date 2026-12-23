@@ -2,6 +2,7 @@ import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { createHarness, type Harness } from "./harness";
+import { tokenFromEmail } from "./mail";
 
 /**
  * Managing members, end to end.
@@ -57,6 +58,18 @@ describe("inviting", () => {
       .post(`${BASE}/auth/login`)
       .send({ email: "newcomer@example.test", password: "" })
       .expect(400);
+
+    // The invitation mail sets the first password and activates the account.
+    const mail = harness.lastOutboundEmail();
+    expect(mail?.to).toBe("newcomer@example.test");
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/reset-password`)
+      .send({ token: tokenFromEmail(mail), password: "a-newcomer-password" })
+      .expect(200);
+    await request(harness.app.getHttpServer())
+      .post(`${BASE}/auth/login`)
+      .send({ email: "newcomer@example.test", password: "a-newcomer-password" })
+      .expect(200);
 
     await request(harness.app.getHttpServer())
       .post(`${BASE}/auth/login`)

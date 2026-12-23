@@ -819,6 +819,16 @@ export class MemoryUserRepository implements UserRepository {
     if (user) this.users.set(id, { ...user, emailVerifiedAt: at });
   }
 
+  async activateInvited(id: string, at: number): Promise<void> {
+    const user = this.users.get(id);
+    if (user?.status === "invited") this.users.set(id, { ...user, status: "active" });
+    for (const [key, membership] of this.memberships) {
+      if (membership.userId === id && membership.status === "invited" && membership.revokedAt === null) {
+        this.memberships.set(key, { ...membership, status: "active", joinedAt: at });
+      }
+    }
+  }
+
   async findMfa(userId: string): Promise<UserMfaRecord | null> {
     const user = this.users.get(userId);
     if (!user) return null;

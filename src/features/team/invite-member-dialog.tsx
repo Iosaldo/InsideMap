@@ -55,7 +55,7 @@ export function InviteMemberDialog() {
     try {
       const member = await invite.mutateAsync({ email, name, role });
       toast.success(`${member.name} was invited as ${member.role}`, {
-        description: "They must set their own password before they can sign in.",
+        description: "If they are new to InsideMap, we emailed them a link to set their password.",
       });
       setOpen(false);
       reset();
