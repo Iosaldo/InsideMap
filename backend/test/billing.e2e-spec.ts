@@ -2,7 +2,7 @@ import request from "supertest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { PLAN_LIMITS } from "../src/modules/entitlements/plan-limits";
-import { BILLING_STORE } from "../src/ports";
+import { BILLING_STORE, EMAIL_SENDER, type EmailSender } from "../src/ports";
 import { createHarness, type Harness } from "./harness";
 
 const BASE = "/api/v1";
@@ -77,6 +77,33 @@ describe("webhooks", () => {
     const row = await store.findSubscription(harness.organizationId);
     expect(row?.plan).toBe("starter");
     expect(row?.externalSubscriptionId).toBe("sub_stripe_1");
+  });
+
+  it("emails the owner when a payment fails", async () => {
+    const owner = await ownerSession();
+    const post = (payload: object) =>
+      request(harness.app.getHttpServer())
+        .post(`${BASE}/billing/webhooks/stripe`)
+        .set("stripe-signature", "whsec_test")
+        .send(payload)
+        .expect(200);
+
+    await post({
+      id: "evt_mail_sub",
+      type: "customer.subscription.updated",
+      data: {
+        id: "sub_mail_1",
+        customer: "cus_mail",
+        status: "active",
+        metadata: { organizationId: harness.organizationId, plan: "starter", interval: "month" },
+      },
+    });
+    await post({ id: "evt_mail_fail", type: "invoice.payment_failed", data: { id: "in_1", subscription: "sub_mail_1" } });
+
+    const mail = harness.app.get<EmailSender>(EMAIL_SENDER).lastSent();
+    expect(mail?.to).toBe(owner.email);
+    expect(mail?.subject).toBe("Your InsideMap payment failed");
+    expect(mail?.body).toContain("/settings/billing");
   });
 
   it("rejects a webhook with the wrong signature", async () => {
