@@ -51,6 +51,16 @@ export function passwordResetMail(consoleUrl: string, token: string): Transactio
   });
 }
 
+export function invitationMail(consoleUrl: string, token: string, organizationName: string): TransactionalMailBody {
+  return tokenMail({
+    intro: `You were invited to ${organizationName} on InsideMap.`,
+    url: consoleTokenUrl(consoleUrl, "/reset-password", token),
+    linkLabel: "Set your password and join",
+    tokenLine: `Use this token within 7 days: ${token}`,
+    outro: "If you were not expecting this, you can ignore it.",
+  });
+}
+
 function tokenMail(input: {
   intro: string;
   url: string;
