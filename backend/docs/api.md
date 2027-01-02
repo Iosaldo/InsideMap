@@ -362,6 +362,20 @@ The signature must cover the **exact bytes sent**. Deliveries outside
 
 Same 202 response as `/events`.
 
+### `POST /otlp/v1/traces`
+
+OTLP/HTTP JSON trace export. Requires `events:write` (`X-API-Key`). Used by an OpenTelemetry Collector `otlphttp` exporter with `encoding: json`, and by the OpenLLMetry / Traceloop SDK pointed at this URL.
+
+Root spans, error spans and LLM calls (`gen_ai.*` or `traceloop.span.kind` of `llm` / `tool`) are stored; other successful child spans are dropped. 1 MB body, 500 stored spans per export. Gzip is accepted. Protobuf, logs and metrics are not.
+
+The integration vendor on the key is the `source` stamped on each event (`otel` or `openllmetry`). A first-party key stamps `otel`. Prompts, completions and message bodies are dropped before storage.
+
+The response is the OTLP partial-success object, empty on a full accept:
+
+```json
+{ "partialSuccess": { "rejectedSpans": 1, "errorMessage": "…" } }
+```
+
 ### `GET /events` · `GET /events/:id`
 
 Requires `events:read`. Cursor-paginated; `limit` defaults to 50 and is clamped

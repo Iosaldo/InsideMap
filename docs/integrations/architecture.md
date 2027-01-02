@@ -26,7 +26,7 @@ The catalogue `authMode` tells the wizard which step to inject:
 - `webhook_handover` — mint URL + signing secret (Stripe, generic)
 - `oauth` — three-leg authorize / callback / pick resource (GitHub repositories, Slack channels)
 - `github_app` — installation JWT (not yet registered)
-- `api_key` — encrypted secret, never returned
+- `api_key` — encrypted secret, never returned (OpenTelemetry and OpenLLMetry share `POST /otlp/v1/traces`)
 - `connection` — encrypted connection JSON (PostgreSQL). Probe before persist, then map tables.
 
 ## Evidence

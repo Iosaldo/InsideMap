@@ -13,7 +13,11 @@ import { ApiHeader, ApiOperation, ApiResponse, ApiTags } from "@nestjs/swagger";
 import type { Response } from "express";
 
 import { IngestionService } from "./ingestion.service";
-import { isKeptSpan, splitOtlpTraces } from "../../domain/events/adapters/otel.adapter";
+import {
+  isKeptSpan,
+  isOtlpSource,
+  splitOtlpTraces,
+} from "../../domain/events/adapters/otel.adapter";
 import { NormalizationError } from "../../domain/events/adapters/source-adapter";
 import { Public, RequireScopes } from "../auth/decorators";
 import { SlackWebhookGuard } from "../auth/slack-webhook.guard";
@@ -85,8 +89,10 @@ export class IngestionController {
   @ApiOperation({
     summary: "Receive an OTLP/JSON trace export",
     description:
-      "For an OpenTelemetry Collector `otlphttp` exporter with `encoding: json`. " +
-      "Root spans and error spans are stored; other spans are dropped.",
+      "For an OpenTelemetry Collector `otlphttp` exporter with `encoding: json`, " +
+      "or an OpenLLMetry / Traceloop SDK pointed at this URL. " +
+      "Root spans, error spans and LLM calls (`gen_ai.*`) are stored; other child spans are dropped. " +
+      "The `source` stamped on each event is the integration vendor (`otel` or `openllmetry`).",
   })
   @ApiHeader({ name: "X-API-Key", required: true })
   @ApiResponse({ status: 200, description: "Export processed; see `partialSuccess`." })
@@ -98,10 +104,12 @@ export class IngestionController {
     const kept = splitOtlpTraces(body).filter(isKeptSpan);
     let rejected = Math.max(0, kept.length - MAX_SPANS_PER_EXPORT);
     let errorMessage = rejected ? `More than ${MAX_SPANS_PER_EXPORT} spans in one export` : "";
+    const vendor = tenant.integration?.vendor;
+    const source = isOtlpSource(vendor) ? vendor : "otel";
 
     for (const span of kept.slice(0, MAX_SPANS_PER_EXPORT)) {
       try {
-        await this.ingestion.ingest(tenant, "otel", { body: span, headers: {} });
+        await this.ingestion.ingest(tenant, source, { body: span, headers: {} });
       } catch (error) {
         // Only a bad span is rejected. Anything else fails the request so the
         // collector retries; idempotency absorbs the spans already stored.

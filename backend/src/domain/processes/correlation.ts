@@ -25,6 +25,23 @@ export function deriveProcessId(
   const explicit = mappings.get(`${event.source}:${event.eventType}`) ?? mappings.get(event.eventType);
   if (explicit) return explicit;
 
+  // LLM calls share the `llm.<operation>` family, so the prefix would collapse
+  // every app into one process named `llm`. The emitting service is the process,
+  // matching how OpenTelemetry groups by `service.name`.
+  if (event.eventType.startsWith("llm.")) {
+    const service =
+      (typeof event.metadata.service === "string" && event.metadata.service) ||
+      event.entityId?.split("/")[0];
+    if (service) {
+      const fromService = service
+        .replace(/\./g, "-")
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, "");
+      if (fromService.length > 0) return fromService;
+    }
+  }
+
   const [prefix] = event.eventType.split(".");
   if (!prefix) return null;
 
