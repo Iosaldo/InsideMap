@@ -16,6 +16,7 @@ import {
   USER_REPOSITORY,
   type AccountRepository,
   type AuditLog,
+  isBillingCustomerNotFoundError,
   type BillingInvoice,
   type BillingProvider,
   type BillingStore,
@@ -142,10 +143,7 @@ export class BillingService {
     await this.ensureDefaultSubscription(organizationId, "free");
     const resolved = await this.entitlements.resolve(organizationId);
     const subscription = resolved.subscription;
-    const invoices =
-      subscription?.externalCustomerId && this.provider.configured
-        ? await this.provider.listInvoices(subscription.externalCustomerId)
-        : [];
+    const invoices = await this.listInvoicesOrEmpty(organizationId, subscription);
 
     const trial = trialView(subscription, this.clock.now());
 
@@ -204,21 +202,15 @@ export class BillingService {
       return { url: input.successUrl };
     }
     const trialDays = this.config.get("BILLING_TRIAL_DAYS");
-    const customerId = await this.provider.ensureCustomer({
+    const storedCustomerId = existing.externalCustomerId;
+    let customerId = await this.provider.ensureCustomer({
       organizationId: actor.organizationId,
       email,
       name: organization.name,
-      existingCustomerId: existing.externalCustomerId,
+      existingCustomerId: storedCustomerId,
     });
-    if (customerId !== existing.externalCustomerId) {
-      await this.store.upsertSubscription({
-        ...existing,
-        externalCustomerId: customerId,
-        updatedAt: this.clock.now(),
-      });
-    }
-
-    const session = await this.provider.createCheckoutSession({
+    await this.persistCustomerId(existing, customerId);
+    const checkoutInput = {
       organizationId: actor.organizationId,
       organizationName: organization.name,
       email,
@@ -227,8 +219,24 @@ export class BillingService {
       trialDays: trialDays > 0 ? trialDays : null,
       successUrl: input.successUrl,
       cancelUrl: input.cancelUrl,
-      customerId,
-    });
+    };
+
+    let session: { url: string; sessionId: string };
+    try {
+      session = await this.provider.createCheckoutSession({ ...checkoutInput, customerId });
+    } catch (error) {
+      if (!isBillingCustomerNotFoundError(error) || customerId !== storedCustomerId) {
+        throw error;
+      }
+      customerId = await this.provider.ensureCustomer({
+        organizationId: actor.organizationId,
+        email,
+        name: organization.name,
+        existingCustomerId: null,
+      });
+      await this.persistCustomerId(existing, customerId);
+      session = await this.provider.createCheckoutSession({ ...checkoutInput, customerId });
+    }
 
     await this.recordAudit(actor, "billing.checkout_started", {
       plan: input.plan,
@@ -243,12 +251,24 @@ export class BillingService {
     if (!subscription?.externalCustomerId) {
       throw AppError.invalidState("subscription", "no Stripe customer", "open the billing portal");
     }
-    const session = await this.provider.createPortalSession({
-      customerId: subscription.externalCustomerId,
-      returnUrl,
-    });
-    await this.recordAudit(actor, "billing.portal_opened", {});
-    return { url: session.url };
+    const storedCustomerId = subscription.externalCustomerId;
+    try {
+      const session = await this.provider.createPortalSession({
+        customerId: storedCustomerId,
+        returnUrl,
+      });
+      await this.recordAudit(actor, "billing.portal_opened", {});
+      return { url: session.url };
+    } catch (error) {
+      if (!isBillingCustomerNotFoundError(error)) throw error;
+      const customerId = await this.recreateCustomerForActor(actor, subscription);
+      const session = await this.provider.createPortalSession({
+        customerId,
+        returnUrl,
+      });
+      await this.recordAudit(actor, "billing.portal_opened", {});
+      return { url: session.url };
+    }
   }
 
   async cancel(actor: BillingActor, atPeriodEnd = true): Promise<BillingOverview> {
@@ -691,6 +711,54 @@ export class BillingService {
       { eventId: event.id, type: event.type, created: event.created, organizationId },
       "skipping stale stripe billing event",
     );
+  }
+
+  private async listInvoicesOrEmpty(
+    organizationId: string,
+    subscription: SubscriptionRecord | null,
+  ): Promise<BillingInvoice[]> {
+    if (!subscription?.externalCustomerId || !this.provider.configured) return [];
+    try {
+      return await this.provider.listInvoices(subscription.externalCustomerId);
+    } catch (error) {
+      if (!isBillingCustomerNotFoundError(error)) throw error;
+      this.logger.warn(
+        { organizationId, customerId: subscription.externalCustomerId },
+        "stored Stripe customer is missing in the current mode; returning zero invoices",
+      );
+      return [];
+    }
+  }
+
+  private async persistCustomerId(
+    existing: SubscriptionRecord,
+    customerId: string,
+  ): Promise<SubscriptionRecord> {
+    if (customerId === existing.externalCustomerId) return existing;
+    return this.store.upsertSubscription({
+      ...existing,
+      externalCustomerId: customerId,
+      updatedAt: this.clock.now(),
+    });
+  }
+
+  private async recreateCustomerForActor(
+    actor: BillingActor,
+    existing: SubscriptionRecord,
+  ): Promise<string> {
+    const organization = await this.accounts.findOrganizationById(actor.organizationId);
+    if (!organization) throw AppError.notFound("organization");
+    const user = actor.userId ? await this.users.findById(actor.userId) : null;
+    const email = user?.email;
+    if (!email) throw AppError.validation("Opening the billing portal requires a signed-in owner.");
+    const customerId = await this.provider.ensureCustomer({
+      organizationId: actor.organizationId,
+      email,
+      name: organization.name,
+      existingCustomerId: null,
+    });
+    await this.persistCustomerId(existing, customerId);
+    return customerId;
   }
 
   private async recordAudit(

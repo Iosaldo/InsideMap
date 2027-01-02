@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AppConfigService } from "../../config/config.service";
 import { AppError } from "../../common/errors/app-error";
+import { BillingCustomerNotFoundError } from "../../ports";
 import { StripeBillingProvider, verifyStripeSignature } from "./stripe.provider";
 
 describe("verifyStripeSignature", () => {
@@ -108,8 +109,10 @@ describe("StripeBillingProvider", () => {
     expect(body.get("subscription_data[trial_period_days]")).toBeNull();
   });
 
-  it("reuses an existing customer id without calling Stripe", async () => {
-    const fetchMock = mockStripeFetch();
+  it("reuses an existing customer id after confirming it in Stripe", async () => {
+    const fetchMock = mockStripeFetch({
+      "GET /customers/cus_existing": { id: "cus_existing" },
+    });
     vi.stubGlobal("fetch", fetchMock);
     const provider = new StripeBillingProvider(billingConfig("false"));
     await expect(
@@ -120,7 +123,59 @@ describe("StripeBillingProvider", () => {
         existingCustomerId: "cus_existing",
       }),
     ).resolves.toBe("cus_existing");
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0]?.[0])).toContain("/customers/cus_existing");
+  });
+
+  it("creates a replacement customer when the stored id is missing in this Stripe mode", async () => {
+    const fetchMock = mockStripeFetch({
+      "GET /customers/cus_stale": stripeMissingCustomer("cus_stale", "id"),
+      "/customers/search": { data: [] },
+      "GET /customers?": { data: [] },
+      "POST /customers": { id: "cus_live" },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const provider = new StripeBillingProvider(billingConfig("false"));
+    await expect(
+      provider.ensureCustomer({
+        organizationId: "org_1",
+        email: "owner@example.test",
+        name: "Acme",
+        existingCustomerId: "cus_stale",
+      }),
+    ).resolves.toBe("cus_live");
+    expect(formBody(fetchMock, "/customers").get("metadata[organizationId]")).toBe("org_1");
+    const customerPosts = fetchMock.mock.calls.filter((entry) => {
+      const url = String(entry[0]);
+      const method = (entry[1] as RequestInit | undefined)?.method ?? "GET";
+      return method === "POST" && url.endsWith("/customers");
+    });
+    expect(customerPosts).toHaveLength(1);
+  });
+
+  it("treats a deleted Stripe customer as missing and creates a replacement once", async () => {
+    const fetchMock = mockStripeFetch({
+      "GET /customers/cus_deleted": { id: "cus_deleted", deleted: true },
+      "/customers/search": { data: [] },
+      "GET /customers?": { data: [] },
+      "POST /customers": { id: "cus_live" },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const provider = new StripeBillingProvider(billingConfig("false"));
+    await expect(
+      provider.ensureCustomer({
+        organizationId: "org_1",
+        email: "owner@example.test",
+        name: "Acme",
+        existingCustomerId: "cus_deleted",
+      }),
+    ).resolves.toBe("cus_live");
+    const customerPosts = fetchMock.mock.calls.filter((entry) => {
+      const url = String(entry[0]);
+      const method = (entry[1] as RequestInit | undefined)?.method ?? "GET";
+      return method === "POST" && url.endsWith("/customers");
+    });
+    expect(customerPosts).toHaveLength(1);
   });
 
   it("creates a customer when search and email lookup miss", async () => {
@@ -204,6 +259,58 @@ describe("StripeBillingProvider", () => {
     ]);
   });
 
+  it("maps resource_missing No such customer even when param is retrieve id", async () => {
+    const fetchMock = mockStripeFetch({
+      "/invoices?": stripeMissingCustomer("cus_gone", "id"),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const provider = new StripeBillingProvider(billingConfig("false"));
+    await expect(provider.listInvoices("cus_gone")).rejects.toBeInstanceOf(BillingCustomerNotFoundError);
+  });
+
+  it("maps resource_missing on a customer to BillingCustomerNotFoundError", async () => {
+    const missing = stripeMissingCustomer("cus_gone", "customer");
+    const fetchMock = mockStripeFetch({
+      "/invoices?": missing,
+      "/checkout/sessions": missing,
+      "/billing_portal/sessions": missing,
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const provider = new StripeBillingProvider(billingConfig("false"));
+
+    await expect(provider.listInvoices("cus_gone")).rejects.toBeInstanceOf(BillingCustomerNotFoundError);
+    await expect(provider.createCheckoutSession(checkoutInput)).rejects.toBeInstanceOf(
+      BillingCustomerNotFoundError,
+    );
+    await expect(
+      provider.createPortalSession({ customerId: "cus_gone", returnUrl: "https://console.test/billing" }),
+    ).rejects.toBeInstanceOf(BillingCustomerNotFoundError);
+  });
+
+  it("leaves other Stripe errors as dependency_unavailable", async () => {
+    const fetchMock = mockStripeFetch({
+      "/invoices?": {
+        $error: true,
+        error: { code: "api_error", message: "Stripe is down" },
+      },
+      "/checkout/sessions": {
+        $error: true,
+        error: { code: "resource_missing", param: "line_items[0][price]", message: "No such price: 'price_x'" },
+      },
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const provider = new StripeBillingProvider(billingConfig("false"));
+
+    await expect(provider.listInvoices("cus_1")).rejects.toMatchObject({
+      code: "dependency_unavailable",
+      detail: "Stripe is down",
+    });
+    await expect(provider.createCheckoutSession(checkoutInput)).rejects.toMatchObject({
+      code: "dependency_unavailable",
+      detail: "No such price: 'price_x'",
+    });
+  });
+
   it("parses a signed webhook including event.created", () => {
     const secret = "whsec_test_secret";
     const raw = Buffer.from(
@@ -263,6 +370,9 @@ function mockStripeFetch(extra: Record<string, unknown> = {}) {
     if (path.endsWith("/checkout/sessions")) {
       return jsonResponse({ id: "cs_1", url: "https://checkout.test/cs_1" });
     }
+    if (path.endsWith("/billing_portal/sessions")) {
+      return jsonResponse({ url: "https://billing.test/portal" });
+    }
     if (path.includes("/subscriptions/sub_1") && method === "GET") {
       return jsonResponse({ items: { data: [{ id: "si_1" }] } });
     }
@@ -272,15 +382,40 @@ function mockStripeFetch(extra: Record<string, unknown> = {}) {
     if (path.endsWith("/customers") && method === "POST") {
       return jsonResponse({ id: "cus_new" });
     }
+    if (method === "GET" && /\/customers\/cus_[^/?]+$/.test(path)) {
+      const id = path.slice(path.lastIndexOf("/") + 1);
+      return jsonResponse({ id });
+    }
     throw new Error(`unexpected Stripe call ${method} ${path}`);
   });
 }
 
+function stripeMissingCustomer(customerId: string, param: "customer" | "id") {
+  return {
+    $error: true,
+    error: {
+      code: "resource_missing",
+      param,
+      message: `No such customer: '${customerId}'`,
+    },
+  };
+}
+
 function jsonResponse(body: unknown) {
+  if (isStripeErrorBody(body)) {
+    return {
+      ok: false,
+      json: async () => ({ error: body.error }),
+    } as Response;
+  }
   return {
     ok: true,
     json: async () => body,
   } as Response;
+}
+
+function isStripeErrorBody(body: unknown): body is { $error: true; error: unknown } {
+  return Boolean(body && typeof body === "object" && "$error" in body);
 }
 
 function formBody(

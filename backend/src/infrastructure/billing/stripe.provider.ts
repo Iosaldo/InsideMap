@@ -5,11 +5,12 @@ import { Injectable } from "@nestjs/common";
 import { AppError } from "../../common/errors/app-error";
 import { AppConfigService } from "../../config/config.service";
 import { ENV_PRICE_KEYS, lookupKeyFor } from "../../domain/accounts/price-map";
-import type {
-  BillingInvoice,
-  BillingProvider,
-  BillingWebhookEvent,
-  CheckoutSessionInput,
+import {
+  BillingCustomerNotFoundError,
+  type BillingInvoice,
+  type BillingProvider,
+  type BillingWebhookEvent,
+  type CheckoutSessionInput,
 } from "../../ports";
 
 const STRIPE_API = "https://api.stripe.com/v1";
@@ -127,7 +128,10 @@ export class StripeBillingProvider implements BillingProvider {
   }): Promise<string> {
     this.requireConfigured();
     const key = this.config.get("STRIPE_SECRET_KEY")!;
-    if (input.existingCustomerId) return input.existingCustomerId;
+    if (input.existingCustomerId) {
+      const existing = await retrieveCustomerIfPresent(key, input.existingCustomerId);
+      if (existing) return existing;
+    }
 
     const found = await findCustomer(key, input.organizationId, input.email);
     if (found) return found;
@@ -257,6 +261,22 @@ async function resolvePriceId(
   return id;
 }
 
+async function retrieveCustomerIfPresent(secret: string, customerId: string): Promise<string | null> {
+  try {
+    const customer = await stripeForm<{ id: string; deleted?: boolean }>(
+      secret,
+      "GET",
+      `/customers/${encodeURIComponent(customerId)}`,
+      {},
+    );
+    if (customer.deleted) return null;
+    return customer.id;
+  } catch (error) {
+    if (error instanceof BillingCustomerNotFoundError) return null;
+    throw error;
+  }
+}
+
 async function findCustomer(
   secret: string,
   organizationId: string,
@@ -316,11 +336,36 @@ async function stripeForm<T>(
     throw AppError.dependencyUnavailable("Stripe is unreachable.");
   }
 
-  const body = (await response.json()) as T & { error?: { message?: string } };
+  const body = (await response.json()) as T & {
+    error?: { code?: string; message?: string; param?: string };
+  };
   if (!response.ok) {
-    throw AppError.dependencyUnavailable(body.error?.message ?? "Stripe request failed.");
+    throw mapStripeError(body.error);
   }
   return body;
+}
+
+function mapStripeError(error?: { code?: string; message?: string; param?: string }): Error {
+  if (error && isMissingStripeCustomer(error)) {
+    return new BillingCustomerNotFoundError(customerIdFromStripeMessage(error.message));
+  }
+  return AppError.dependencyUnavailable(error?.message ?? "Stripe request failed.");
+}
+
+/**
+ * Stripe `resource_missing` for a Customer: Checkout, portal, invoices, and
+ * retrieve all use this code. Other missing resources (prices, subscriptions)
+ * stay `dependency_unavailable`.
+ */
+function isMissingStripeCustomer(error?: { code?: string; message?: string; param?: string }): boolean {
+  if (!error || error.code !== "resource_missing") return false;
+  if (error.param === "customer") return true;
+  return /no such customer/i.test(error.message ?? "");
+}
+
+function customerIdFromStripeMessage(message: string | undefined): string | null {
+  const match = message?.match(/no such customer:\s*'([^']+)'/i);
+  return match?.[1] ?? null;
 }
 
 export function verifyStripeSignature(

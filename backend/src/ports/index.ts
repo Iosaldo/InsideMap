@@ -2144,9 +2144,32 @@ export interface EnsureCustomerInput {
   existingCustomerId: string | null;
 }
 
+/**
+ * The stored Stripe customer id does not exist under the current secret key
+ * (typically a test-mode `cus_…` after switching to live keys).
+ *
+ * Distinct from `dependency_unavailable`: Stripe answered; the customer is gone.
+ */
+export class BillingCustomerNotFoundError extends Error {
+  readonly kind = "billing_customer_not_found" as const;
+
+  constructor(readonly customerId: string | null = null) {
+    super("Stripe customer not found in the current billing mode.");
+    this.name = "BillingCustomerNotFoundError";
+  }
+}
+
+export function isBillingCustomerNotFoundError(error: unknown): error is BillingCustomerNotFoundError {
+  return error instanceof BillingCustomerNotFoundError;
+}
+
 export interface BillingProvider {
   readonly configured: boolean;
-  /** One Stripe Customer per organization. Reuses `existingCustomerId` when set. */
+  /**
+   * One Stripe Customer per organization. Reuses `existingCustomerId` when that
+   * customer still exists in the current Stripe mode; otherwise searches by
+   * organization metadata and creates a replacement.
+   */
   ensureCustomer(input: EnsureCustomerInput): Promise<string>;
   createCheckoutSession(input: CheckoutSessionInput): Promise<{ url: string; sessionId: string }>;
   /** Replaces the price on an existing subscription. */

@@ -109,6 +109,12 @@ reembolso nem chaves. Não colar secrets aqui.
       **ou** `lookup_key` `starter_month` / `growth_month` / `business_month`.
       `STRIPE_PRICE_*_YEAR` continua vazio. Sem `sk_live_` / `whsec_` /
       `price_` neste repositório.
+      Ids `cus_` gravados em test-mode **não existem** na conta live. Depois
+      da troca de chaves, `GET /billing` deixa de responder 503: devolve
+      zero faturas e um aviso no log (organization id; nunca a chave).
+      Checkout, portal e `ensureCustomer` criam um Customer live com o mesmo
+      `metadata.organizationId` (um por organização) e persistem o novo id.
+      Não copiar `cus_` de test-mode para produção.
 - [ ] **Smoke test live** de um checkout + portal + entrega do webhook,
       antes de anunciar. Confirmar que o evento chega a
       `/api/v1/billing/webhooks/stripe` e que o handler responde 2xx só
