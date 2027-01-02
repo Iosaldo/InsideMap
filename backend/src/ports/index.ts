@@ -837,6 +837,8 @@ export interface UserRepository {
   updatePasswordHash(id: string, passwordHash: string): Promise<void>;
   touchLastActive(id: string, at: number): Promise<void>;
   markEmailVerified(id: string, at: number): Promise<void>;
+  /** Turns an accepted invitation into a live account and its pending memberships into live ones. */
+  activateInvited(id: string, at: number): Promise<void>;
 
   /**
    * TOTP material for one person. Secrets stay off `UserRecord` so listing
