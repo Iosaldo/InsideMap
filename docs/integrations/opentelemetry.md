@@ -22,7 +22,8 @@ service:
       exporters: [otlphttp/insidemap]
 ```
 
-- Stored: root spans and error spans. Each `service.name` becomes a process.
-- Only a short list of attributes is kept (`STORED_ATTRIBUTES` in `otel.adapter.ts`).
+- Stored: root spans, error spans, and LLM calls (`gen_ai.*`), including nested LLM child spans. Each `service.name` becomes a process.
+- Only a short list of attributes is kept (`STORED_ATTRIBUTES` / `LLM_STORED_ATTRIBUTES` in `otel.adapter.ts`). Prompts and completions are dropped.
 - Limits: 1 MB and 500 stored spans per request.
 - Not supported yet: logs, metrics, protobuf.
+- LLM apps using the Traceloop SDK should connect the [OpenLLMetry](openllmetry.md) catalogue entry on this same endpoint.

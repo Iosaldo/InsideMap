@@ -272,11 +272,32 @@ export const CATALOGUE: readonly CatalogueEntry[] = [
         "Add a `batch` processor with `send_batch_max_size: 500` to the traces pipeline.",
       ],
       events:
-        "Root spans and error spans. Each `service.name` becomes a process; successful child spans are dropped.",
+        "Root spans, error spans, and LLM calls (`gen_ai.*`). Each `service.name` becomes a process; successful child spans that are not LLM calls are dropped.",
       stores:
-        "Span ids, name, timing, status and a short list of operational attributes. URLs, SQL and other attributes are not stored.",
+        "Span ids, name, timing, status and a short list of operational attributes. URLs, SQL, prompts and completions are not stored.",
       limits:
         "Traces only, as OTLP/HTTP JSON — no logs, metrics or protobuf. 1 MB and 500 stored spans per export. One OpenTelemetry connection per workspace.",
+    },
+  },
+  {
+    vendor: "openllmetry",
+    name: "OpenLLMetry",
+    category: "cloud",
+    description:
+      "LLM traces from the Traceloop / OpenLLMetry SDK: model, latency, tokens and errors per call.",
+    authMode: "api_key",
+    docs: {
+      setup: [
+        "Connect here. InsideMap mints an API key and shows the traces endpoint — the key is shown once.",
+        "Point the Traceloop SDK at that endpoint. The SDK appends `/v1/traces`, so `baseUrl` / `api_endpoint` is the URL without the trailing `/v1/traces`. Send the key as `X-API-Key`.",
+        "JavaScript: `Traceloop.initialize({ baseUrl, headers: { 'X-API-Key': key } })`. Python: `Traceloop.init(api_endpoint=..., headers={'X-API-Key': key})`. Set `TRACELOOP_TRACE_CONTENT=false` so prompts never leave the app.",
+      ],
+      events:
+        "Each LLM call (`gen_ai.*` or `traceloop.span.kind=llm`) as `llm.chat`, `llm.completion`, `llm.embedding` or `llm.tool`. Workflow roots and error spans are kept too. Identity is `traceId:spanId`; the trace id is the correlation.",
+      stores:
+        "Model, provider, operation, token counts, finish reason, workflow and task names, latency and status. Prompts, completions, messages and `traceloop.entity.input` / `output` are dropped. Set `TRACELOOP_TRACE_CONTENT=false` anyway so that content is not exported.",
+      limits:
+        "Same door as OpenTelemetry: OTLP/HTTP JSON on `/otlp/v1/traces`, 1 MB and 500 stored spans per export. No logs, metrics or protobuf. One OpenLLMetry connection per workspace.",
     },
   },
   {

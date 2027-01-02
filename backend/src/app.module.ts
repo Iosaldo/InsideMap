@@ -10,6 +10,7 @@ import { LatencyDetector } from "./domain/detection/detectors/latency.detector";
 import { SlaBreachDetector } from "./domain/detection/detectors/sla-breach.detector";
 import { GenericWebhookAdapter } from "./domain/events/adapters/generic.adapter";
 import { GitHubAdapter } from "./domain/events/adapters/github.adapter";
+import { OpenLlmetryAdapter } from "./domain/events/adapters/openllmetry.adapter";
 import { OtelAdapter } from "./domain/events/adapters/otel.adapter";
 import { PostgresAdapter } from "./domain/events/adapters/postgres.adapter";
 import { SlackAdapter } from "./domain/events/adapters/slack.adapter";
@@ -227,6 +228,7 @@ export class AppModule implements NestModule {
               new SlackAdapter(),
               new PostgresAdapter(),
               new OtelAdapter(),
+              new OpenLlmetryAdapter(),
             ]),
         },
         {

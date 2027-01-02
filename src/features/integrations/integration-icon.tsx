@@ -46,6 +46,20 @@ const ICONS: Record<string, ReactNode> = {
       <path d="M12 11.1v2.8h7.3c-.3 1.8-2.1 5.2-7.3 5.2A7.1 7.1 0 1 1 12 4.9c2 0 3.4.9 4.2 1.6l2.3-2.2C16.9 2.7 14.7 1.7 12 1.7 6.5 1.7 2 6.2 2 12s4.5 10.3 10 10.3c5.8 0 9.6-4.1 9.6-9.8 0-.7-.1-1.2-.2-1.7H12Z" />
     </>
   ),
+  openllmetry: (
+    <>
+      <circle cx="7" cy="12" r="2.2" />
+      <circle cx="17" cy="7" r="2.2" />
+      <circle cx="17" cy="17" r="2.2" />
+      <path
+        d="M9 11.2 15 8.2M9 12.8 15 15.8"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+    </>
+  ),
   generic: (
     <path
       d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"
